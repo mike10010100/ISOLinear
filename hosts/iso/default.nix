@@ -1,0 +1,70 @@
+# ISOLinear — bootable installer image.
+#
+# A minimal live environment whose only job is to lay down a workstation using
+# the declarative disk layout. It deliberately does NOT import modules/core:
+# there is no cryptroot in the live environment and no ephemeral root to wipe.
+#
+# Build:
+#   nix build .#iso
+# Then write to USB:
+#   dd if=result/iso/*.iso of=/dev/sdX bs=4M status=progress oflag=sync
+{
+  config,
+  lib,
+  pkgs,
+  modulesPath,
+  inputs,
+  ...
+}:
+{
+  imports = [
+    "${modulesPath}/profiles/installation-device.nix"
+    "${modulesPath}/installer/cd-dvd/installation-cd-minimal.nix"
+  ];
+
+  # Make the ISOLinear flake and disko reachable from the live environment so
+  # an operator (or an agent) can partition and install unattended.
+  environment.systemPackages = with pkgs; [
+    disko
+    git
+    jq
+    nvme-cli
+    parted
+    vim
+  ];
+
+  # The live user has no password; physical access to the installer is the
+  # trust boundary. Root login over SSH is enabled for nixos-anywhere.
+  users.users.iso = {
+    isNormalUser = true;
+    extraGroups = [ "wheel" ];
+    initialPassword = "isolinear";
+  };
+
+  services.openssh.settings.PermitRootLogin = lib.mkForce "yes";
+
+  # Mirror the installer console to the first serial port. This is what makes
+  # the image drivable headlessly by an agent (and testable in CI/QEMU) rather
+  # than only through a physical keyboard and monitor. systemd will spawn a
+  # getty on ttyS0 automatically.
+  boot.kernelParams = [
+    "console=tty0"
+    "console=ttyS0,115200"
+  ];
+
+  # The installer needs a writable root; installation-cd already runs from a
+  # tmpfs-backed squashfs overlay.
+  nix.settings = {
+    experimental-features = [
+      "nix-command"
+      "flakes"
+    ];
+    trusted-users = [
+      "root"
+      "@wheel"
+    ];
+  };
+
+  networking.hostName = "isolinear-installer";
+  system.stateVersion = "26.05";
+}

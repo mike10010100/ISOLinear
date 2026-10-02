@@ -1,0 +1,112 @@
+# ISOLinear — declarative workstation disk layout.
+#
+# Layering (outermost -> innermost):
+#   whole disk
+#     └─ GPT
+#          ├─ ESP   -> /boot  (vfat, unencrypted, required by firmware)
+#          └─ LUKS2 -> btrfs -> subvolumes
+#
+# The root subvolume ("/root") is mounted at `/` and is wiped on every boot by
+# the erase-your-darlings logic in modules/core/impermanence.nix. Durable state
+# lives in the "/persist" subvolume mounted at /persist and is re-bound by
+# impermanence.
+#
+# The target device is intentionally parameterised so the same layout can be
+# reused for a VM image, a spare drive, or real hardware. Override with e.g.:
+#   nix run github:nix-community/disko -- \
+#     --mode destroy,format,mount --flake .#workstation --arg disk /dev/nvme1n1
+{
+  disk ? "/dev/nvme0n1",
+  ...
+}:
+let
+  btrfsMountOptions = [
+    "compress=zstd"
+    "noatime"
+    "ssd"
+  ];
+in
+{
+  disko.devices = {
+    disk.main = {
+      type = "disk";
+      device = disk;
+      content = {
+        type = "gpt";
+        partitions = {
+          ESP = {
+            name = "ESP";
+            size = "1G";
+            type = "EF00";
+            content = {
+              type = "filesystem";
+              format = "vfat";
+              mountpoint = "/boot";
+              mountOptions = [
+                "umask=0077"
+              ];
+            };
+          };
+
+          luks = {
+            name = "luks";
+            size = "100%";
+            content = {
+              type = "luks";
+              name = "cryptroot";
+              # Prompt for the passphrase interactively at install time.
+              # To add a keyfile / FIDO2 / TPM unlock, set `settings` and/or
+              # `enrollFido2` here; disko will wire up initrd unlock.
+              settings = {
+                allowDiscards = true;
+              };
+              content = {
+                type = "btrfs";
+                extraArgs = [
+                  "-f"
+                  "-L"
+                  "ISOLinear"
+                ];
+                subvolumes = {
+                  # Ephemeral root: erased and recreated on every boot.
+                  "/root" = {
+                    mountpoint = "/";
+                    mountOptions = btrfsMountOptions;
+                  };
+
+                  # Durable state. Everything in environment.persistence is
+                  # bind-mounted from here. Mounted early (needed at boot) so
+                  # bind mounts resolve before services start.
+                  "/persist" = {
+                    mountpoint = "/persist";
+                    mountOptions = btrfsMountOptions;
+                  };
+
+                  # The Nix store is durable across generations and never
+                  # wiped, so prior generations remain bootable.
+                  "/nix" = {
+                    mountpoint = "/nix";
+                    mountOptions = btrfsMountOptions;
+                  };
+
+                  # Swapfile, used for hibernation-free swap on the encrypted
+                  # volume. Btrfs requires creating it via mkswapfile.
+                  "/swap" = {
+                    mountpoint = "/.swap";
+                    swap.swapfile.size = "16G";
+                  };
+                };
+              };
+            };
+          };
+        };
+      };
+    };
+  };
+
+  # /persist must be available in stage 1 so impermanence can bind from it.
+  fileSystems."/persist".neededForBoot = true;
+
+  # Ephemeral root needs to exist and be writable at stage 1.
+  fileSystems."/".neededForBoot = true;
+}

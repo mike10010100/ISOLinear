@@ -59,25 +59,49 @@ Most "developer-focused" Linux spins are essentially collections of bash scripts
 
 ---
 
-## Planned Repository Structure
+## Repository Structure
 
 ```
 ISOLinear/
-├── flake.nix             # System flake entrypoint
+├── flake.nix             # Flake entrypoint: workstation + iso + disko config
 ├── flake.lock            # Pinned dependency hashes
-├── disko.nix             # Declarative disk partitioning (LUKS + Btrfs/ZFS)
+├── disko.nix             # Declarative disk layout (LUKS2 + Btrfs + ephemeral root)
+├── .envrc                # direnv + nix-direnv dev shell
 ├── hosts/
 │   ├── iso/              # Bootable installer ISO definition
 │   └── workstation/      # Primary target hardware configuration
 ├── modules/
-│   ├── core/             # Base NixOS system (boot, kernel, security, tmpfs root)
-│   ├── desktop/          # Hyprland, Wayland protocols, audio, fonts
-│   ├── sensor-array/     # D-Bus & systemd MCP daemon
-│   └── holodeck/         # Bubblewrap & MicroVM sandboxing runners
-├── home/                 # Home-Manager configurations (shell, neovim, quickshell)
+│   ├── core/             # Base NixOS system (boot, kernel, nix, users)
+│   │   └── impermanence.nix   # Erase-your-darlings tmpfs-style root wipe
+│   ├── desktop/          # (Phase 2) Hyprland, Wayland protocols, audio, fonts
+│   ├── sensor-array/     # (Phase 3) D-Bus & systemd MCP daemon
+│   └── holodeck/         # (Phase 4) Bubblewrap & MicroVM sandboxing runners
+├── home/                 # Home-Manager configurations (shell, git, ...)
 ├── pkgs/                 # Custom packages and overlays
 └── PRD.md                # Product Requirements Document
 ```
+
+### Quickstart
+
+```sh
+# Enter the dev shell (requires direnv, or run `nix develop`)
+direnv allow
+
+# Evaluate both systems
+nix flake check --no-build
+nix eval .#nixosConfigurations.workstation.config.system.build.toplevel.drvPath
+
+# Build the bootable installer ISO
+nix build .#iso          # -> result/iso/*.iso
+
+# Partition, format and mount a target disk declaratively
+nix run github:nix-community/disko -- \
+  --mode destroy,format,mount --flake .#workstation --arg disk /dev/nvme0n1
+
+# Install onto the mounted target
+nixos-install --flake .#workstation --no-root-passwd
+```
+
 
 ---
 
