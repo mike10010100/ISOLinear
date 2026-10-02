@@ -13,6 +13,12 @@
   # --- Wayland & Hyprland system integration -------------------------------
   programs.hyprland = {
     enable = true;
+    # withUWSM enables `programs.uwsm`, binding the compositor into the
+    # systemd user session (graphical-session.target etc.). This is what lets
+    # the agent manage the graphical session through systemd. The Hyprland
+    # package already ships a `hyprland-uwsm.desktop` entry, so no
+    # `programs.uwsm.waylandCompositors` entry is needed (adding one would
+    # collide on the same filename).
     withUWSM = true;
   };
 
@@ -37,11 +43,13 @@
   # --- Display / Login Manager (greetd + tuigreet) -------------------------
   # Lightweight, console-based greetd session launcher that runs cleanly on
   # Wayland/KMS without pulling in heavy display manager stacks (GDM/SDDM).
+  # Launch through UWSM so the compositor is bound to the systemd user session;
+  # `Hyprland` also works directly if UWSM is ever disabled.
   services.greetd = {
     enable = true;
     settings = {
       default_session = {
-        command = "${pkgs.tuigreet}/bin/tuigreet --time --remember --remember-user-session --cmd Hyprland";
+        command = "${pkgs.tuigreet}/bin/tuigreet --time --remember --remember-user-session --cmd '${pkgs.uwsm}/bin/uwsm start -F -- /run/current-system/sw/bin/Hyprland'";
         user = "greeter";
       };
     };

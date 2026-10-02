@@ -15,10 +15,18 @@ in
 {
   wayland.windowManager.hyprland = {
     enable = true;
+    # The settings below are written in Hyprland's hyprlang syntax. Home
+    # Manager >= 26.05 defaults `configType` to "lua" when home.stateVersion is
+    # 26.05+, which would render these as `hl.<key>(...)` Lua calls and produce
+    # an unparseable hyprland.lua (e.g. `hl.$mod(...)`, invalid Lua identifiers).
+    # Pin the legacy format explicitly until the config is ported to the Lua
+    # schema (see the upstream Hyprland 0.56 Lua config migration).
+    configType = "hyprlang";
     settings = {
       "$mod" = "SUPER";
       "$terminal" = "kitty";
-      "$hudNotice" = "notify-send -a 'ISOLinear' -i dialog-information 'Ambient HUD' 'Quickshell HUD overlay connects here (Phase 5). Use SUPER+Return for terminal.'";
+      "$hudNotice" =
+        "notify-send -a 'ISOLinear' -i dialog-information 'Ambient HUD' 'Quickshell HUD overlay connects here (Phase 5). Use SUPER+Return for terminal.'";
 
       # --- Monitor layout --------------------------------------------------
       monitor = [

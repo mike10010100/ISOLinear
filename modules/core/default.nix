@@ -26,6 +26,10 @@
   boot.kernelPackages = lib.mkDefault pkgs.linuxPackages_latest;
   boot.tmp.cleanOnBoot = true;
 
+  # ISOLinear does not use ZFS (Btrfs on LUKS2). Set NixOS 26.11's recommended
+  # value explicitly to silence the evaluation warning about the legacy default.
+  boot.zfs.forceImportRoot = false;
+
   # Mirror the console to the serial port so headless agents (and CI/QEMU)
   # can drive the machine. systemd automatically spawns a getty on every
   # console listed on the kernel command line, so the second `console=`
