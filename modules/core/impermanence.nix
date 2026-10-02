@@ -41,7 +41,7 @@
 
       if [ -e /btrfs_tmp/root ]; then
         mkdir -p /btrfs_tmp/old_roots
-        timestamp="$(date -d "@$(stat -c %Y /btrfs_tmp/root)" '+%Y-%m-%d_%H:%M:%S')"
+        timestamp="$(date -d "@$(stat -c %Y /btrfs_tmp/root)" '+%Y-%m-%d_%H-%M-%S')"
         mv /btrfs_tmp/root "/btrfs_tmp/old_roots/$timestamp"
       fi
 
@@ -54,9 +54,13 @@
       }
 
       # Keep two weeks of pre-wipe roots for crash forensics, then reclaim them.
-      for i in $(find /btrfs_tmp/old_roots/ -maxdepth 1 -mtime +14); do
-        delete_subvolume_recursively "$i"
-      done
+      # -mindepth 1 ensures the search root itself (/btrfs_tmp/old_roots) is not
+      # evaluated, preventing btrfs subvolume delete from failing on a regular directory.
+      if [ -d /btrfs_tmp/old_roots ]; then
+        for i in $(find /btrfs_tmp/old_roots/ -mindepth 1 -maxdepth 1 -mtime +14); do
+          delete_subvolume_recursively "$i"
+        done
+      fi
 
       btrfs subvolume create /btrfs_tmp/root
       umount /btrfs_tmp
@@ -100,7 +104,14 @@
         "Desktop"
         "Templates"
         "Public"
+        "workspace"
+        "src"
         ".local/share"
+        ".local/state"
+        ".local/bin"
+        ".cache/nix"
+        ".config/nix"
+        ".config/git"
         ".config/direnv"
         ".config/gh"
         {

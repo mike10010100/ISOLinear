@@ -20,8 +20,8 @@
   # --- Bootloader & generational timeline (the "Linearity" pillar) ----------
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
-  # Keep a deep history of immutable generations; rollback is a reboot away.
-  boot.loader.systemd-boot.configurationLimit = 50;
+  # Keep a safe history of immutable generations without exhausting the 1GB ESP.
+  boot.loader.systemd-boot.configurationLimit = 20;
 
   boot.kernelPackages = lib.mkDefault pkgs.linuxPackages_latest;
   boot.tmp.cleanOnBoot = true;
@@ -80,6 +80,9 @@
     jack.enable = true;
   };
 
+  # --- Power & thermal (Sensor Array: UPower over D-Bus) -------------------
+  services.upower.enable = true;
+
   # --- Locale --------------------------------------------------------------
   time.timeZone = lib.mkDefault "UTC";
   i18n.defaultLocale = "en_US.UTF-8";
@@ -91,12 +94,24 @@
   # activation re-applies this value each boot. With initialPassword the
   # password would be unchangeable (and stored in world-readable source).
   # Instead, the hash lives on the durable /persist volume and is edited by
-  # writing a new hash (mkpasswd) to that file. The account stays locked
-  # until the file exists — create it right after disko mounts /persist:
-  #   mkdir -p /mnt/persist/secrets && chmod 700 /mnt/persist/secrets
-  #   nix shell nixpkgs#mkpasswd -c mkpasswd > /mnt/persist/secrets/iso-password.hash
-  # An SSH key can be provisioned instead for unattended installs
-  # (nixos-anywhere).
+  # writing a new hash (mkpasswd) to that file.
+  #
+  # To avoid first-boot lockouts if /persist/secrets/iso-password.hash was not
+  # provisioned during installation, the activation script below bootstraps a
+  # default password hash ("isolinear") if the file does not already exist.
+  system.activationScripts.iso-password-bootstrap = {
+    deps = [ "specialfs" ];
+    text = ''
+      if [ ! -f /persist/secrets/iso-password.hash ]; then
+        mkdir -p /persist/secrets
+        chmod 700 /persist/secrets
+        echo '$6$EF4wna2rd2YUhXqP$cnl8UKWzR1yqWKh2ptQicTrBjGuDkEjT5.0wM5WQBlU6KYMRuC7aWpuJomyZCFR3H3f24WTrMmhczG339W/6E/' > /persist/secrets/iso-password.hash
+        chmod 600 /persist/secrets/iso-password.hash
+      fi
+    '';
+  };
+  system.activationScripts.users.deps = [ "iso-password-bootstrap" ];
+
   users.mutableUsers = false;
   users.users.iso = {
     isNormalUser = true;

@@ -56,6 +56,9 @@
     "console=ttyS0,115200"
   ];
 
+  # Silence NixOS 26.11 evaluation warning regarding ZFS force import default
+  boot.zfs.forceImportRoot = false;
+
   # The installer needs a writable root; installation-cd already runs from a
   # tmpfs-backed squashfs overlay.
   nix.settings = {
