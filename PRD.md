@@ -76,7 +76,8 @@ An agent must never run unverified, generative code directly against the host us
 Unix traditionally treats inter-process communication as unstructured text streams (`stdout`/`stderr`), forcing agents to parse brittle CLI outputs (e.g., `grep` on `ps aux` or `nmcli`). ISOLinear replaces this with structured APIs.
 
 * **The Sensor Daemon**:
-  * A lightweight local daemon written in Rust or Go that connects to the Linux **D-Bus** message bus and **systemd** APIs.
+  * A lightweight local daemon written in pure safe Rust connecting to the Linux **D-Bus** message bus and **systemd** APIs.
+  * Adheres strictly to the [Rust Best Practices Blueprint](https://github.com/mike10010100/rust-best-practices) (`#![forbid(unsafe_code)]`, zero-panic runtime paths, defensive async concurrency with lock-guard drops before `.await`, clock-warp safety, and typed `thiserror` domain errors).
   * Exposes an MCP (Model Context Protocol) server over standard input/output or Unix domain sockets.
 * **Exposed Telemetry & Control Surfaces**:
   * **Network**: Real-time Wi-Fi scanning, connection strength, VPN status via `org.freedesktop.NetworkManager`.
@@ -142,7 +143,7 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
 | **Partitioning & FS** | **Disko + Btrfs on LUKS2** | Declarative disks, ephemeral root subvolume, transparent compression. (ZFS was rejected: ZFS-on-LUKS2 is redundant and ZFS would pin the kernel to 6.18 while nixpkgs-unstable is on 7.2.) |
 | **Compositor** | **Hyprland (Wayland)** | High performance, JSON-RPC socket (`hyprctl -j`), modern Wayland protocols. |
 | **User Space & Dotfiles** | **Home-Manager** | Declarative configuration of user environment, shell, and keybindings. |
-| **OS Telemetry Daemon** | **Rust (`zbus` + MCP)** | Low memory footprint, safe async D-Bus/systemd integration, standard MCP. |
+| **OS Telemetry Daemon** | **Rust (`zbus` + MCP)** | Low memory footprint, safe async D-Bus/systemd integration, standard MCP. Adheres to [Rust Best Practices](https://github.com/mike10010100/rust-best-practices). |
 | **Desktop HUD** | **Quickshell (QML) / Wayland Layer Shell** | Native GPU-accelerated rendering, ultra-low latency, modern reactive UI. |
 | **Sandboxing** | **Bubblewrap (`bwrap`) + MicroVM** | Zero-privilege host isolation without Docker daemon overhead. |
 | **Voice / Speech (Optional)** | **Whisper.cpp / Sherpa-onnx** | 100% local, low-latency, private offline speech-to-text. |

@@ -56,6 +56,7 @@ Most "developer-focused" Linux spins are essentially collections of bash scripts
 ## Documentation
 
 * 📖 **[Product Requirements Document (PRD)](./PRD.md)** — Comprehensive architecture, subsystem breakdowns, user scenarios, and technical roadmap.
+* 🦀 **[Rust Best Practices Blueprint](https://github.com/mike10010100/rust-best-practices)** — Production-grade stability design patterns, defensive async architecture, and zero-panic resilience standards enforced across all Rust daemon components.
 
 ---
 
