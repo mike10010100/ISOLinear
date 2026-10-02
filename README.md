@@ -17,7 +17,7 @@
 Most "developer-focused" Linux spins are essentially collections of bash scripts and dotfiles placed over mutable distributions. While visually appealing, they break down in the era of autonomous AI agents: giving generative models mutable root access guarantees eventual system degradation and broken states.
 
 **ISOLinear** is an architectural reimagining of the developer operating system:
-* **The System is a Pure Function**: Configured 100% declaratively via Nix flakes. An ephemeral root filesystem (`/` on `tmpfs`) wipes out state on every reboot.
+* **The System is a Pure Function**: Configured 100% declaratively via Nix flakes. An ephemeral root filesystem (a Btrfs subvolume wiped and recreated at every boot) erases all state on reboot.
 * **The Holodeck (Hermetic Sandboxing)**: Agents operate in isolated, zero-privilege containers (`bwrap` / `podman`) and MicroVM simulations (`nixos-rebuild build-vm`). The agent never touches your host system unverified.
 * **The Sensor Array (Structured Telemetry via MCP)**: Instead of scraping noisy terminal text streams, the agent interacts with Linux subsystems (D-Bus, `systemd`, `NetworkManager`, `PipeWire`, Hyprland) via structured Model Context Protocol (MCP) APIs.
 * **Ambient Interface**: A low-latency, high-contrast Wayland HUD overlay (invoked via `SUPER + Space` or local voice wake-word `"Computer"`).
@@ -47,7 +47,7 @@ Most "developer-focused" Linux spins are essentially collections of bash scripts
 │       (Ephemeral MicroVMs, bubblewrap sandboxes, nix develop shells)   │
 ├────────────────────────────────────────────────────────────────────────┤
 │                  Immutable Core (NixOS Flake Base)                     │
-│         (Erase-your-darlings tmpfs root, /nix store, Disko, ZFS/Btrfs) │
+│      (Erase-your-darlings ephemeral root, /nix store, Disko, Btrfs)    │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -72,7 +72,7 @@ ISOLinear/
 │   └── workstation/      # Primary target hardware configuration
 ├── modules/
 │   ├── core/             # Base NixOS system (boot, kernel, nix, users)
-│   │   └── impermanence.nix   # Erase-your-darlings tmpfs-style root wipe
+│   │   └── impermanence.nix   # Erase-your-darlings ephemeral root wipe
 │   ├── desktop/          # (Phase 2) Hyprland, Wayland protocols, audio, fonts
 │   ├── sensor-array/     # (Phase 3) D-Bus & systemd MCP daemon
 │   └── holodeck/         # (Phase 4) Bubblewrap & MicroVM sandboxing runners
@@ -94,9 +94,16 @@ nix eval .#nixosConfigurations.workstation.config.system.build.toplevel.drvPath
 # Build the bootable installer ISO
 nix build .#iso          # -> result/iso/*.iso
 
-# Partition, format and mount a target disk declaratively
-nix run github:nix-community/disko -- \
-  --mode destroy,format,mount --flake .#workstation --arg disk /dev/nvme0n1
+# Partition, format and mount a target disk declaratively.
+# `--argstr disk` overrides the device (default: /dev/nvme0n1). Note the
+# pinned disko rev must match flake.lock to avoid version skew. Use
+# --argstr (not --arg): disko's device option requires a string.
+nix run "github:nix-community/disko/725ea35e410ad83be4931d1bff7e090eacaf3563" -- \
+  --mode destroy,format,mount --flake .#workstation --argstr disk /dev/nvme0n1
+
+# Provision the operator password hash on the freshly mounted /persist
+mkdir -p /mnt/persist/secrets && chmod 700 /mnt/persist/secrets
+nix shell nixpkgs#mkpasswd -c mkpasswd > /mnt/persist/secrets/iso-password.hash
 
 # Install onto the mounted target
 nixos-install --flake .#workstation --no-root-passwd

@@ -26,6 +26,18 @@
   boot.kernelPackages = lib.mkDefault pkgs.linuxPackages_latest;
   boot.tmp.cleanOnBoot = true;
 
+  # Mirror the console to the serial port so headless agents (and CI/QEMU)
+  # can drive the machine: kernel + systemd + a getty on ttyS0.
+  boot.kernelParams = [
+    "console=tty0"
+    "console=ttyS0,115200"
+  ];
+  systemd.services."serial-getty@ttyS0" = {
+    enable = true;
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig.Restart = "always";
+  };
+
   # --- Nix daemon ----------------------------------------------------------
   nix.settings = {
     experimental-features = [
@@ -49,7 +61,8 @@
 
   nixpkgs.config.allowUnfree = true;
 
-  # --- Memory pressure relief (root is tmpfs, so swap matters) -------------
+  # --- Memory pressure relief (root is an ephemeral btrfs subvolume, so
+  # swap complements zram for spiky workloads) ----------------------------
   zramSwap = {
     enable = true;
     algorithm = "zstd";
@@ -76,6 +89,17 @@
   console.keyMap = "us";
 
   # --- Primary operator ----------------------------------------------------
+  # NOTE on passwords + ephemeral root: /etc is wiped on every boot and
+  # mutableUsers = false, so `passwd` changes cannot survive a reboot and
+  # activation re-applies this value each boot. With initialPassword the
+  # password would be unchangeable (and stored in world-readable source).
+  # Instead, the hash lives on the durable /persist volume and is edited by
+  # writing a new hash (mkpasswd) to that file. The account stays locked
+  # until the file exists — create it right after disko mounts /persist:
+  #   mkdir -p /mnt/persist/secrets && chmod 700 /mnt/persist/secrets
+  #   nix shell nixpkgs#mkpasswd -c mkpasswd > /mnt/persist/secrets/iso-password.hash
+  # An SSH key can be provisioned instead for unattended installs
+  # (nixos-anywhere).
   users.mutableUsers = false;
   users.users.iso = {
     isNormalUser = true;
@@ -86,9 +110,7 @@
       "audio"
       "video"
     ];
-    # Replace with `initialHashedPassword` after first login, or provision an
-    # SSH key for unattended installs (nixos-anywhere).
-    initialPassword = "changeme";
+    hashedPasswordFile = "/persist/secrets/iso-password.hash";
   };
   security.sudo.wheelNeedsPassword = true;
 

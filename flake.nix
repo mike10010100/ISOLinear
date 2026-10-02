@@ -47,6 +47,13 @@
             disko.nixosModules.disko
             home-manager.nixosModules.home-manager
             impermanence.nixosModules.impermanence
+            {
+              # Apply the disk layout with a concrete device here. Importing the
+              # parameterized function directly as a module would make the
+              # module system demand a `disk` argument, breaking config.disko.*
+              # evaluation (diskoScript, disko-install's device remapping, ...).
+              imports = [ (import ./disko.nix { disk = "/dev/nvme0n1"; }) ];
+            }
             ./hosts/workstation
           ];
         };
@@ -59,8 +66,14 @@
       };
 
       # Standalone disko config, consumable via:
-      #   nix run github:nix-community/disko -- --mode destroy,format,mount --flake .#workstation
-      diskoConfigurations.workstation = import ./disko.nix { };
+      #   nix run github:nix-community/disko -- \
+      #     --mode destroy,format,mount --flake .#workstation --argstr disk /dev/nvme1n1
+      # Exposed as the UNAPPLIED function so the disko CLI applies its own
+      # --argstr overrides; pre-applying with a default would make the
+      # override silently ignored (and destroy the default disk!).
+      # NOTE: use --argstr (not --arg): disko's `absolute-pathname` option
+      # type requires a string, and --arg produces a Nix path literal.
+      diskoConfigurations.workstation = import ./disko.nix;
 
       packages.x86_64-linux.iso = self.nixosConfigurations.iso.config.system.build.isoImage;
 

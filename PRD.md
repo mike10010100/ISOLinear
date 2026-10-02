@@ -38,7 +38,7 @@ ISOLinear solves this by unifying **NixOS pure-functional immutability**, **herm
 │       (Ephemeral MicroVMs, bubblewrap sandboxes, nix develop shells)   │
 ├────────────────────────────────────────────────────────────────────────┤
 │                  Immutable Core (NixOS Flake Base)                     │
-│         (Erase-your-darlings tmpfs root, /nix store, Disko, ZFS/Btrfs) │
+│      (Erase-your-darlings ephemeral root, /nix store, Disko, Btrfs)    │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -51,7 +51,7 @@ The base operating system is non-negotiably declarative and immutable.
 
 * **Flake-Driven Architecture**: The entire machine configuration (kernel parameters, drivers, desktop compositor, default toolchains, network configurations) is defined in a hermetic `flake.nix`.
 * **"Erase Your Darlings" (Stateless Root)**:
-  * The root filesystem (`/`) is mounted on `tmpfs` (RAM) and wiped on every reboot.
+  * The root filesystem (`/`) is an ephemeral Btrfs subvolume, wiped and recreated on every boot (initrd-stage erase unit). This achieves the same outcome as a RAM-backed tmpfs root without its memory and disk-full hazards.
   * Only strictly designated directories (`/nix`, `/persist`, `/home/<user>`) persist across reboots.
   * No stray files, zombie configurations, or rogue packages can survive a restart.
 * **Instant Generational Rollbacks**:
@@ -139,7 +139,7 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
 | Component | Technology | Rationale |
 | :--- | :--- | :--- |
 | **Base Distribution** | **NixOS** (Unstable / Stable Channels) | Declarative, pure-functional, atomic generational rollbacks. |
-| **Partitioning & FS** | **Disko + Btrfs / ZFS on LUKS2** | Declarative disks, instantaneous snapshots, transparent compression. |
+| **Partitioning & FS** | **Disko + Btrfs on LUKS2** | Declarative disks, ephemeral root subvolume, transparent compression. (ZFS was rejected: ZFS-on-LUKS2 is redundant and ZFS would pin the kernel to 6.18 while nixpkgs-unstable is on 7.2.) |
 | **Compositor** | **Hyprland (Wayland)** | High performance, JSON-RPC socket (`hyprctl -j`), modern Wayland protocols. |
 | **User Space & Dotfiles** | **Home-Manager** | Declarative configuration of user environment, shell, and keybindings. |
 | **OS Telemetry Daemon** | **Rust (`zbus` + MCP)** | Low memory footprint, safe async D-Bus/systemd integration, standard MCP. |
@@ -154,7 +154,7 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
 ### Phase 1: Foundation (The Core Flake)
 - [ ] Initialize repository structure with Nix Flakes, Disko, and Home-Manager.
 - [ ] Implement declarative base configuration for x86_64 hardware.
-- [ ] Configure `disko` profile for encrypted Btrfs/ZFS with ephemeral root.
+- [ ] Configure `disko` profile for encrypted Btrfs with ephemeral root.
 - [ ] Produce automated bootable ISO (`nix build .#nixosConfigurations.iso.config.system.build.isoImage`).
 
 ### Phase 2: Compositor & Aesthetics (The Canvas)

@@ -13,69 +13,60 @@
   pkgs,
   ...
 }:
-let
-  # systemd stage 1 (the default initrd) mounts the real root at /sysroot.
-  # This unit runs after the LUKS volume is unlocked but before /sysroot is
-  # mounted, recreating the ephemeral root subvolume in place.
-  eraseRoot = pkgs.writeShellScript "isolinear-erase-root" ''
-    set -eu
-
-    mkdir -p /btrfs_tmp
-    mount -o subvol=/ /dev/mapper/cryptroot /btrfs_tmp
-
-    if [ -e /btrfs_tmp/root ]; then
-      mkdir -p /btrfs_tmp/old_roots
-      timestamp="$(date -d "@$(stat -c %Y /btrfs_tmp/root)" '+%Y-%m-%d_%H:%M:%S')"
-      mv /btrfs_tmp/root "/btrfs_tmp/old_roots/$timestamp"
-    fi
-
-    delete_subvolume_recursively() {
-      IFS=$'\n'
-      for i in $(btrfs subvolume list -o "$1" | cut -f 9- -d ' '); do
-        delete_subvolume_recursively "/btrfs_tmp/$i"
-      done
-      btrfs subvolume delete "$1"
-    }
-
-    # Keep two weeks of pre-wipe roots for crash forensics, then reclaim them.
-    for i in $(find /btrfs_tmp/old_roots/ -maxdepth 1 -mtime +14); do
-      delete_subvolume_recursively "$i"
-    done
-
-    btrfs subvolume create /btrfs_tmp/root
-    umount /btrfs_tmp
-  '';
-in
 {
-  boot.initrd.systemd = {
-    # Ensure the tools the erase script needs are present in the initrd.
-    initrdBin = with pkgs; [
-      btrfs-progs
-      findutils
+  boot.initrd.systemd.services.erase-root = {
+    description = "ISOLinear: recreate the ephemeral btrfs root subvolume";
+    wantedBy = [ "initrd.target" ];
+    requires = [ "systemd-cryptsetup@cryptroot.service" ];
+    after = [
+      "systemd-cryptsetup@cryptroot.service"
+      "dev-mapper-cryptroot.device"
     ];
-
-    services.erase-root = {
-      description = "ISOLinear: recreate the ephemeral btrfs root subvolume";
-      wantedBy = [ "initrd.target" ];
-      requires = [ "systemd-cryptsetup@cryptroot.service" ];
-      after = [
-        "systemd-cryptsetup@cryptroot.service"
-        "dev-mapper-cryptroot.device"
-      ];
-      before = [ "sysroot.mount" ];
-      unitConfig.DefaultDependencies = "no";
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        ExecStart = eraseRoot;
-      };
-      path = with pkgs; [
-        btrfs-progs
-        coreutils
-        findutils
-        util-linux
-      ];
+    before = [ "sysroot.mount" ];
+    unitConfig.DefaultDependencies = "no";
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
     };
+    # IMPORTANT: use the `script` option, not `serviceConfig.ExecStart`. The
+    # module system only auto-includes `script`-based service binaries in the
+    # initrd (via unit.jobScripts -> storePaths). A raw ExecStart referencing
+    # a store path would NOT be copied into the initrd image, and the unit
+    # would silently fail with ENOENT on every boot.
+    script = ''
+      set -eu
+
+      mkdir -p /btrfs_tmp
+      mount -o subvol=/ /dev/mapper/cryptroot /btrfs_tmp
+
+      if [ -e /btrfs_tmp/root ]; then
+        mkdir -p /btrfs_tmp/old_roots
+        timestamp="$(date -d "@$(stat -c %Y /btrfs_tmp/root)" '+%Y-%m-%d_%H:%M:%S')"
+        mv /btrfs_tmp/root "/btrfs_tmp/old_roots/$timestamp"
+      fi
+
+      delete_subvolume_recursively() {
+        IFS=$'\n'
+        for i in $(btrfs subvolume list -o "$1" | cut -f 9- -d ' '); do
+          delete_subvolume_recursively "/btrfs_tmp/$i"
+        done
+        btrfs subvolume delete "$1"
+      }
+
+      # Keep two weeks of pre-wipe roots for crash forensics, then reclaim them.
+      for i in $(find /btrfs_tmp/old_roots/ -maxdepth 1 -mtime +14); do
+        delete_subvolume_recursively "$i"
+      done
+
+      btrfs subvolume create /btrfs_tmp/root
+      umount /btrfs_tmp
+    '';
+    path = with pkgs; [
+      btrfs-progs
+      coreutils
+      findutils
+      util-linux
+    ];
   };
 
   # --- Durable system state ------------------------------------------------

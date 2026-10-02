@@ -18,7 +18,6 @@
 }:
 {
   imports = [
-    "${modulesPath}/profiles/installation-device.nix"
     "${modulesPath}/installer/cd-dvd/installation-cd-minimal.nix"
   ];
 
@@ -40,6 +39,9 @@
     extraGroups = [ "wheel" ];
     initialPassword = "isolinear";
   };
+
+  # Auto-login the defined operator user (upstream defaults to `nixos`).
+  services.getty.autologinUser = lib.mkForce "iso";
 
   services.openssh.settings.PermitRootLogin = lib.mkForce "yes";
 
