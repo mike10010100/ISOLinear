@@ -1,0 +1,86 @@
+# ISOLinear 🛸
+
+> **The Agent-Native, Declarative, Immutable Operating System.**  
+> *Star Trek computing built on NixOS, hermetic sandboxes, and modern Wayland primitives.*
+
+---
+
+[![NixOS](https://img.shields.io/badge/NixOS-Unstable-blue.svg?logo=nixos&logoColor=white)](https://nixos.org)
+[![Compositor](https://img.shields.io/badge/Compositor-Hyprland-brightgreen.svg?logo=wayland&logoColor=white)](https://hyprland.org)
+[![Protocol](https://img.shields.io/badge/Agent_Protocol-MCP-orange.svg)](https://modelcontextprotocol.io)
+[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+---
+
+## What is ISOLinear?
+
+Most "developer-focused" Linux spins are essentially collections of bash scripts and dotfiles placed over mutable distributions. While visually appealing, they break down in the era of autonomous AI agents: giving generative models mutable root access guarantees eventual system degradation and broken states.
+
+**ISOLinear** is an architectural reimagining of the developer operating system:
+* **The System is a Pure Function**: Configured 100% declaratively via Nix flakes. An ephemeral root filesystem (`/` on `tmpfs`) wipes out state on every reboot.
+* **The Holodeck (Hermetic Sandboxing)**: Agents operate in isolated, zero-privilege containers (`bwrap` / `podman`) and MicroVM simulations (`nixos-rebuild build-vm`). The agent never touches your host system unverified.
+* **The Sensor Array (Structured Telemetry via MCP)**: Instead of scraping noisy terminal text streams, the agent interacts with Linux subsystems (D-Bus, `systemd`, `NetworkManager`, `PipeWire`, Hyprland) via structured Model Context Protocol (MCP) APIs.
+* **Ambient Interface**: A low-latency, high-contrast Wayland HUD overlay (invoked via `SUPER + Space` or local voice wake-word `"Computer"`).
+
+### The Triple Entendre
+1. **`.iso`**: Bootable, bit-reproducible installation media generated directly from the Nix flake.
+2. **Isolation**: Zero-trust ephemeral sandboxes preventing host contamination.
+3. **Linearity**: The immutable, strictly versioned generational timeline with instantaneous rollback.
+4. *(Bonus)*: A tribute to the optical **Isolinear chips** of 24th-century Federation computing.
+
+---
+
+## Architecture
+
+```
+┌────────────────────────────────────────────────────────────────────────┐
+│                   Ambient HUD / Compositor Layer                       │
+│      (Hyprland Wayland IPC + Quickshell Ambient HUD + Voice Wake)      │
+├────────────────────────────────────────────────────────────────────────┤
+│                     Agent Core & Context Engine                        │
+│          (Local/Remote LLM Orchestrator + Local Event Vector/DB)       │
+├────────────────────────────────────────────────────────────────────────┤
+│                 The Sensor Array (OS Telemetry via MCP)                │
+│    (Structured JSON-RPC over D-Bus, systemd, PipeWire, NetworkManager) │
+├────────────────────────────────────────────────────────────────────────┤
+│                The Holodeck Engine (Blast Radius Control)              │
+│       (Ephemeral MicroVMs, bubblewrap sandboxes, nix develop shells)   │
+├────────────────────────────────────────────────────────────────────────┤
+│                  Immutable Core (NixOS Flake Base)                     │
+│         (Erase-your-darlings tmpfs root, /nix store, Disko, ZFS/Btrfs) │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Documentation
+
+* 📖 **[Product Requirements Document (PRD)](./PRD.md)** — Comprehensive architecture, subsystem breakdowns, user scenarios, and technical roadmap.
+
+---
+
+## Planned Repository Structure
+
+```
+ISOLinear/
+├── flake.nix             # System flake entrypoint
+├── flake.lock            # Pinned dependency hashes
+├── disko.nix             # Declarative disk partitioning (LUKS + Btrfs/ZFS)
+├── hosts/
+│   ├── iso/              # Bootable installer ISO definition
+│   └── workstation/      # Primary target hardware configuration
+├── modules/
+│   ├── core/             # Base NixOS system (boot, kernel, security, tmpfs root)
+│   ├── desktop/          # Hyprland, Wayland protocols, audio, fonts
+│   ├── sensor-array/     # D-Bus & systemd MCP daemon
+│   └── holodeck/         # Bubblewrap & MicroVM sandboxing runners
+├── home/                 # Home-Manager configurations (shell, neovim, quickshell)
+├── pkgs/                 # Custom packages and overlays
+└── PRD.md                # Product Requirements Document
+```
+
+---
+
+## License
+
+MIT © 2026 ISOLinear Contributors.

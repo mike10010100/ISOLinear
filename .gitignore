@@ -1,0 +1,16 @@
+# Nix build artifacts
+result
+result-*
+.direnv/
+
+# Editor files
+.DS_Store
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+
+# Build caches & logs
+*.log
+scratch/
