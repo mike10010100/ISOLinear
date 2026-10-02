@@ -12,6 +12,7 @@
 {
   imports = [
     ../../modules/core
+    ../../modules/desktop
     ../../home
   ];
 
@@ -30,6 +31,13 @@
   # QEMU install test:
   # imports = [ ./hardware-configuration.nix ];
   boot.initrd.availableKernelModules = [
+    # Standard storage controllers for bare metal:
+    "nvme"
+    "ahci"
+    "xhci_pci"
+    "usb_storage"
+    "sd_mod"
+    # VirtIO drivers for QEMU / MicroVMs:
     "virtio_blk"
     "virtio_pci"
     "virtio_scsi"

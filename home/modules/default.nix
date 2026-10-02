@@ -10,6 +10,10 @@
   ...
 }:
 {
+  imports = [
+    ./desktop
+  ];
+
   home.username = "iso";
   home.homeDirectory = "/home/iso";
 

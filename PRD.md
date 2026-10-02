@@ -52,7 +52,7 @@ The base operating system is non-negotiably declarative and immutable.
 * **Flake-Driven Architecture**: The entire machine configuration (kernel parameters, drivers, desktop compositor, default toolchains, network configurations) is defined in a hermetic `flake.nix`.
 * **"Erase Your Darlings" (Stateless Root)**:
   * The root filesystem (`/`) is an ephemeral Btrfs subvolume, wiped and recreated on every boot (initrd-stage erase unit). This achieves the same outcome as a RAM-backed tmpfs root without its memory and disk-full hazards.
-  * Only strictly designated directories (`/nix`, `/persist`, `/home/<user>`) persist across reboots.
+  * Only strictly designated directories (`/nix`, `/persist`, and whitelisted paths under `/home/<user>` such as workspaces, keys, and dotfiles) persist across reboots via declarative impermanence.
   * No stray files, zombie configurations, or rogue packages can survive a restart.
 * **Instant Generational Rollbacks**:
   * Every system rebuild creates an immutable generation symlink.
@@ -158,9 +158,9 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
 - [x] Produce automated bootable ISO (`nix build .#nixosConfigurations.iso.config.system.build.isoImage`).
 
 ### Phase 2: Compositor & Aesthetics (The Canvas)
-- [ ] Package and configure Hyprland via Home-Manager with custom keybindings.
-- [ ] Develop the custom high-contrast, modern sci-fi color palette and typography (JetBrains Mono / Inter).
-- [ ] Implement basic window management rules and automated workspace layouts.
+- [x] Package and configure Hyprland via Home-Manager with custom keybindings.
+- [x] Develop the custom high-contrast, modern sci-fi color palette and typography (JetBrains Mono / Inter).
+- [x] Implement basic window management rules and automated workspace layouts.
 
 ### Phase 3: The Sensor Array (MCP Telemetry Daemon)
 - [ ] Build the standalone Rust daemon interfacing with D-Bus (`zbus`).

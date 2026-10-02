@@ -1,0 +1,93 @@
+# ISOLinear — desktop compositor & display subsystem (Phase 2).
+#
+# Provides the system-level foundation for Wayland and Hyprland:
+# graphics drivers, greetd login manager, XDG desktop portals,
+# Polkit authentication, and system typography.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+{
+  # --- Wayland & Hyprland system integration -------------------------------
+  programs.hyprland = {
+    enable = true;
+    withUWSM = true;
+  };
+
+  # Graphics / Mesa hardware acceleration
+  hardware.graphics = {
+    enable = true;
+    enable32Bit = true;
+  };
+
+  # XDG Desktop Portal (Hyprland + GTK fallback for file pickers)
+  xdg.portal = {
+    enable = true;
+    extraPortals = [
+      pkgs.xdg-desktop-portal-gtk
+    ];
+  };
+
+  # Polkit authentication & PAM rules
+  security.polkit.enable = true;
+  security.pam.services.hyprlock = { };
+
+  # --- Display / Login Manager (greetd + tuigreet) -------------------------
+  # Lightweight, console-based greetd session launcher that runs cleanly on
+  # Wayland/KMS without pulling in heavy display manager stacks (GDM/SDDM).
+  services.greetd = {
+    enable = true;
+    settings = {
+      default_session = {
+        command = "${pkgs.tuigreet}/bin/tuigreet --time --remember --remember-user-session --cmd Hyprland";
+        user = "greeter";
+      };
+    };
+  };
+
+  # Suppress systemd log spam on tty1 so tuigreet displays cleanly
+  systemd.services.greetd.serviceConfig = {
+    Type = "idle";
+    StandardInput = "tty";
+    StandardOutput = "tty";
+    StandardError = "journal";
+    TTYReset = true;
+    TTYVHangup = true;
+    TTYVTDisallocate = true;
+  };
+
+  # --- Typography (JetBrains Mono + Inter) ---------------------------------
+  fonts = {
+    enableDefaultPackages = true;
+    packages = with pkgs; [
+      inter
+      jetbrains-mono
+      nerd-fonts.jetbrains-mono
+    ];
+    fontconfig = {
+      defaultFonts = {
+        monospace = [
+          "JetBrains Mono"
+          "JetBrainsMono Nerd Font"
+        ];
+        sansSerif = [
+          "Inter"
+        ];
+        serif = [
+          "Inter"
+        ];
+      };
+    };
+  };
+
+  # --- System-level Wayland utilities --------------------------------------
+  environment.systemPackages = with pkgs; [
+    brightnessctl
+    grim
+    libnotify
+    slurp
+    wl-clipboard
+  ];
+}
