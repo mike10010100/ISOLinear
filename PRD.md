@@ -158,10 +158,10 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
 - [x] Produce automated bootable ISO (`nix build .#nixosConfigurations.iso.config.system.build.isoImage`).
 
 ### Phase 2: Compositor & Aesthetics (The Canvas)
-- [ ] Package and configure Hyprland via Home-Manager with custom keybindings.
-- [ ] Develop the custom high-contrast, modern sci-fi color palette and typography (JetBrains Mono / Inter).
-- [ ] Implement basic window management rules and automated workspace layouts.
-  > *Status: implemented in the modern Hyprland Lua config schema; not yet boot-tested on hardware.*
+- [x] Package and configure Hyprland via Home-Manager with custom keybindings.
+- [x] Develop the custom high-contrast, modern sci-fi color palette and typography (JetBrains Mono / Inter).
+- [x] Implement basic window management rules and automated workspace layouts.
+  > *Status: Fully implemented and verified on target VM with UWSM session management, tuigreet console DM, Mako notifications, and Kitty dynamic tiling.*
 
 ### Phase 3: The Sensor Array (MCP Telemetry Daemon)
 - [ ] Build the standalone Rust daemon interfacing with D-Bus (`zbus`).

@@ -18,6 +18,7 @@
 #     --mode destroy,format,mount --flake .#workstation --argstr disk /dev/nvme0n1
 {
   disk ? "/dev/nvme0n1",
+  passwordFile ? null,
   ...
 }:
 let
@@ -55,7 +56,8 @@ in
             content = {
               type = "luks";
               name = "cryptroot";
-              # Prompt for the passphrase interactively at install time.
+              passwordFile = passwordFile;
+              # Prompt for the passphrase interactively at install time if passwordFile is null.
               # To add a keyfile / FIDO2 / TPM unlock, set `settings` and/or
               # `enrollFido2` here; disko will wire up initrd unlock.
               settings = {
