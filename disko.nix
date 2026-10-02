@@ -12,9 +12,10 @@
 # impermanence.
 #
 # The target device is intentionally parameterised so the same layout can be
-# reused for a VM image, a spare drive, or real hardware. Override with e.g.:
+# reused for a VM image, a spare drive, or real hardware. Override with e.g.
+# (note --argstr, not --arg: disko's device option requires a string):
 #   nix run github:nix-community/disko -- \
-#     --mode destroy,format,mount --flake .#workstation --arg disk /dev/nvme1n1
+#     --mode destroy,format,mount --flake .#workstation --argstr disk /dev/nvme0n1
 {
   disk ? "/dev/nvme0n1",
   ...

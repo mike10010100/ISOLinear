@@ -27,16 +27,13 @@
   boot.tmp.cleanOnBoot = true;
 
   # Mirror the console to the serial port so headless agents (and CI/QEMU)
-  # can drive the machine: kernel + systemd + a getty on ttyS0.
+  # can drive the machine. systemd automatically spawns a getty on every
+  # console listed on the kernel command line, so the second `console=`
+  # below is what produces serial-getty@ttyS0 — no explicit unit needed.
   boot.kernelParams = [
     "console=tty0"
     "console=ttyS0,115200"
   ];
-  systemd.services."serial-getty@ttyS0" = {
-    enable = true;
-    wantedBy = [ "multi-user.target" ];
-    serviceConfig.Restart = "always";
-  };
 
   # --- Nix daemon ----------------------------------------------------------
   nix.settings = {

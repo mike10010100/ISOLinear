@@ -32,8 +32,10 @@
     vim
   ];
 
-  # The live user has no password; physical access to the installer is the
-  # trust boundary. Root login over SSH is enabled for nixos-anywhere.
+  # The live user's password is intentionally a plaintext, well-known value:
+  # the trust boundary is physical access to the installer (and root SSH for
+  # nixos-anywhere). This is deliberately NOT the durable-password pattern
+  # used by the workstation (hashedPasswordFile on /persist).
   users.users.iso = {
     isNormalUser = true;
     extraGroups = [ "wheel" ];

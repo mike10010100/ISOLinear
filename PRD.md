@@ -152,10 +152,10 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
 ## 6. Project Roadmap
 
 ### Phase 1: Foundation (The Core Flake)
-- [ ] Initialize repository structure with Nix Flakes, Disko, and Home-Manager.
-- [ ] Implement declarative base configuration for x86_64 hardware.
-- [ ] Configure `disko` profile for encrypted Btrfs with ephemeral root.
-- [ ] Produce automated bootable ISO (`nix build .#nixosConfigurations.iso.config.system.build.isoImage`).
+- [x] Initialize repository structure with Nix Flakes, Disko, and Home-Manager.
+- [x] Implement declarative base configuration for x86_64 hardware.
+- [x] Configure `disko` profile for encrypted Btrfs with ephemeral root.
+- [x] Produce automated bootable ISO (`nix build .#nixosConfigurations.iso.config.system.build.isoImage`).
 
 ### Phase 2: Compositor & Aesthetics (The Canvas)
 - [ ] Package and configure Hyprland via Home-Manager with custom keybindings.
