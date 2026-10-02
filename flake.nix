@@ -58,6 +58,27 @@
           ];
         };
 
+        vm = nixpkgs.lib.nixosSystem {
+          system = "x86_64-linux";
+          specialArgs = { inherit inputs self; };
+          modules = [
+            disko.nixosModules.disko
+            home-manager.nixosModules.home-manager
+            impermanence.nixosModules.impermanence
+            {
+              imports = [ (import ./disko.nix { disk = "/dev/vda"; }) ];
+            }
+            ./hosts/workstation
+            {
+              # QEMU / KVM virtio guest defaults
+              boot.kernelParams = [ "initcall_blacklist=simpledrm_platform_driver_init" ];
+              environment.sessionVariables = {
+                AQ_NO_MODIFIERS = "1";
+              };
+            }
+          ];
+        };
+
         iso = nixpkgs.lib.nixosSystem {
           system = "x86_64-linux";
           specialArgs = { inherit inputs self; };

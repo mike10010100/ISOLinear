@@ -11,11 +11,14 @@
 # lives in the "/persist" subvolume mounted at /persist and is re-bound by
 # impermanence.
 #
-# The target device is intentionally parameterised so the same layout can be
-# reused for a VM image, a spare drive, or real hardware. Override with e.g.
-# (note --argstr, not --arg: disko's device option requires a string):
+# Parameters:
+#   disk         - target block device path (default: "/dev/nvme0n1").
+#   passwordFile - optional path to a LUKS passphrase file for non-interactive
+#                  provisioning (default: null, prompts interactively).
+# Override with e.g. (note --argstr, not --arg: requires strings):
 #   nix run github:nix-community/disko -- \
-#     --mode destroy,format,mount --flake .#workstation --argstr disk /dev/nvme0n1
+#     --mode destroy,format,mount --flake .#workstation \
+#     --argstr disk /dev/nvme0n1 --argstr passwordFile /tmp/luks-password
 {
   disk ? "/dev/nvme0n1",
   passwordFile ? null,
@@ -56,7 +59,7 @@ in
             content = {
               type = "luks";
               name = "cryptroot";
-              passwordFile = passwordFile;
+              inherit passwordFile;
               # Prompt for the passphrase interactively at install time if passwordFile is null.
               # To add a keyfile / FIDO2 / TPM unlock, set `settings` and/or
               # `enrollFido2` here; disko will wire up initrd unlock.

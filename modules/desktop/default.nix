@@ -24,8 +24,6 @@
 
   environment.sessionVariables = {
     NIXOS_OZONE_WL = "1";
-    WLR_NO_HARDWARE_CURSORS = "1";
-    AQ_NO_MODIFIERS = "1";
   };
 
   # Graphics / Mesa hardware acceleration
@@ -53,24 +51,13 @@
   # `Hyprland` also works directly if UWSM is ever disabled.
   services.greetd = {
     enable = true;
+    useTextGreeter = true;
     settings = {
       default_session = {
         command = "${pkgs.tuigreet}/bin/tuigreet --time --remember --remember-user-session --cmd '${pkgs.uwsm}/bin/uwsm start -e -D Hyprland hyprland.desktop'";
         user = "greeter";
       };
     };
-  };
-
-  # Suppress systemd log spam on tty1 so tuigreet displays cleanly
-  systemd.services.greetd.serviceConfig = {
-    Type = "idle";
-    StandardInput = "tty";
-    StandardOutput = "tty";
-    StandardError = "journal";
-    TTYPath = "/dev/tty1";
-    TTYReset = true;
-    TTYVHangup = true;
-    TTYVTDisallocate = true;
   };
 
   # --- Typography (JetBrains Mono + Inter) ---------------------------------

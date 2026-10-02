@@ -37,7 +37,6 @@
   boot.kernelParams = [
     "console=tty0"
     "console=ttyS0,115200"
-    "initcall_blacklist=simpledrm_platform_driver_init"
   ];
 
   # --- Nix daemon ----------------------------------------------------------
@@ -129,7 +128,7 @@
     ];
     hashedPasswordFile = "/persist/secrets/iso-password.hash";
   };
-  security.sudo.wheelNeedsPassword = false;
+  security.sudo.wheelNeedsPassword = true;
 
   # --- Remote install / administration -------------------------------------
   services.openssh = {

@@ -17,8 +17,6 @@
 
   # Wayland session variables for seamless tool integration
   home.sessionVariables = {
-    # Force Electron and Chromium apps to use Wayland natively
-    NIXOS_OZONE_WL = "1";
     # Force Firefox to use Wayland
     MOZ_ENABLE_WAYLAND = "1";
     # Desktop identity

@@ -95,9 +95,11 @@ nix eval .#nixosConfigurations.workstation.config.system.build.toplevel.drvPath
 nix build .#iso          # -> result/iso/*.iso
 
 # Partition, format and mount a target disk declaratively.
-# `--argstr disk` overrides the device (default: /dev/nvme0n1). Note the
-# pinned disko rev must match flake.lock to avoid version skew. Use
-# --argstr (not --arg): disko's device option requires a string.
+# `--argstr disk` overrides the device (default: /dev/nvme0n1).
+# `--argstr passwordFile` optionally supplies a passphrase file for automated /
+# non-interactive installs (default: null, prompts interactively).
+# Note the pinned disko rev must match flake.lock to avoid version skew. Use
+# --argstr (not --arg): disko options require strings.
 nix run "github:nix-community/disko/725ea35e410ad83be4931d1bff7e090eacaf3563" -- \
   --mode destroy,format,mount --flake .#workstation --argstr disk /dev/nvme0n1
 

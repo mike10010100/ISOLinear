@@ -161,7 +161,7 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
 - [x] Package and configure Hyprland via Home-Manager with custom keybindings.
 - [x] Develop the custom high-contrast, modern sci-fi color palette and typography (JetBrains Mono / Inter).
 - [x] Implement basic window management rules and automated workspace layouts.
-  > *Status: Fully implemented and verified on target VM with UWSM session management, tuigreet console DM, Mako notifications, and Kitty dynamic tiling.*
+  > *Status: Fully implemented and verified on target QEMU VM (UEFI OVMF, virtio-gpu, encrypted Btrfs with Disko) with UWSM session management, tuigreet console DM, Mako notifications, and Kitty dynamic tiling; bare-metal hardware validation pending.*
 
 ### Phase 3: The Sensor Array (MCP Telemetry Daemon)
 - [ ] Build the standalone Rust daemon interfacing with D-Bus (`zbus`).

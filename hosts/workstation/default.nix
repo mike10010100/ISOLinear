@@ -43,4 +43,18 @@
     "virtio_scsi"
     "virtio_net"
   ];
+
+  # QEMU / KVM virtualization specialisation.
+  # Selectable from the bootloader menu for virtualized environments.
+  # Addresses virtualized display quirks under QEMU virtio-vga / OVMF GOP:
+  # 1. simpledrm claims /dev/dri/card0 ahead of virtio_gpu in QEMU; blacklisting
+  #    simpledrm's initcall allows virtio_gpu to claim card0. On bare metal,
+  #    simpledrm is preserved for the early initrd console and LUKS passphrase prompt.
+  # 2. virtio_gpu lacks DRM modifier support in Aquamarine, requiring AQ_NO_MODIFIERS=1.
+  specialisation.vm.configuration = {
+    boot.kernelParams = [ "initcall_blacklist=simpledrm_platform_driver_init" ];
+    environment.sessionVariables = {
+      AQ_NO_MODIFIERS = "1";
+    };
+  };
 }

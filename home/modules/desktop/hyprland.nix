@@ -59,8 +59,9 @@ in
     # the format is stable regardless of stateVersion.
     configType = "lua";
 
-    # UWSM manages the systemd session lifecycle; disabling Home Manager's
-    # systemd targets prevents premature session teardown.
+    # UWSM manages the systemd session lifecycle, environment export, and
+    # XDG autostart applications. Disabling Home Manager's hyprland-session.target
+    # prevents duplicate/conflicting target teardown.
     systemd.enable = false;
 
     extraConfig = ''
@@ -143,10 +144,6 @@ in
             natural_scroll = true;
             tap_to_click = true;
           };
-        };
-
-        debug = {
-          enable_stdout_logs = true;
         };
       };
 
