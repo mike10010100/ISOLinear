@@ -158,7 +158,7 @@ pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
     }
 
     // 2. Reject sensitive credentials or hidden dotfile components
-    let is_tmp = canonical.starts_with("/tmp") || canonical.starts_with("/var/tmp");
+    let is_tmp = is_temp_path(&canonical);
     for component in canonical.components() {
         if let std::path::Component::Normal(c) = component {
             let comp_str = c.to_string_lossy();
@@ -178,7 +178,6 @@ pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
     }
 
     // 3. Strict allowlist validation
-    let is_tmp = canonical.starts_with("/tmp") || canonical.starts_with("/var/tmp");
     let is_allowed_project = is_within_allowed_project_dir(&canonical);
 
     if !is_tmp && !is_allowed_project {
@@ -189,6 +188,23 @@ pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
     }
 
     Ok(canonical)
+}
+
+fn is_temp_path(path: &Path) -> bool {
+    if path.starts_with("/tmp") || path.starts_with("/var/tmp") || path.starts_with("/build") {
+        return true;
+    }
+    let system_temp = std::env::temp_dir();
+    if system_temp != Path::new("/") && path.starts_with(&system_temp) {
+        return true;
+    }
+    if let Some(tmpdir) = std::env::var_os("TMPDIR") {
+        let p = Path::new(&tmpdir);
+        if p != Path::new("/") && path.starts_with(p) {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_within_allowed_project_dir(path: &Path) -> bool {

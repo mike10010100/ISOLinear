@@ -420,7 +420,7 @@ fn validate_workspace_path_str(ws: &str) -> Result<()> {
             "Workspace path '{ws}' violates sandbox security policy"
         )));
     }
-    let is_tmp = ws == "/tmp" || ws.starts_with("/tmp/") || ws.starts_with("/var/tmp/");
+    let is_tmp = is_temp_path_str(ws);
     for component in p.components() {
         if let std::path::Component::Normal(c) = component {
             let s = c.to_string_lossy();
@@ -456,6 +456,35 @@ fn validate_workspace_path_str(ws: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+fn is_temp_path_str(ws: &str) -> bool {
+    if ws == "/tmp"
+        || ws.starts_with("/tmp/")
+        || ws == "/var/tmp"
+        || ws.starts_with("/var/tmp/")
+        || ws == "/build"
+        || ws.starts_with("/build/")
+    {
+        return true;
+    }
+    let sys_tmp = std::env::temp_dir();
+    if sys_tmp != std::path::Path::new("/") {
+        let sys_tmp_str = sys_tmp.to_string_lossy();
+        if ws == sys_tmp_str || ws.starts_with(&format!("{sys_tmp_str}/")) {
+            return true;
+        }
+    }
+    if let Some(tmpdir) = std::env::var_os("TMPDIR") {
+        let p = std::path::Path::new(&tmpdir);
+        if p != std::path::Path::new("/") {
+            let p_str = p.to_string_lossy();
+            if ws == p_str || ws.starts_with(&format!("{p_str}/")) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn find_holodeck_bin() -> std::path::PathBuf {
