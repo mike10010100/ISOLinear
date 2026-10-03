@@ -96,7 +96,18 @@
       # type requires a string, and --arg produces a Nix path literal.
       diskoConfigurations.workstation = import ./disko.nix;
 
-      packages.x86_64-linux.iso = self.nixosConfigurations.iso.config.system.build.isoImage;
+      packages = forAllSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
+        {
+          sensor-array = pkgs.callPackage ./pkgs/sensor-array { };
+        }
+        // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          iso = self.nixosConfigurations.iso.config.system.build.isoImage;
+        }
+      );
 
       devShells = forAllSystems (
         system:
@@ -107,15 +118,21 @@
           default = pkgs.mkShell {
             packages = with pkgs; [
               nixfmt
+              cargo
+              rustc
+              clippy
+              rustfmt
+              pkg-config
             ];
             shellHook = ''
               echo "ISOLinear dev shell — system: ${system}"
               echo "Nix: $(nix --version)"
+              echo "Rust: $(rustc --version)"
             '';
           };
         }
       );
 
-      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt);
+      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt-rfc-style);
     };
 }

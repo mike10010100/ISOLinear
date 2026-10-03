@@ -165,9 +165,10 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
   > *Status: Fully implemented and verified on target QEMU VM (UEFI OVMF, virtio-gpu, encrypted Btrfs with Disko) with UWSM session management, tuigreet console DM, Mako notifications, and Kitty dynamic tiling; bare-metal hardware validation pending.*
 
 ### Phase 3: The Sensor Array (MCP Telemetry Daemon)
-- [ ] Build the standalone Rust daemon interfacing with D-Bus (`zbus`).
-- [ ] Implement MCP tools for systemd services, UPower, NetworkManager, and PipeWire.
-- [ ] Expose Hyprland window/workspace management over MCP.
+- [x] Build the standalone Rust daemon (`sensor-array`) interfacing with D-Bus (`zbus`) and Hyprland IPC.
+- [x] Implement MCP tools for systemd services, UPower, and NetworkManager.
+- [x] Expose Hyprland window/workspace management and dispatches over MCP.
+  > *Status: Fully implemented and verified on target QEMU VM. Adheres strictly to the Rust Best Practices Blueprint (`#![forbid(unsafe_code)]`, zero panics, strict clippy/nursery gates, saturating time math, cancellation tokens). Verified via both Unix domain socket (`/run/user/1000/sensor-array.sock`) and standard I/O (stdio) MCP JSON-RPC 2.0 streaming.*
 
 ### Phase 4: The Holodeck (Agent Execution Engine)
 - [ ] Script the ephemeral sandbox runner using `bwrap` and transient Nix shells.

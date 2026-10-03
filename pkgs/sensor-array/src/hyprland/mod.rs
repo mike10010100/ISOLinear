@@ -1,0 +1,256 @@
+//! Hyprland compositor IPC client for workspace and window control.
+
+use crate::error::{Result, SensorError};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::PathBuf;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+
+/// Information about a Hyprland workspace.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Workspace {
+    /// Numeric workspace identifier.
+    pub id: i64,
+    /// Human-readable workspace name.
+    pub name: String,
+    /// Monitor output hosting this workspace.
+    pub monitor: String,
+    /// Number of managed windows currently inside this workspace.
+    pub windows: u32,
+    /// Whether this workspace is persistent.
+    pub ispersistent: bool,
+}
+
+/// Information about an open Wayland window / client.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Window {
+    /// Window memory address / unique identifier in Hyprland.
+    pub address: String,
+    /// Window title.
+    pub title: String,
+    /// Window application class.
+    pub class: String,
+    /// Assigned workspace ID.
+    pub workspace_id: i64,
+    /// Assigned workspace name.
+    pub workspace_name: String,
+    /// Whether the window is currently floating.
+    pub floating: bool,
+    /// Process ID owning this window.
+    pub pid: u32,
+}
+
+/// Client for communicating with the Hyprland IPC Unix domain socket.
+#[derive(Debug, Clone, Default)]
+pub struct HyprlandClient;
+
+impl HyprlandClient {
+    /// Creates a new `HyprlandClient`.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self
+    }
+
+    /// Discovers the path to Hyprland's request Unix domain socket (`.socket.sock`).
+    pub fn discover_socket_path() -> Result<PathBuf> {
+        // 1. Try $HYPRLAND_INSTANCE_SIGNATURE + $XDG_RUNTIME_DIR
+        let xdg_runtime =
+            std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", nix_uid()));
+
+        if let Ok(sig) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
+            let candidate = PathBuf::from(&xdg_runtime)
+                .join("hypr")
+                .join(sig)
+                .join(".socket.sock");
+            if candidate.exists() {
+                return Ok(candidate);
+            }
+        }
+
+        // 2. Scan $XDG_RUNTIME_DIR/hypr/*/ for .socket.sock
+        let hypr_dir = PathBuf::from(&xdg_runtime).join("hypr");
+        if hypr_dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&hypr_dir) {
+                for entry in entries.flatten() {
+                    let sock = entry.path().join(".socket.sock");
+                    if sock.exists() {
+                        return Ok(sock);
+                    }
+                }
+            }
+        }
+
+        Err(SensorError::ServiceUnavailable(
+            "Hyprland IPC socket not found; is Hyprland running?".to_string(),
+        ))
+    }
+
+    /// Sends a raw command to Hyprland's IPC socket and reads the entire response.
+    pub async fn query_raw(cmd: &str) -> Result<String> {
+        let sock_path = Self::discover_socket_path()?;
+        let mut stream = UnixStream::connect(&sock_path).await.map_err(|e| {
+            SensorError::Hyprland(format!(
+                "Failed to connect to Hyprland socket at {}: {e}",
+                sock_path.display()
+            ))
+        })?;
+
+        stream.write_all(cmd.as_bytes()).await.map_err(|e| {
+            SensorError::Hyprland(format!("Failed to write to Hyprland socket: {e}"))
+        })?;
+
+        // Hyprland closes connection or writes EOF after sending response
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.map_err(|e| {
+            SensorError::Hyprland(format!("Failed to read from Hyprland socket: {e}"))
+        })?;
+
+        String::from_utf8(response)
+            .map_err(|e| SensorError::Hyprland(format!("Hyprland response was invalid UTF-8: {e}")))
+    }
+
+    /// Fetches all workspaces currently open in Hyprland.
+    pub async fn get_workspaces(&self) -> Result<Vec<Workspace>> {
+        let raw = Self::query_raw("j/workspaces").await?;
+        let values: Vec<Value> = serde_json::from_str(&raw).map_err(|e| {
+            SensorError::Hyprland(format!("Failed to parse workspaces JSON: {e}\nRaw: {raw}"))
+        })?;
+
+        let workspaces = values
+            .into_iter()
+            .map(|v| Workspace {
+                id: v.get("id").and_then(Value::as_i64).unwrap_or(0),
+                name: v
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                monitor: v
+                    .get("monitor")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                windows: v
+                    .get("windows")
+                    .and_then(Value::as_u64)
+                    .and_then(|w| u32::try_from(w).ok())
+                    .unwrap_or(0),
+                ispersistent: v
+                    .get("ispersistent")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+            .collect();
+
+        Ok(workspaces)
+    }
+
+    /// Fetches all open client windows.
+    pub async fn get_windows(&self) -> Result<Vec<Window>> {
+        let raw = Self::query_raw("j/clients").await?;
+        let values: Vec<Value> = serde_json::from_str(&raw).map_err(|e| {
+            SensorError::Hyprland(format!("Failed to parse clients JSON: {e}\nRaw: {raw}"))
+        })?;
+
+        let windows = values
+            .into_iter()
+            .map(|v| {
+                let ws = v.get("workspace");
+                let workspace_id = ws
+                    .and_then(|w| w.get("id"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let workspace_name = ws
+                    .and_then(|w| w.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+
+                Window {
+                    address: v
+                        .get("address")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    title: v
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    class: v
+                        .get("class")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    workspace_id,
+                    workspace_name,
+                    floating: v.get("floating").and_then(Value::as_bool).unwrap_or(false),
+                    pid: v
+                        .get("pid")
+                        .and_then(Value::as_u64)
+                        .and_then(|p| u32::try_from(p).ok())
+                        .unwrap_or(0),
+                }
+            })
+            .collect();
+
+        Ok(windows)
+    }
+
+    /// Executes a dispatch action against Hyprland.
+    ///
+    /// Supports both Hyprland 0.56+ Lua dispatchers (`hl.dsp.*`) and standard
+    /// legacy dispatcher strings (`workspace 2`, `exec kitty`, `killactive`).
+    pub async fn dispatch(&self, command: &str) -> Result<String> {
+        let trimmed = command.trim();
+
+        // Check if command is already a Lua expression
+        let payload = if trimmed.starts_with("hl.dsp.") || trimmed.starts_with("return ") {
+            format!("j/dispatch {trimmed}")
+        } else if let Some(ws_arg) = trimmed.strip_prefix("workspace ") {
+            let arg = ws_arg.trim();
+            arg.parse::<i64>().map_or_else(
+                |_| format!("j/dispatch hl.dsp.focus({{ workspace = \"{arg}\" }})"),
+                |num| format!("j/dispatch hl.dsp.focus({{ workspace = {num} }})"),
+            )
+        } else if let Some(cmd_arg) = trimmed.strip_prefix("exec ") {
+            let arg = cmd_arg.trim();
+            format!("j/dispatch hl.dsp.exec_cmd(\"{arg}\")")
+        } else if trimmed == "killactive" || trimmed == "close" {
+            "j/dispatch hl.dsp.window.close()".to_string()
+        } else if trimmed == "fullscreen" {
+            "j/dispatch hl.dsp.window.fullscreen({ action = \"toggle\" })".to_string()
+        } else if trimmed == "togglefloating" || trimmed == "float" {
+            "j/dispatch hl.dsp.window.float({ action = \"toggle\" })".to_string()
+        } else {
+            // Forward directly to raw dispatch
+            format!("j/dispatch {trimmed}")
+        };
+
+        let response = Self::query_raw(&payload).await?;
+        if response.starts_with("error:") {
+            Err(SensorError::Hyprland(response))
+        } else {
+            Ok(response)
+        }
+    }
+}
+
+fn nix_uid() -> u32 {
+    // Current user UID fallback
+    // In linux libc or rust standard library without unsafe:
+    // read /proc/self/status or fallback to 1000
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("Uid:\t") {
+                if let Some(uid_str) = rest.split_whitespace().next() {
+                    if let Ok(uid) = uid_str.parse::<u32>() {
+                        return uid;
+                    }
+                }
+            }
+        }
+    }
+    1000
+}

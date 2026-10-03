@@ -112,6 +112,29 @@ nix shell nixpkgs#mkpasswd -c mkpasswd > /mnt/persist/secrets/iso-password.hash
 nixos-install --flake .#workstation --no-root-passwd
 ```
 
+### The Sensor Array (MCP Telemetry Daemon)
+
+Agents (Claude, Cursor, Antigravity) connect to the local telemetry daemon via standard input/output or the ambient user Unix domain socket:
+
+```sh
+# Method 1: Direct stdio invocation (for subprocess MCP clients)
+sensor-array --stdio
+
+# Method 2: Ambient session socket (persisted under user runtime dir)
+nc -U /run/user/$UID/sensor-array.sock
+```
+
+#### Exposed MCP Tools:
+* `systemd_list_units`: Query loaded/active system and user units.
+* `systemd_get_unit_status`: Inspect unit load, active state, sub-state, and enablement.
+* `systemd_restart_unit`: Restart user or system service units.
+* `network_get_status`: `NetworkManager` connectivity, active connection, interfaces, and IPv4 addresses.
+* `power_get_status`: `UPower` battery level, charging status, and AC connection.
+* `hyprland_get_workspaces`: Wayland active workspaces, monitor assignments, and window counts.
+* `hyprland_get_windows`: Open application windows, window titles, classes, and positions.
+* `hyprland_dispatch`: Dispatch compositor actions (`workspace <N>`, `exec <app>`, `close`, Lua dispatches).
+
+
 
 ---
 

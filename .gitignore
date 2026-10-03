@@ -14,3 +14,5 @@ result-*
 # Build caches & logs
 *.log
 scratch/
+target/
+pkgs/**/target/

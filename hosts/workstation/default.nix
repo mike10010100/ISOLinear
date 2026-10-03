@@ -13,8 +13,11 @@
   imports = [
     ../../modules/core
     ../../modules/desktop
+    ../../modules/sensor-array
     ../../home
   ];
+
+  services.sensor-array.enable = true;
 
   networking.hostName = "workstation";
 

@@ -1,0 +1,32 @@
+#![deny(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::todo,
+    clippy::unimplemented,
+    missing_docs,
+    rust_2018_idioms
+)]
+#![forbid(unsafe_code)]
+#![allow(clippy::missing_errors_doc)]
+
+//! # `ISOLinear` Sensor Array Daemon
+//!
+//! Agent-native OS telemetry and control daemon exposing systemd, `NetworkManager`,
+//! `UPower`, and Hyprland state over the Model Context Protocol (MCP).
+//!
+//! Follows the Rust Best Practices Blueprint for zero production panics,
+//! strict linting, and defensive concurrency.
+
+pub mod dbus;
+pub mod error;
+pub mod hyprland;
+pub mod mcp;
+pub mod tools;
+
+pub use error::{Result, SensorError};
+pub use mcp::{run_socket, run_stdio, McpServer};
+pub use tools::ToolRegistry;
