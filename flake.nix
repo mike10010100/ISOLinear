@@ -103,6 +103,7 @@
         in
         {
           sensor-array = pkgs.callPackage ./pkgs/sensor-array { };
+          holodeck = pkgs.callPackage ./pkgs/holodeck { };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           iso = self.nixosConfigurations.iso.config.system.build.isoImage;

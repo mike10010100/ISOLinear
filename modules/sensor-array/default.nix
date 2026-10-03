@@ -34,6 +34,12 @@ in
       after = [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
 
+      path = [
+        config.programs.holodeck.package
+        pkgs.bubblewrap
+        pkgs.coreutils
+      ];
+
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/sensor-array --socket %t/sensor-array.sock";
         Restart = "on-failure";

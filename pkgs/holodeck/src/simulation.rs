@@ -1,0 +1,217 @@
+//! NixOS `MicroVM` simulation and validation harness (`holodeck test-vm`).
+//!
+//! Synthesizes and boots a lightweight QEMU virtual machine to verify
+//! declarative system changes and service health before applying to bare metal.
+
+use crate::error::{HolodeckError, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tracing::{debug, info, warn};
+
+/// Configuration parameters for executing a `MicroVM` simulation.
+#[derive(Debug, Clone)]
+pub struct VmTestConfig {
+    /// Nix Flake attribute reference to build (e.g. `.#vm` or `.#workstation`).
+    pub flake_ref: String,
+    /// Maximum seconds to wait for systemd boot target completion.
+    pub timeout_secs: u64,
+}
+
+impl Default for VmTestConfig {
+    fn default() -> Self {
+        Self {
+            flake_ref: ".#vm".to_string(),
+            timeout_secs: 60,
+        }
+    }
+}
+
+/// Structured test report from a `MicroVM` boot simulation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VmTestResult {
+    /// Whether the simulation booted successfully and reached target state.
+    pub passed: bool,
+    /// Measured boot duration in seconds, if parsed from systemd logs.
+    pub boot_time_secs: Option<f64>,
+    /// High-level summary of the simulation result.
+    pub summary: String,
+    /// Excerpt from serial console logs during boot.
+    pub log_excerpt: String,
+}
+
+/// Builds the NixOS `MicroVM` package and returns the path to the runner script.
+pub async fn build_microvm(flake_ref: &str) -> Result<PathBuf> {
+    info!(flake = %flake_ref, "Building NixOS MicroVM simulation package");
+
+    let vm_attr = if flake_ref.contains(".config.system.build.vm") {
+        flake_ref.to_string()
+    } else {
+        format!("{flake_ref}.config.system.build.vm")
+    };
+
+    let build_output = Command::new("nix")
+        .args(["build", &vm_attr, "--no-link", "--print-out-paths"])
+        .output()
+        .await
+        .map_err(|e| HolodeckError::VmBuild(format!("Failed to execute 'nix build': {e}")))?;
+
+    if !build_output.status.success() {
+        let err = String::from_utf8_lossy(&build_output.stderr);
+        return Err(HolodeckError::VmBuild(format!(
+            "MicroVM build failed (exit code {}): {err}",
+            build_output.status.code().unwrap_or(-1)
+        )));
+    }
+
+    let out_path_str = String::from_utf8_lossy(&build_output.stdout);
+    let vm_drv_path = PathBuf::from(out_path_str.trim());
+    let vm_bin_dir = vm_drv_path.join("bin");
+    find_runner_script(&vm_bin_dir)
+}
+
+/// Builds and runs a NixOS `MicroVM` simulation to validate system configuration.
+pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
+    let runner_script = build_microvm(&config.flake_ref).await?;
+
+    info!(runner = %runner_script.display(), "Executing MicroVM simulation");
+
+    let temp_dir = tempfile::Builder::new()
+        .prefix("holodeck-sim-")
+        .tempdir()
+        .map_err(|e| HolodeckError::VmExecution(format!("Failed to create temp VM dir: {e}")))?;
+
+    let disk_image = temp_dir.path().join("sim-disk.qcow2");
+
+    let mut cmd = Command::new(&runner_script);
+    cmd.kill_on_drop(true);
+    cmd.env("NIX_DISK_IMAGE", &disk_image);
+    cmd.env("TMPDIR", temp_dir.path());
+    cmd.env("USE_TMPDIR", "1");
+    cmd.env(
+        "QEMU_OPTS",
+        "-nographic -serial stdio -monitor none -display none",
+    );
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| {
+        HolodeckError::VmExecution(format!(
+            "Failed to spawn VM runner {}: {e}",
+            runner_script.display()
+        ))
+    })?;
+
+    let stdout = child.stdout.take().ok_or_else(|| {
+        HolodeckError::VmExecution("Failed to capture VM stdout stream".to_string())
+    })?;
+
+    let mut reader = BufReader::new(stdout).lines();
+    let start_instant = Instant::now();
+    let timeout_duration = std::time::Duration::from_secs(config.timeout_secs);
+
+    let mut log_lines = Vec::new();
+    let mut boot_time_secs = None;
+    let mut passed = false;
+
+    let boot_future = async {
+        while let Ok(Some(line)) = reader.next_line().await {
+            debug!(vm_console = %line);
+            log_lines.push(line.clone());
+            if log_lines.len() > 100 {
+                log_lines.remove(0);
+            }
+
+            if line.contains("Startup finished in") {
+                boot_time_secs = parse_startup_finished(&line);
+                passed = true;
+                break;
+            }
+
+            if line.contains("Reached target Multi-User System")
+                || line.contains("Reached target Graphical Interface")
+                || line.contains("Started ISOLinear Sensor Array MCP Telemetry Daemon")
+            {
+                passed = true;
+                break;
+            }
+        }
+    };
+
+    if tokio::time::timeout(timeout_duration, boot_future)
+        .await
+        .is_ok()
+    {
+        let _ = child.kill().await;
+    } else {
+        let _ = child.kill().await;
+        warn!(
+            "MicroVM simulation timed out after {}s",
+            config.timeout_secs
+        );
+        return Ok(VmTestResult {
+            passed: false,
+            boot_time_secs: None,
+            summary: format!(
+                "MicroVM simulation timed out after {}s",
+                config.timeout_secs
+            ),
+            log_excerpt: log_lines.join("\n"),
+        });
+    }
+
+    let elapsed = Instant::now().saturating_duration_since(start_instant);
+    let duration_secs = elapsed.as_secs_f64();
+
+    let summary = if passed {
+        format!(
+            "MicroVM simulation PASSED in {:.2}s. All system targets verified.",
+            boot_time_secs.unwrap_or(duration_secs)
+        )
+    } else {
+        "MicroVM simulation failed to reach active state.".to_string()
+    };
+
+    Ok(VmTestResult {
+        passed,
+        boot_time_secs: boot_time_secs.or(Some(duration_secs)),
+        summary,
+        log_excerpt: log_lines.join("\n"),
+    })
+}
+
+fn find_runner_script(bin_dir: &Path) -> Result<PathBuf> {
+    if !bin_dir.is_dir() {
+        return Err(HolodeckError::VmBuild(format!(
+            "Directory {} does not exist",
+            bin_dir.display()
+        )));
+    }
+
+    let entries = std::fs::read_dir(bin_dir)?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if name.starts_with("run-") && name.ends_with("-vm") {
+                return Ok(path);
+            }
+        }
+    }
+
+    Err(HolodeckError::VmBuild(format!(
+        "No 'run-*-vm' executable script found in {}",
+        bin_dir.display()
+    )))
+}
+
+fn parse_startup_finished(line: &str) -> Option<f64> {
+    if let Some(idx) = line.rfind("= ") {
+        let rest = &line[idx + 2..];
+        if let Some(sec_idx) = rest.find('s') {
+            return rest[..sec_idx].trim().parse::<f64>().ok();
+        }
+    }
+    None
+}

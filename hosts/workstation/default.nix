@@ -14,10 +14,12 @@
     ../../modules/core
     ../../modules/desktop
     ../../modules/sensor-array
+    ../../modules/holodeck
     ../../home
   ];
 
   services.sensor-array.enable = true;
+  programs.holodeck.enable = true;
 
   networking.hostName = "workstation";
 

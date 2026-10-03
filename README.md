@@ -133,8 +133,27 @@ nc -U /run/user/$UID/sensor-array.sock
 * `hyprland_get_workspaces`: Wayland active workspaces, monitor assignments, and window counts.
 * `hyprland_get_windows`: Open application windows, window titles, classes, and positions.
 * `hyprland_dispatch`: Dispatch compositor actions (`workspace <N>`, `exec <app>`, `close`, Lua dispatches).
+* `holodeck_exec`: Execute an ephemeral, sandboxed command via Bubblewrap with scrubbed environment and zero-trust host isolation.
+* `holodeck_test_vm`: Simulate and validate a NixOS system configuration inside a headless MicroVM before applying changes to the host.
 
+### The Holodeck (Agent Execution Engine)
 
+The Holodeck provides deterministic blast radius control for autonomous agents, ensuring zero host pollution or credential leakage:
+
+```sh
+# 1. Ephemeral Sandboxed Command (unshared user/IPC/PID/UTS/cgroup/network namespaces)
+holodeck run -- echo "Hello from isolated sandbox"
+
+# 2. Ephemeral Sandbox with Persistent Workspace & Outbound Network
+holodeck run --workspace ~/git/my-project --network -- cargo test
+
+# 3. Structured JSON Telemetry Output (for agent orchestrators)
+holodeck run --json -- ls -la /
+
+# 4. MicroVM System Configuration Validation
+# Builds and boots the NixOS configuration inside headless QEMU to verify systemd boot targets:
+holodeck test-vm --flake .#vm --timeout 60 --json
+```
 
 ---
 

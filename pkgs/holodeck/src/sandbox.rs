@@ -1,0 +1,267 @@
+//! Hermetic Bubblewrap execution sandbox.
+//!
+//! Enforces host inviolability by isolating untrusted code, background agents,
+//! and generative builds from user credentials, SSH keys, browser storage,
+//! and persistent partitions.
+
+use crate::error::{HolodeckError, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use tempfile::TempDir;
+use tokio::process::Command;
+use tracing::{debug, info};
+
+/// Configuration parameters for launching an ephemeral sandbox.
+#[derive(Debug, Clone)]
+pub struct SandboxConfig {
+    /// Host directory mounted read-write as `/workspace`. If `None`, an ephemeral
+    /// directory is created and deleted automatically upon exit.
+    pub workspace: Option<PathBuf>,
+    /// Whether to enable outbound network connectivity (default: false, offline).
+    pub network: bool,
+    /// Additional environment variables explicitly exposed to the sandbox.
+    pub env: HashMap<String, String>,
+    /// Additional read-only directory binds `(host_source, sandbox_dest)`.
+    pub ro_binds: Vec<(PathBuf, PathBuf)>,
+    /// Additional read-write directory binds `(host_source, sandbox_dest)`.
+    pub rw_binds: Vec<(PathBuf, PathBuf)>,
+    /// Command and arguments to execute inside the sandbox.
+    pub command: Vec<String>,
+}
+
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        Self {
+            workspace: None,
+            network: false,
+            env: HashMap::new(),
+            ro_binds: Vec::new(),
+            rw_binds: Vec::new(),
+            command: vec!["/bin/sh".to_string()],
+        }
+    }
+}
+
+/// Output captured from a completed sandbox execution.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxOutput {
+    /// Process exit code (0 indicates success).
+    pub exit_code: i32,
+    /// Standard output stream bytes decoded as UTF-8.
+    pub stdout: String,
+    /// Standard error stream bytes decoded as UTF-8.
+    pub stderr: String,
+    /// Execution duration in milliseconds.
+    pub duration_ms: u64,
+}
+
+/// Discovers the path to the `bwrap` binary.
+pub fn discover_bwrap() -> Result<PathBuf> {
+    // Check NixOS setuid wrapper first
+    let wrapper = PathBuf::from("/run/wrappers/bin/bwrap");
+    if wrapper.exists() {
+        return Ok(wrapper);
+    }
+
+    // Check system PATH
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("bwrap");
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    // Direct store path check
+    let fallback = PathBuf::from("/run/current-system/sw/bin/bwrap");
+    if fallback.exists() {
+        return Ok(fallback);
+    }
+
+    Err(HolodeckError::BubblewrapNotFound(
+        "bwrap binary not found in /run/wrappers/bin or system PATH".to_string(),
+    ))
+}
+
+fn prepare_workspace(workspace: Option<PathBuf>) -> Result<(PathBuf, Option<TempDir>)> {
+    if let Some(ws) = workspace {
+        if !ws.exists() {
+            std::fs::create_dir_all(&ws).map_err(|e| {
+                HolodeckError::SandboxExecution(format!(
+                    "Failed to create workspace directory {}: {e}",
+                    ws.display()
+                ))
+            })?;
+        }
+        Ok((ws, None))
+    } else {
+        let tmp = tempfile::Builder::new()
+            .prefix("holodeck-ws-")
+            .tempdir()
+            .map_err(|e| {
+                HolodeckError::SandboxExecution(format!(
+                    "Failed to create ephemeral workspace: {e}"
+                ))
+            })?;
+        let path = tmp.path().to_path_buf();
+        Ok((path, Some(tmp)))
+    }
+}
+
+fn prepare_etc_dir() -> Result<TempDir> {
+    let etc_dir = tempfile::Builder::new()
+        .prefix("holodeck-etc-")
+        .tempdir()
+        .map_err(|e| {
+            HolodeckError::SandboxExecution(format!("Failed to create temp etc dir: {e}"))
+        })?;
+
+    let passwd_content =
+        "root:x:0:0:root:/root:/bin/sh\nholodeck:x:1000:1000:Holodeck User:/workspace:/bin/sh\n";
+    let group_content = "root:x:0:\nholodeck:x:1000:\n";
+
+    std::fs::write(etc_dir.path().join("passwd"), passwd_content)?;
+    std::fs::write(etc_dir.path().join("group"), group_content)?;
+    Ok(etc_dir)
+}
+
+fn configure_bwrap_cmd(
+    bwrap: &Path,
+    config: &SandboxConfig,
+    workspace_path: &Path,
+    etc_dir: &Path,
+) -> Command {
+    let mut cmd = Command::new(bwrap);
+    cmd.kill_on_drop(true);
+
+    cmd.args(["--ro-bind", "/nix/store", "/nix/store"]);
+    if Path::new("/run/current-system/sw").exists() {
+        cmd.args(["--ro-bind", "/run/current-system/sw", "/usr"]);
+    } else if Path::new("/usr").exists() {
+        cmd.args(["--ro-bind", "/usr", "/usr"]);
+    }
+
+    cmd.args(["--symlink", "usr/bin", "/bin"]);
+    if Path::new("/usr/lib").exists() {
+        cmd.args(["--symlink", "usr/lib", "/lib"]);
+    }
+    if Path::new("/usr/lib64").exists() {
+        cmd.args(["--symlink", "usr/lib64", "/lib64"]);
+    }
+
+    cmd.args(["--proc", "/proc"]);
+    cmd.args(["--dev", "/dev"]);
+    cmd.args(["--tmpfs", "/tmp"]);
+    cmd.args(["--tmpfs", "/run"]);
+    if Path::new("/run/current-system/sw").exists() {
+        cmd.args([
+            "--ro-bind",
+            "/run/current-system/sw",
+            "/run/current-system/sw",
+        ]);
+    }
+    cmd.args(["--tmpfs", "/var"]);
+    cmd.args(["--dir", "/etc"]);
+
+    cmd.args([
+        "--ro-bind",
+        &etc_dir.join("passwd").to_string_lossy(),
+        "/etc/passwd",
+    ]);
+    cmd.args([
+        "--ro-bind",
+        &etc_dir.join("group").to_string_lossy(),
+        "/etc/group",
+    ]);
+
+    if config.network {
+        if Path::new("/etc/resolv.conf").exists() {
+            cmd.args(["--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf"]);
+        }
+        if Path::new("/etc/ssl").exists() {
+            cmd.args(["--ro-bind", "/etc/ssl", "/etc/ssl"]);
+        }
+        if Path::new("/etc/static/ssl").exists() {
+            cmd.args(["--ro-bind", "/etc/static/ssl", "/etc/static/ssl"]);
+        }
+    }
+
+    for (src, dest) in &config.ro_binds {
+        cmd.args(["--ro-bind", &src.to_string_lossy(), &dest.to_string_lossy()]);
+    }
+    for (src, dest) in &config.rw_binds {
+        cmd.args(["--bind", &src.to_string_lossy(), &dest.to_string_lossy()]);
+    }
+
+    cmd.args(["--bind", &workspace_path.to_string_lossy(), "/workspace"]);
+    cmd.args(["--chdir", "/workspace"]);
+    cmd.args(["--die-with-parent"]);
+    cmd.args(["--new-session"]);
+    cmd.arg("--unshare-all");
+    if config.network {
+        cmd.arg("--share-net");
+    }
+
+    cmd.env_clear();
+    cmd.env("PATH", "/bin:/usr/bin:/run/current-system/sw/bin");
+    cmd.env(
+        "TERM",
+        std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string()),
+    );
+    cmd.env(
+        "LANG",
+        std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".to_string()),
+    );
+    cmd.env("USER", "holodeck");
+    cmd.env("HOME", "/workspace");
+
+    for (k, v) in &config.env {
+        cmd.env(k, v);
+    }
+
+    if config.command.is_empty() {
+        cmd.arg("/bin/sh");
+    } else {
+        cmd.args(&config.command);
+    }
+
+    cmd
+}
+
+/// Runs a command inside a hermetic Bubblewrap container.
+pub async fn run_sandbox(config: SandboxConfig) -> Result<SandboxOutput> {
+    let bwrap = discover_bwrap()?;
+    let (workspace_path, _temp_guard) = prepare_workspace(config.workspace.clone())?;
+    let etc_dir = prepare_etc_dir()?;
+
+    info!(
+        workspace = %workspace_path.display(),
+        network = config.network,
+        "Launching hermetic Holodeck sandbox"
+    );
+
+    let mut cmd = configure_bwrap_cmd(&bwrap, &config, &workspace_path, etc_dir.path());
+    debug!("Executing bwrap command: {:?}", cmd);
+    let start_instant = Instant::now();
+
+    let output = cmd.output().await.map_err(|e| {
+        HolodeckError::SandboxExecution(format!("Failed to spawn sandbox process: {e}"))
+    })?;
+
+    let elapsed = Instant::now().saturating_duration_since(start_instant);
+    let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let exit_code = output.status.code().unwrap_or(-1);
+
+    Ok(SandboxOutput {
+        exit_code,
+        stdout,
+        stderr,
+        duration_ms,
+    })
+}

@@ -171,8 +171,9 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
   > *Status: Fully implemented and verified on target QEMU VM. Adheres strictly to the Rust Best Practices Blueprint (`#![forbid(unsafe_code)]`, zero panics, strict clippy/nursery gates, saturating time math, cancellation tokens). Verified via both Unix domain socket (`/run/user/1000/sensor-array.sock`) and standard I/O (stdio) MCP JSON-RPC 2.0 streaming.*
 
 ### Phase 4: The Holodeck (Agent Execution Engine)
-- [ ] Script the ephemeral sandbox runner using `bwrap` and transient Nix shells.
-- [ ] Implement the `build-vm` validation workflow for system configuration proposals.
+- [x] Script the ephemeral sandbox runner using `bwrap` and transient Nix shells.
+- [x] Implement the `build-vm` validation workflow for system configuration proposals.
+  > *Status: Fully implemented and verified on target QEMU VM. Written in pure safe Rust adhering to the [Rust Best Practices](https://github.com/mike10010100/rust-best-practices) (`#![forbid(unsafe_code)]`, zero panics, `-D warnings`). Provides hermetic Bubblewrap filesystem isolation (`holodeck run`), unshared PID/IPC/UTS/Cgroup/Net namespaces, ephemeral tmpfs scratch mounts, automated headless MicroVM booting (`holodeck test-vm`), and integration into `sensor-array` as MCP tools (`holodeck_exec`, `holodeck_test_vm`).*
 
 ### Phase 5: The Ambient HUD (Quickshell Interface)
 - [ ] Design and implement the Quickshell HUD overlay.

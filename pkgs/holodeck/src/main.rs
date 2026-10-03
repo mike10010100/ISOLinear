@@ -1,0 +1,152 @@
+#![deny(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::todo,
+    clippy::unimplemented,
+    missing_docs,
+    rust_2018_idioms
+)]
+#![forbid(unsafe_code)]
+#![allow(clippy::missing_errors_doc)]
+
+//! Entry point for the `holodeck` command-line utility.
+
+use clap::{Args, Parser, Subcommand};
+use holodeck::error::Result;
+use holodeck::sandbox::{run_sandbox, SandboxConfig};
+use holodeck::simulation::{simulate_vm, VmTestConfig};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use tracing_subscriber::EnvFilter;
+
+/// Command line arguments for `holodeck`.
+#[derive(Parser, Debug)]
+#[command(
+    name = "holodeck",
+    about = "Agent Execution Engine & MicroVM Simulation Harness for ISOLinear",
+    version
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Execute an ephemeral, sandboxed command via Bubblewrap.
+    Run(RunArgs),
+
+    /// Simulate and validate a NixOS system configuration inside a headless `MicroVM`.
+    TestVm(TestVmArgs),
+}
+
+/// Arguments for `holodeck run`.
+#[derive(Args, Debug)]
+pub struct RunArgs {
+    /// Host directory mounted read-write as `/workspace`. If omitted, an ephemeral
+    /// directory is allocated on tmpfs and deleted on exit.
+    #[arg(short, long, value_name = "DIR")]
+    pub workspace: Option<PathBuf>,
+
+    /// Grant outbound network connectivity (disabled by default for zero data exfiltration).
+    #[arg(short, long)]
+    pub network: bool,
+
+    /// Environment variables to forward into the sandbox in KEY=VALUE format.
+    #[arg(short, long, value_name = "KEY=VALUE")]
+    pub env: Vec<String>,
+
+    /// Emit structured JSON output containing exit code, stdout, stderr, and duration.
+    #[arg(long)]
+    pub json: bool,
+
+    /// Command and arguments to execute inside the sandbox.
+    #[arg(trailing_var_arg = true, value_name = "COMMAND")]
+    pub command: Vec<String>,
+}
+
+/// Arguments for `holodeck test-vm`.
+#[derive(Args, Debug)]
+pub struct TestVmArgs {
+    /// Nix Flake attribute reference to test (default: `.#vm`).
+    #[arg(short, long, default_value = ".#vm", value_name = "FLAKE_REF")]
+    pub flake: String,
+
+    /// Maximum seconds to wait for systemd boot completion.
+    #[arg(short, long, default_value_t = 60, value_name = "SECS")]
+    pub timeout: u64,
+
+    /// Emit structured JSON test summary.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+
+    let cli = Cli::parse();
+
+    match cli.command {
+        Commands::Run(args) => {
+            let mut env_map = HashMap::new();
+            for item in args.env {
+                if let Some((k, v)) = item.split_once('=') {
+                    env_map.insert(k.to_string(), v.to_string());
+                }
+            }
+
+            let config = SandboxConfig {
+                workspace: args.workspace,
+                network: args.network,
+                env: env_map,
+                ro_binds: Vec::new(),
+                rw_binds: Vec::new(),
+                command: args.command,
+            };
+
+            let output = run_sandbox(config).await?;
+
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&output)?);
+            } else {
+                print!("{}", output.stdout);
+                eprint!("{}", output.stderr);
+            }
+
+            std::process::exit(output.exit_code);
+        }
+        Commands::TestVm(args) => {
+            let config = VmTestConfig {
+                flake_ref: args.flake,
+                timeout_secs: args.timeout,
+            };
+
+            let result = simulate_vm(config).await?;
+
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!("{}", result.summary);
+                if !result.passed {
+                    eprintln!("\n--- Console Log Excerpt ---\n{}", result.log_excerpt);
+                }
+            }
+
+            if !result.passed {
+                std::process::exit(1);
+            }
+        }
+    }
+
+    Ok(())
+}

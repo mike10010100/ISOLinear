@@ -1,0 +1,36 @@
+{
+  lib,
+  rustPlatform,
+  bubblewrap,
+  makeWrapper,
+}:
+
+rustPlatform.buildRustPackage {
+  pname = "holodeck";
+  version = "0.1.0";
+
+  src = lib.cleanSource ./.;
+
+  cargoLock = {
+    lockFile = ./Cargo.lock;
+  };
+
+  nativeBuildInputs = [
+    makeWrapper
+  ];
+
+  postInstall = ''
+    wrapProgram $out/bin/holodeck \
+      --prefix PATH : ${lib.makeBinPath [ bubblewrap ]}
+  '';
+
+  meta = with lib; {
+    description = "Agent Execution Engine & MicroVM Simulation Harness for ISOLinear";
+    homepage = "https://github.com/mike10010100/ISOLinear";
+    license = with licenses; [
+      mit
+      asl20
+    ];
+    mainProgram = "holodeck";
+  };
+}

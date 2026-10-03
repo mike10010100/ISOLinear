@@ -37,6 +37,7 @@ impl ToolRegistry {
         let mut tools = systemd_tools();
         tools.extend(telemetry_tools());
         tools.extend(hyprland_tools());
+        tools.extend(holodeck_tools());
         tools
     }
 
@@ -51,6 +52,8 @@ impl ToolRegistry {
             "hyprland_get_workspaces" => self.handle_hyprland_workspaces().await,
             "hyprland_get_windows" => self.handle_hyprland_windows().await,
             "hyprland_dispatch" => self.handle_hyprland_dispatch(args).await,
+            "holodeck_exec" => self.handle_holodeck_exec(args).await,
+            "holodeck_test_vm" => self.handle_holodeck_test_vm(args).await,
             unknown => Err(SensorError::InvalidRequest(format!(
                 "Unknown tool: {unknown}"
             ))),
@@ -153,6 +156,103 @@ impl ToolRegistry {
             &response,
         )?))
     }
+
+    async fn handle_holodeck_exec(&self, args: Value) -> Result<CallToolResult> {
+        let cmd_values = args
+            .get("command")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing 'command' array argument".to_string())
+            })?;
+
+        let holodeck_bin = find_holodeck_bin();
+        let mut cmd = tokio::process::Command::new(&holodeck_bin);
+        cmd.arg("run");
+        cmd.arg("--json");
+
+        if let Some(ws) = args.get("workspace").and_then(Value::as_str) {
+            cmd.arg("--workspace").arg(ws);
+        }
+
+        if let Some(net) = args.get("network").and_then(Value::as_bool) {
+            if net {
+                cmd.arg("--network");
+            }
+        }
+
+        if let Some(env_obj) = args.get("env").and_then(Value::as_object) {
+            for (k, v) in env_obj {
+                if let Some(val_str) = v.as_str() {
+                    cmd.arg("--env").arg(format!("{k}={val_str}"));
+                }
+            }
+        }
+
+        cmd.arg("--");
+        for v in cmd_values {
+            if let Some(arg_str) = v.as_str() {
+                cmd.arg(arg_str);
+            }
+        }
+
+        let output = cmd.output().await.map_err(|e| {
+            SensorError::ServiceUnavailable(format!(
+                "Failed to execute holodeck binary ({}): {e}",
+                holodeck_bin.display()
+            ))
+        })?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        Ok(CallToolResult::success(stdout))
+    }
+
+    async fn handle_holodeck_test_vm(&self, args: Value) -> Result<CallToolResult> {
+        let flake_ref = args
+            .get("flake_ref")
+            .and_then(Value::as_str)
+            .unwrap_or(".#vm");
+
+        let timeout_secs = args
+            .get("timeout_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(60);
+
+        let holodeck_bin = find_holodeck_bin();
+        let mut cmd = tokio::process::Command::new(&holodeck_bin);
+        cmd.arg("test-vm");
+        cmd.arg("--flake").arg(flake_ref);
+        cmd.arg("--timeout").arg(timeout_secs.to_string());
+        cmd.arg("--json");
+
+        let output = cmd.output().await.map_err(|e| {
+            SensorError::ServiceUnavailable(format!(
+                "Failed to execute holodeck binary ({}): {e}",
+                holodeck_bin.display()
+            ))
+        })?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        Ok(CallToolResult::success(stdout))
+    }
+}
+
+fn find_holodeck_bin() -> std::path::PathBuf {
+    if let Ok(path) = std::env::var("HOLODECK_BIN") {
+        return std::path::PathBuf::from(path);
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("holodeck");
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    let fallback = std::path::PathBuf::from("/run/current-system/sw/bin/holodeck");
+    if fallback.exists() {
+        return fallback;
+    }
+    std::path::PathBuf::from("holodeck")
 }
 
 fn systemd_tools() -> Vec<Tool> {
@@ -273,6 +373,58 @@ fn hyprland_tools() -> Vec<Tool> {
                     "command": {
                         "type": "string",
                         "description": "Dispatch command (e.g. 'workspace 2', 'exec kitty', 'close', 'hl.dsp.focus({ workspace = 1 })')"
+                    }
+                }
+            }),
+        },
+    ]
+}
+
+fn holodeck_tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "holodeck_exec".to_string(),
+            description: "Execute a command inside an ephemeral, hermetic Bubblewrap sandbox."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["command"],
+                "properties": {
+                    "command": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Command and arguments to execute inside the sandbox"
+                    },
+                    "workspace": {
+                        "type": "string",
+                        "description": "Optional host directory path to mount as /workspace"
+                    },
+                    "network": {
+                        "type": "boolean",
+                        "description": "Whether to allow outbound network connectivity (default: false)"
+                    },
+                    "env": {
+                        "type": "object",
+                        "description": "Optional environment variables to inject into the sandbox"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "holodeck_test_vm".to_string(),
+            description:
+                "Simulate and validate a NixOS system configuration inside an ephemeral MicroVM."
+                    .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "flake_ref": {
+                        "type": "string",
+                        "description": "Nix flake attribute to test (default: '.#vm')"
+                    },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "description": "Maximum seconds to wait for boot completion (default: 60)"
                     }
                 }
             }),
