@@ -10,6 +10,7 @@
 }:
 {
   imports = [
+    ./hud
     ./hyprland.nix
     ./kitty.nix
     ./mako.nix

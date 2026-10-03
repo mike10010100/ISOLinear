@@ -160,6 +160,24 @@ holodeck run --json -- ls -la /
 holodeck test-vm --flake .#vm --timeout 60 --json
 ```
 
+### The Ambient HUD (Quickshell Interface)
+
+The Ambient HUD is a Wayland Layer Shell overlay built with Quickshell (Qt6/QML) and `isolinear-agent`:
+
+* **Global Keybinding**: `SUPER + Space` toggles the HUD overlay instantly with zero startup latency via Quickshell IPC.
+* **Voice Wake-Word & Push-to-Talk**: `SUPER + C` ("Computer") triggers the native PipeWire audio capture and speech transcription pipeline.
+* **Live Telemetry & Thought Streaming**: Visualizes real-time Subspace Violet (`#a371f7`) reasoning chains, live MCP tool call execution telemetry, and structured markdown cards.
+* **CLI Interactivity**:
+  ```sh
+  # Toggle or submit directly via IPC
+  quickshell ipc call hud toggle
+  quickshell ipc call hud submit "Inspect network status"
+
+  # Direct CLI orchestration & telemetry
+  isolinear-agent telemetry
+  isolinear-agent run --prompt "Show failed systemd units and logs"
+  ```
+
 ---
 
 ## License

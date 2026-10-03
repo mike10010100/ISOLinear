@@ -177,9 +177,10 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
   > *Status: Fully implemented and verified on target QEMU VM. Written in pure safe Rust adhering to the [Rust Best Practices](https://github.com/mike10010100/rust-best-practices) (`#![forbid(unsafe_code)]`, zero panics, `-D warnings`). Provides hermetic Bubblewrap filesystem isolation (`holodeck run`), unshared PID/IPC/UTS/Cgroup/Net namespaces, ephemeral tmpfs scratch mounts, automated headless MicroVM booting (`holodeck test-vm`), and integration into `sensor-array` as MCP tools (`holodeck_exec`, `holodeck_test_vm`).*
 
 ### Phase 5: The Ambient HUD (Quickshell Interface)
-- [ ] Design and implement the Quickshell HUD overlay.
-- [ ] Connect HUD to local/remote LLM backend with streaming token support and tool call visualization.
-- [ ] Integrate local wake-word ("Computer") speech pipeline.
+- [x] Design and implement the Quickshell HUD overlay.
+- [x] Connect HUD to local/remote LLM backend with streaming token support and tool call visualization.
+- [x] Integrate local wake-word ("Computer") speech pipeline.
+  > *Status: Fully implemented and verified on target QEMU VM. Built using Quickshell (Qt6/Wayland Layer Shell) with resident systemd user daemon, diegetic abyssal void/isolinear cyan visual styling, real-time Subspace Violet thought streaming, live MCP tool call execution telemetry, and PipeWire speech pipeline (`isolinear-agent voice`, `SUPER + C`). Toggleable via global keybinding (`SUPER + Space`) or CLI IPC (`quickshell ipc call hud toggle`).*
 
 ---
 

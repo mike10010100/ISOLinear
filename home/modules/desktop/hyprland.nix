@@ -236,10 +236,16 @@ in
           dispatcher = "hl.dsp.layout(\"togglesplit\")";
         })
 
-        # Ambient HUD placeholder (Phase 5 replaces this with Quickshell)
+        # Ambient HUD overlay toggle (Phase 5)
         (modBind {
           key = "Space";
-          dispatcher = "hl.dsp.exec_cmd(\"notify-send -a ISOLinear -i dialog-information 'Ambient HUD' 'Quickshell HUD overlay connects here (Phase 5).'\")";
+          dispatcher = "hl.dsp.exec_cmd(\"${pkgs.quickshell}/bin/quickshell ipc call hud toggle\")";
+        })
+
+        # Ambient voice wake-word / speech pipeline (Phase 5)
+        (modBind {
+          key = "C";
+          dispatcher = "hl.dsp.exec_cmd(\"isolinear-agent voice\")";
         })
 
         # Focus navigation (arrows & vim keys)
