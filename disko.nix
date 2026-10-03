@@ -40,7 +40,7 @@ in
         partitions = {
           ESP = {
             name = "ESP";
-            size = "1G";
+            size = "2G";
             type = "EF00";
             content = {
               type = "filesystem";

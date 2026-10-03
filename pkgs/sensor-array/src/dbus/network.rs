@@ -604,6 +604,18 @@ impl NetworkClient {
             });
         };
 
+        // Request a fresh Wi-Fi scan (best-effort; ignore errors if already scanning or rate-limited)
+        let _ = self
+            .system_conn
+            .call_method(
+                Some("org.freedesktop.NetworkManager"),
+                wifi_path.as_str(),
+                Some("org.freedesktop.NetworkManager.Device.Wireless"),
+                "RequestScan",
+                &(HashMap::<&str, Value<'_>>::new()),
+            )
+            .await;
+
         // Query access points
         let ap_reply = self
             .system_conn

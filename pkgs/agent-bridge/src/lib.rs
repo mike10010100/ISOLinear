@@ -1,9 +1,19 @@
 //! `agent-bridge` library: Ambient HUD agent orchestrator & MCP client bridge.
 
+#![deny(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::todo,
+    clippy::unimplemented,
+    missing_docs,
+    rust_2018_idioms
+)]
 #![forbid(unsafe_code)]
-#![deny(clippy::unwrap_used)]
-#![deny(clippy::expect_used)]
-#![deny(clippy::panic)]
+#![allow(clippy::missing_errors_doc)]
 
 pub mod error;
 pub mod mcp_client;

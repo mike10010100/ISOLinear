@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 authors = ["ISOLinear Contributors"]
 description = "Ambient HUD Agent Orchestrator & MCP Client Bridge for ISOLinear"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
 tokio = { version = "1.43", features = ["full"] }

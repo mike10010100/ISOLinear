@@ -86,17 +86,100 @@ pub fn discover_bwrap() -> Result<PathBuf> {
     ))
 }
 
+/// Validates that a host workspace path does not point to sensitive system directories or credentials.
+pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return Err(HolodeckError::SecurityViolation(
+            "Workspace path cannot be empty".to_string(),
+        ));
+    }
+
+    let canonical = if path.exists() {
+        path.canonicalize().map_err(|e| {
+            HolodeckError::SecurityViolation(format!(
+                "Failed to resolve workspace path '{}': {e}",
+                path.display()
+            ))
+        })?
+    } else {
+        // Resolve parent hierarchy to prevent symlink traversal
+        let mut cur = path.to_path_buf();
+        let mut subparts = Vec::new();
+        while !cur.exists() {
+            if let Some(file_name) = cur.file_name() {
+                subparts.push(file_name.to_os_string());
+                if let Some(parent) = cur.parent() {
+                    cur = parent.to_path_buf();
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        let mut resolved = if cur.exists() {
+            cur.canonicalize().map_err(|e| {
+                HolodeckError::SecurityViolation(format!("Failed to resolve ancestor path: {e}"))
+            })?
+        } else {
+            return Err(HolodeckError::SecurityViolation(format!(
+                "Invalid workspace base path: {}",
+                path.display()
+            )));
+        };
+        for part in subparts.into_iter().rev() {
+            resolved.push(part);
+        }
+        resolved
+    };
+
+    // Check sensitive root targets
+    if canonical == Path::new("/")
+        || canonical == Path::new("/root")
+        || canonical == Path::new("/boot")
+        || canonical == Path::new("/etc")
+        || canonical == Path::new("/sys")
+        || canonical == Path::new("/proc")
+        || canonical == Path::new("/dev")
+        || canonical == Path::new("/run")
+        || canonical == Path::new("/persist")
+        || canonical.starts_with("/persist/secrets")
+        || canonical.starts_with("/etc")
+        || canonical.starts_with("/root")
+    {
+        return Err(HolodeckError::SecurityViolation(format!(
+            "Workspace path '{}' is a protected host system path; access denied",
+            canonical.display()
+        )));
+    }
+
+    // Disallow components with sensitive credentials (SSH keys, GPG, AWS credentials)
+    for component in canonical.components() {
+        let comp_str = component.as_os_str().to_string_lossy();
+        if comp_str == ".ssh" || comp_str == ".gnupg" || comp_str == ".aws" || comp_str == "secrets"
+        {
+            return Err(HolodeckError::SecurityViolation(format!(
+                "Workspace path '{}' contains sensitive component '{comp_str}'; access denied",
+                canonical.display()
+            )));
+        }
+    }
+
+    Ok(canonical)
+}
+
 fn prepare_workspace(workspace: Option<PathBuf>) -> Result<(PathBuf, Option<TempDir>)> {
     if let Some(ws) = workspace {
-        if !ws.exists() {
-            std::fs::create_dir_all(&ws).map_err(|e| {
+        let validated = validate_workspace_path(&ws)?;
+        if !validated.exists() {
+            std::fs::create_dir_all(&validated).map_err(|e| {
                 HolodeckError::SandboxExecution(format!(
                     "Failed to create workspace directory {}: {e}",
-                    ws.display()
+                    validated.display()
                 ))
             })?;
         }
-        Ok((ws, None))
+        Ok((validated, None))
     } else {
         let tmp = tempfile::Builder::new()
             .prefix("holodeck-ws-")

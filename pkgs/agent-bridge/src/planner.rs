@@ -11,24 +11,41 @@ use std::io::Write;
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
     /// Agent's inner reasoning / chain-of-thought (Subspace Violet).
-    Thought { content: String },
+    Thought {
+        /// Content of the thought message.
+        content: String,
+    },
     /// Invocation of an MCP tool.
-    ToolCall { name: String, arguments: Value },
+    ToolCall {
+        /// Name of the invoked tool.
+        name: String,
+        /// JSON arguments passed to the tool.
+        arguments: Value,
+    },
     /// Result of an executed MCP tool.
     ToolResult {
+        /// Name of the completed tool.
         name: String,
+        /// Result output JSON from the tool.
         output: Value,
+        /// Whether the tool execution resulted in an error.
         is_error: bool,
     },
     /// Streamed token for natural language response.
-    Token { content: String },
+    Token {
+        /// Content of the streamed token or markdown fragment.
+        content: String,
+    },
     /// Execution lifecycle completed.
     Done,
     /// Error message encountered during execution.
-    Error { message: String },
+    Error {
+        /// Human-readable error description.
+        message: String,
+    },
 }
 
-/// Emits an AgentEvent as an NDJSON line to stdout and flushes.
+/// Emits an `AgentEvent` as an NDJSON line to stdout and flushes.
 pub fn emit_event(event: &AgentEvent) {
     if let Ok(line) = serde_json::to_string(event) {
         let mut stdout = std::io::stdout().lock();
@@ -57,13 +74,16 @@ impl AgentOrchestrator {
         if p_lower.contains("wifi")
             || p_lower.contains("wi-fi")
             || p_lower.contains("wireless")
-            || p_lower.contains("scan")
+            || (p_lower.contains("scan") && !p_lower.contains("virus"))
         {
             self.handle_wifi_scan().await?;
         } else if p_lower.contains("network")
-            || p_lower.contains("ip")
+            || has_word(&p_lower, "ip")
+            || p_lower.contains("ip4")
+            || p_lower.contains("ipv4")
             || p_lower.contains("interface")
-            || p_lower.contains("vpn")
+            || has_word(&p_lower, "vpn")
+            || p_lower.contains("wireguard")
         {
             self.handle_network_status().await?;
         }
@@ -71,7 +91,9 @@ impl AgentOrchestrator {
         else if p_lower.contains("power")
             || p_lower.contains("battery")
             || p_lower.contains("charge")
-            || p_lower.contains("ac")
+            || has_word(&p_lower, "ac")
+            || p_lower.contains("ac-power")
+            || p_lower.contains("ac adapter")
         {
             self.handle_power_status().await?;
         }
@@ -89,19 +111,20 @@ impl AgentOrchestrator {
             } else {
                 self.handle_audio_status().await?;
             }
-        } else if p_lower.contains("play")
-            || p_lower.contains("pause")
-            || p_lower.contains("next")
-            || p_lower.contains("previous")
-            || p_lower.contains("stop")
+        } else if has_word(&p_lower, "play")
+            || has_word(&p_lower, "pause")
+            || has_word(&p_lower, "next")
+            || has_word(&p_lower, "previous")
+            || has_word(&p_lower, "prev")
+            || has_word(&p_lower, "stop")
         {
-            let action = if p_lower.contains("pause") {
+            let action = if has_word(&p_lower, "pause") {
                 "pause"
-            } else if p_lower.contains("next") {
+            } else if has_word(&p_lower, "next") {
                 "next"
-            } else if p_lower.contains("previous") || p_lower.contains("prev") {
+            } else if has_word(&p_lower, "previous") || has_word(&p_lower, "prev") {
                 "previous"
-            } else if p_lower.contains("stop") {
+            } else if has_word(&p_lower, "stop") {
                 "stop"
             } else {
                 "play"
@@ -117,15 +140,19 @@ impl AgentOrchestrator {
                 extract_unit_name(&p_lower).unwrap_or_else(|| "sensor-array.service".to_string());
             self.handle_unit_logs(&unit).await?;
         } else if p_lower.contains("systemd")
-            || p_lower.contains("unit")
-            || p_lower.contains("service")
+            || has_word(&p_lower, "unit")
+            || has_word(&p_lower, "units")
+            || has_word(&p_lower, "service")
+            || has_word(&p_lower, "services")
         {
             self.handle_systemd_status().await?;
         }
         // 5. Hyprland windows & workspaces
         else if p_lower.contains("window")
             || p_lower.contains("workspace")
-            || p_lower.contains("app")
+            || has_word(&p_lower, "app")
+            || has_word(&p_lower, "apps")
+            || p_lower.contains("application")
         {
             self.handle_hyprland_state().await?;
         }
@@ -329,7 +356,7 @@ impl AgentOrchestrator {
 
                 let on_bat = output
                     .get("on_battery")
-                    .and_then(|b| b.as_bool())
+                    .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let power_mode = if on_bat {
                     "Battery Power"
@@ -347,7 +374,7 @@ impl AgentOrchestrator {
                             .unwrap_or("device");
                         let pct = dev
                             .get("percentage")
-                            .and_then(|p| p.as_f64())
+                            .and_then(Value::as_f64)
                             .unwrap_or(100.0);
                         let state = dev
                             .get("state")
@@ -400,11 +427,11 @@ impl AgentOrchestrator {
 
                 let vol = output
                     .get("sink_volume")
-                    .and_then(|v| v.as_f64())
+                    .and_then(Value::as_f64)
                     .unwrap_or(0.0);
                 let muted = output
                     .get("sink_muted")
-                    .and_then(|m| m.as_bool())
+                    .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let mute_str = if muted { "MUTED" } else { "ACTIVE" };
 
@@ -734,7 +761,11 @@ impl AgentOrchestrator {
                             .and_then(|t| t.as_str())
                             .unwrap_or("Untitled");
                         let class = w.get("class").and_then(|c| c.as_str()).unwrap_or("unknown");
-                        let ws = w.get("workspace").and_then(Value::as_i64).unwrap_or(1);
+                        let ws = w
+                            .get("workspace_id")
+                            .or_else(|| w.get("workspace"))
+                            .and_then(Value::as_i64)
+                            .unwrap_or(1);
                         lines.push(format!("* **{title}** (`{class}`) — Workspace `{ws}`"));
                     }
                 }
@@ -783,12 +814,13 @@ impl AgentOrchestrator {
                 });
 
                 let success = output
-                    .get("success")
-                    .and_then(|s| s.as_bool())
+                    .get("passed")
+                    .or_else(|| output.get("success"))
+                    .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let boot_time = output
                     .get("boot_time_secs")
-                    .and_then(|t| t.as_f64())
+                    .and_then(Value::as_f64)
                     .unwrap_or(0.0);
                 let status_label = if success { "PASSED" } else { "FAILED" };
 
@@ -870,9 +902,19 @@ fn extract_number(text: &str) -> Option<f64> {
 
 fn extract_unit_name(text: &str) -> Option<String> {
     for word in text.split_whitespace() {
-        if word.ends_with(".service") || word.ends_with(".target") || word.ends_with(".timer") {
+        let is_unit = std::path::Path::new(word).extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("service")
+                || ext.eq_ignore_ascii_case("target")
+                || ext.eq_ignore_ascii_case("timer")
+        });
+        if is_unit {
             return Some(word.to_string());
         }
     }
     None
+}
+
+fn has_word(text: &str, word: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric() && c != '-')
+        .any(|w| w == word)
 }

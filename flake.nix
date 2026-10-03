@@ -102,11 +102,11 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
         in
-        {
+        (nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           sensor-array = pkgs.callPackage ./pkgs/sensor-array { };
           holodeck = pkgs.callPackage ./pkgs/holodeck { };
           agent-bridge = pkgs.callPackage ./pkgs/agent-bridge { };
-        }
+        })
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           iso = self.nixosConfigurations.iso.config.system.build.isoImage;
           vm = self.nixosConfigurations.vm.config.system.build.vm;

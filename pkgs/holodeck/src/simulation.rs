@@ -255,11 +255,23 @@ fn find_runner_script(bin_dir: &Path) -> Result<PathBuf> {
     )))
 }
 
-fn parse_startup_finished(line: &str) -> Option<f64> {
+/// Parses boot duration from systemd `Startup finished in ...` console log lines.
+#[must_use]
+pub fn parse_startup_finished(line: &str) -> Option<f64> {
     if let Some(idx) = line.rfind("= ") {
         let rest = &line[idx + 2..];
         if let Some(sec_idx) = rest.find('s') {
-            return rest[..sec_idx].trim().parse::<f64>().ok();
+            if let Ok(val) = rest[..sec_idx].trim().parse::<f64>() {
+                return Some(val);
+            }
+        }
+    }
+    if let Some(idx) = line.find("Startup finished in ") {
+        let rest = &line[idx + "Startup finished in ".len()..];
+        if let Some(sec_idx) = rest.find('s') {
+            if let Ok(val) = rest[..sec_idx].trim().parse::<f64>() {
+                return Some(val);
+            }
         }
     }
     None

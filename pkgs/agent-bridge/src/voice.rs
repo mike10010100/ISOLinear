@@ -1,17 +1,17 @@
-//! Local wake-word ("Computer") and speech-to-text pipeline.
+//! Push-to-talk voice capture and speech-to-text pipeline.
 //!
-//! Interfaces with PipeWire (`pw-record`) for native low-latency audio capture
-//! and local speech engines (`whisper-cpp` / `sherpa-onnx`) for private,
-//! offline wake-word recognition and voice command transcription.
+//! Interfaces with `PipeWire` (`pw-record`) for native low-latency audio capture
+//! and local speech engines (`whisper-cli` / `whisper-cpp`) for private,
+//! offline speech command transcription and HUD dispatch.
 
 use crate::error::{AgentError, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-/// Configuration for the voice / wake-word pipeline.
+/// Configuration for the voice pipeline.
 #[derive(Debug, Clone)]
 pub struct VoiceConfig {
-    /// Keyword to listen for (defaults to "Computer").
+    /// Hotkey / wake-word label (defaults to "Computer").
     pub wake_word: String,
     /// Maximum recording duration in seconds when listening for commands.
     pub max_record_seconds: u32,
@@ -24,8 +24,34 @@ impl Default for VoiceConfig {
         Self {
             wake_word: "computer".to_string(),
             max_record_seconds: 5,
-            temp_audio_path: PathBuf::from("/tmp/isolinear_voice_input.wav"),
+            temp_audio_path: default_temp_audio_path(),
         }
+    }
+}
+
+fn default_temp_audio_path() -> PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    base.join(format!("isolinear_voice_{}.wav", std::process::id()))
+}
+
+/// Probes for an available speech-to-text engine binary without executing stray commands.
+async fn probe_whisper_bin() -> Option<&'static str> {
+    for bin in ["whisper-cli", "whisper-cpp"] {
+        if let Ok(out) = Command::new(bin).arg("--help").output().await {
+            if out.status.success() {
+                return Some(bin);
+            }
+        }
+    }
+    None
+}
+
+/// RAII guard to safely remove temporary audio recording file on drop.
+struct AudioCleanupGuard<'a>(&'a Path);
+
+impl Drop for AudioCleanupGuard<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
     }
 }
 
@@ -60,9 +86,13 @@ pub async fn trigger_voice_command(config: &VoiceConfig) -> Result<()> {
         }
     }
 
-    // 2. Transcribe via whisper-cpp if available, or notify HUD
-    let transcription = if Command::new("whisper-cpp").output().await.is_ok() {
-        let out = Command::new("whisper-cpp")
+    // Ensure audio file is cleaned up after transcription
+    let _guard = AudioCleanupGuard(&config.temp_audio_path);
+
+    // 2. Transcribe via whisper-cli if available
+    let whisper_bin = probe_whisper_bin().await;
+    let transcription = if let Some(bin) = whisper_bin {
+        let out = Command::new(bin)
             .args([
                 "-f",
                 config.temp_audio_path.to_string_lossy().as_ref(),
@@ -73,18 +103,27 @@ pub async fn trigger_voice_command(config: &VoiceConfig) -> Result<()> {
             .await?;
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     } else {
-        // Fallback default command when offline / no transcription model loaded
-        "Inspect network status".to_string()
+        String::new()
     };
 
     // 3. Dispatch to Quickshell HUD via IPC
+    let message = if transcription.is_empty() {
+        if whisper_bin.is_none() {
+            "Voice input captured, but local speech engine (whisper-cli) is not installed. Type your query in the HUD.".to_string()
+        } else {
+            "Voice capture completed (no speech detected).".to_string()
+        }
+    } else {
+        transcription
+    };
+
     let hud_status = Command::new("quickshell")
-        .args(["ipc", "call", "hud", "submit", &transcription])
+        .args(["ipc", "call", "hud", "submit", &message])
         .output()
         .await;
 
     if let Err(e) = hud_status {
-        eprintln!("Warning: Failed to message Quickshell HUD via IPC: {e}");
+        tracing::warn!("Failed to message Quickshell HUD via IPC: {e}");
     }
 
     Ok(())

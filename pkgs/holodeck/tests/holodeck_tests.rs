@@ -40,3 +40,47 @@ fn test_vm_test_config_defaults() {
     assert_eq!(config.flake_ref, ".#vm");
     assert_eq!(config.timeout_secs, 60);
 }
+
+#[test]
+fn test_validate_workspace_path_security() -> Result<(), Box<dyn std::error::Error>> {
+    use holodeck::sandbox::validate_workspace_path;
+    use std::path::Path;
+
+    // Reject root
+    assert!(validate_workspace_path(Path::new("/")).is_err());
+    // Reject /etc
+    assert!(validate_workspace_path(Path::new("/etc")).is_err());
+    // Reject /persist
+    assert!(validate_workspace_path(Path::new("/persist")).is_err());
+    // Reject .ssh inside path
+    assert!(validate_workspace_path(Path::new("/home/iso/.ssh")).is_err());
+    // Reject empty path
+    assert!(validate_workspace_path(Path::new("")).is_err());
+
+    // Valid temp path
+    let tmp = tempfile::tempdir()?;
+    assert!(validate_workspace_path(tmp.path()).is_ok());
+    Ok(())
+}
+
+#[test]
+fn test_parse_startup_finished_formats() {
+    use holodeck::simulation::parse_startup_finished;
+
+    // systemd format with breakdown and total
+    let log1 =
+        "Startup finished in 1.234s (kernel) + 2.345s (initrd) + 3.456s (userspace) = 7.035s.";
+    assert_eq!(parse_startup_finished(log1), Some(7.035));
+
+    // systemd format without breakdown total '='
+    let log2 = "Startup finished in 3.4s (userspace)";
+    assert_eq!(parse_startup_finished(log2), Some(3.4));
+
+    // Simple format
+    let log3 = "Startup finished in 2.50s.";
+    assert_eq!(parse_startup_finished(log3), Some(2.50));
+
+    // Unrelated line
+    let log4 = "Reached target Multi-User System.";
+    assert_eq!(parse_startup_finished(log4), None);
+}

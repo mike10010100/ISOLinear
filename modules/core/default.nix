@@ -20,8 +20,8 @@
   # --- Bootloader & generational timeline (the "Linearity" pillar) ----------
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
-  # Keep a safe history of immutable generations without exhausting the 1GB ESP.
-  boot.loader.systemd-boot.configurationLimit = 20;
+  # Keep a safe history of immutable generations without exhausting the 2GB ESP.
+  boot.loader.systemd-boot.configurationLimit = 10;
 
   boot.kernelPackages = lib.mkDefault pkgs.linuxPackages_latest;
   boot.tmp.cleanOnBoot = true;
@@ -134,6 +134,7 @@
   # --- Remote install / administration -------------------------------------
   services.openssh = {
     enable = true;
+    openFirewall = true;
     settings = {
       PermitRootLogin = "no";
       PasswordAuthentication = false;

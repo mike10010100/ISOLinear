@@ -13,7 +13,7 @@ Operating systems were originally built around the assumption that human users m
 
 ISOLinear solves this by unifying **NixOS pure-functional immutability**, **hermetic sandboxing (The Holodeck)**, and **structured OS-level introspection (The Sensor Array)** into an ambient, keyboard- and voice-first interface.
 
-### The Triple Entendre of ISOLinear
+### The Quadruple Resonance of ISOLinear (Triple Entendre + Federation Heritage)
 1. **`.iso`**: Bootable, deterministic, bit-reproducible image generation (`nixos-generate -f iso`).
 2. **Isolation**: Zero-trust, hermetically sealed sandboxes ("Holodecks") where AI agents generate and execute code without ever threatening host system integrity.
 3. **Linearity**: The immutable, strictly ordered generational timeline of the system state (`Generation N -> Generation N+1`), providing instant, mathematically guaranteed rollbacks.
@@ -178,9 +178,10 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
 
 ### Phase 5: The Ambient HUD (Quickshell Interface)
 - [x] Design and implement the Quickshell HUD overlay.
-- [x] Connect HUD to local/remote LLM backend with streaming token support and tool call visualization.
-- [x] Integrate local wake-word ("Computer") speech pipeline.
-  > *Status: Fully implemented and verified on target QEMU VM. Built using Quickshell (Qt6/Wayland Layer Shell) with resident systemd user daemon, diegetic abyssal void/isolinear cyan visual styling, real-time Subspace Violet thought streaming, live MCP tool call execution telemetry, and PipeWire speech pipeline (`isolinear-agent voice`, `SUPER + C`). Toggleable via global keybinding (`SUPER + Space`) or CLI IPC (`quickshell ipc call hud toggle`).*
+- [x] Implement the `agent-bridge` (`isolinear-agent`) MCP routing engine with streaming NDJSON event protocol (`thought`, `tool_call`, `tool_result`, `token`, `done`, `error`).
+- [x] Integrate push-to-talk voice capture pipeline (`SUPER + C` / `isolinear-agent voice`) via PipeWire and local speech engines (`whisper-cli`).
+- [ ] Connect HUD to local/remote streaming LLM inference backend (Ollama / OpenAI API endpoint streaming).
+  > *Status: Core Ambient HUD interface and orchestration bridge fully implemented and verified on target QEMU VM. Built using Quickshell (Qt6/Wayland Layer Shell) with resident systemd user daemon, diegetic abyssal void/isolinear cyan visual styling, real-time Subspace Violet thought streaming, live MCP tool call execution telemetry, and PipeWire push-to-talk speech pipeline (`SUPER + C`). Intent execution is currently powered by a robust MCP heuristic planner with streaming token generation, providing the foundational contract and event bus for full LLM backend integration.*
 
 ---
 

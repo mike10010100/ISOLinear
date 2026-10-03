@@ -70,12 +70,12 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
     {
         ac_online = power
             .get("on_battery")
-            .and_then(|b| b.as_bool())
+            .and_then(Value::as_bool)
             .map(|on_bat| !on_bat);
         if let Some(devices) = power.get("devices").and_then(|d| d.as_array()) {
             for dev in devices {
                 if dev.get("device_type").and_then(|t| t.as_str()) == Some("battery") {
-                    battery_percentage = dev.get("percentage").and_then(|p| p.as_f64());
+                    battery_percentage = dev.get("percentage").and_then(Value::as_f64);
                     break;
                 }
             }
@@ -87,8 +87,8 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
         .call_tool("audio_get_status", serde_json::json!({}))
         .await
     {
-        audio_volume = audio.get("sink_volume").and_then(|v| v.as_f64());
-        audio_muted = audio.get("sink_muted").and_then(|m| m.as_bool());
+        audio_volume = audio.get("sink_volume").and_then(Value::as_f64);
+        audio_muted = audio.get("sink_muted").and_then(Value::as_bool);
     }
 
     // 4. Query active Hyprland workspace
@@ -97,9 +97,14 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
         .await
     {
         if let Some(arr) = ws_list.as_array() {
-            // Find workspace with windows > 0 or first ID
-            if let Some(first) = arr.first() {
-                active_workspace = first.get("id").and_then(Value::as_i64);
+            // Find active/focused workspace; fallback to first workspace if not identified
+            let active = arr
+                .iter()
+                .find(|w| w.get("is_active").and_then(Value::as_bool).unwrap_or(false))
+                .or_else(|| arr.first());
+
+            if let Some(ws) = active {
+                active_workspace = ws.get("id").and_then(Value::as_i64);
             }
         }
     }

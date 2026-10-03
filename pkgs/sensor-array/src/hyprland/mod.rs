@@ -20,6 +20,8 @@ pub struct Workspace {
     pub windows: u32,
     /// Whether this workspace is persistent.
     pub ispersistent: bool,
+    /// Whether this workspace is currently active/focused.
+    pub is_active: bool,
 }
 
 /// Information about an open Wayland window / client.
@@ -112,6 +114,16 @@ impl HyprlandClient {
 
     /// Fetches all workspaces currently open in Hyprland.
     pub async fn get_workspaces(&self) -> Result<Vec<Workspace>> {
+        let active_id = Self::query_raw("j/activeworkspace")
+            .await
+            .ok()
+            .and_then(|raw| {
+                serde_json::from_str::<Value>(&raw)
+                    .ok()?
+                    .get("id")?
+                    .as_i64()
+            });
+
         let raw = Self::query_raw("j/workspaces").await?;
         let values: Vec<Value> = serde_json::from_str(&raw).map_err(|e| {
             SensorError::Hyprland(format!("Failed to parse workspaces JSON: {e}\nRaw: {raw}"))
@@ -119,27 +131,31 @@ impl HyprlandClient {
 
         let workspaces = values
             .into_iter()
-            .map(|v| Workspace {
-                id: v.get("id").and_then(Value::as_i64).unwrap_or(0),
-                name: v
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                monitor: v
-                    .get("monitor")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                windows: v
-                    .get("windows")
-                    .and_then(Value::as_u64)
-                    .and_then(|w| u32::try_from(w).ok())
-                    .unwrap_or(0),
-                ispersistent: v
-                    .get("ispersistent")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+            .map(|v| {
+                let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
+                Workspace {
+                    id,
+                    name: v
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    monitor: v
+                        .get("monitor")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    windows: v
+                        .get("windows")
+                        .and_then(Value::as_u64)
+                        .and_then(|w| u32::try_from(w).ok())
+                        .unwrap_or(0),
+                    ispersistent: v
+                        .get("ispersistent")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    is_active: active_id == Some(id),
+                }
             })
             .collect();
 
@@ -228,25 +244,19 @@ impl HyprlandClient {
             let arg = move_arg.trim();
             let escaped = escape_lua_string(arg);
             format!("j/dispatch hl.dsp.window.move_focus(\"{escaped}\")")
-        } else if trimmed.starts_with("hl.dsp.") {
-            // Strictly check for safe dispatcher prefixes: only window/workspace/focus/layout calls.
-            // Reject any code execution or escape tokens.
-            if trimmed.contains(';')
-                || trimmed.contains("--")
-                || trimmed.contains("os.")
-                || trimmed.contains("io.")
-                || trimmed.contains("load")
-                || trimmed.contains("require")
-                || trimmed.contains("package")
-            {
-                return Err(SensorError::InvalidRequest(
-                    "Forbidden tokens detected in Hyprland dispatcher call".to_string(),
-                ));
-            }
-            format!("j/dispatch {trimmed}")
+        } else if let Some(win_arg) = trimmed.strip_prefix("movewindow ") {
+            let arg = win_arg.trim();
+            let escaped = escape_lua_string(arg);
+            format!("j/dispatch hl.dsp.window.move(\"{escaped}\")")
+        } else if trimmed == "togglegroup" {
+            "j/dispatch hl.dsp.group.toggle()".to_string()
+        } else if let Some(grp_arg) = trimmed.strip_prefix("changegroupactive ") {
+            let arg = grp_arg.trim();
+            let escaped = escape_lua_string(arg);
+            format!("j/dispatch hl.dsp.group.change_active(\"{escaped}\")")
         } else {
             return Err(SensorError::InvalidRequest(format!(
-                "Unsupported Hyprland dispatch command: '{trimmed}'. Supported: workspace <N>, exec <cmd>, close, fullscreen, float, movefocus <dir>"
+                "Unsupported Hyprland dispatch command: '{trimmed}'. Supported: workspace <N>, exec <cmd>, close, fullscreen, float, movefocus <dir>, movewindow <dir>, togglegroup, changegroupactive <b|f>"
             )));
         };
 

@@ -22,11 +22,11 @@ Most "developer-focused" Linux spins are essentially collections of bash scripts
 * **The Sensor Array (Structured Telemetry via MCP)**: Instead of scraping noisy terminal text streams, the agent interacts with Linux subsystems (D-Bus, `systemd`, `NetworkManager`, `PipeWire`, Hyprland) via structured Model Context Protocol (MCP) APIs.
 * **Ambient Interface**: A low-latency, high-contrast Wayland HUD overlay (invoked via `SUPER + Space` or local voice wake-word `"Computer"`).
 
-### The Triple Entendre
+### The Quadruple Resonance (Triple Entendre + 24th-Century Heritage)
 1. **`.iso`**: Bootable, bit-reproducible installation media generated directly from the Nix flake.
 2. **Isolation**: Zero-trust ephemeral sandboxes preventing host contamination.
 3. **Linearity**: The immutable, strictly versioned generational timeline with instantaneous rollback.
-4. *(Bonus)*: A tribute to the optical **Isolinear chips** of 24th-century Federation computing.
+4. *(Heritage)*: A tribute to the optical **Isolinear chips** of 24th-century Federation computing.
 
 ---
 
@@ -165,7 +165,7 @@ holodeck test-vm --flake .#vm --timeout 60 --json
 The Ambient HUD is a Wayland Layer Shell overlay built with Quickshell (Qt6/QML) and `isolinear-agent`:
 
 * **Global Keybinding**: `SUPER + Space` toggles the HUD overlay instantly with zero startup latency via Quickshell IPC.
-* **Voice Wake-Word & Push-to-Talk**: `SUPER + C` ("Computer") triggers the native PipeWire audio capture and speech transcription pipeline.
+* **Push-to-Talk Voice Pipeline**: `SUPER + C` ("Computer") triggers native PipeWire audio capture and local speech transcription (`whisper-cli`).
 * **Live Telemetry & Thought Streaming**: Visualizes real-time Subspace Violet (`#a371f7`) reasoning chains, live MCP tool call execution telemetry, and structured markdown cards.
 * **CLI Interactivity**:
   ```sh

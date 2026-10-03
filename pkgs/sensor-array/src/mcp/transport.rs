@@ -98,6 +98,19 @@ pub async fn run_socket(
         ))
     })?;
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) =
+            std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))
+        {
+            warn!(
+                "Failed to set permissions 0600 on {}: {e}",
+                socket_path.display()
+            );
+        }
+    }
+
     let cleaner_path = socket_path.clone();
     let cleanup_guard = SocketCleanupGuard(cleaner_path);
 

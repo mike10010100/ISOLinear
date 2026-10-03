@@ -41,6 +41,10 @@ pub enum HolodeckError {
     /// Invalid configuration or parameters.
     #[error("Invalid configuration: {0}")]
     InvalidConfig(String),
+
+    /// Security policy violation, such as forbidden host path access.
+    #[error("Security policy violation: {0}")]
+    SecurityViolation(String),
 }
 
 impl From<std::io::Error> for HolodeckError {

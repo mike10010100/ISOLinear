@@ -47,25 +47,25 @@ impl McpClient {
     /// Discovers the sensor-array socket from the environment or default XDG runtime directory.
     #[must_use]
     pub fn new() -> Self {
-        let socket_path = std::env::var_os("SENSOR_ARRAY_SOCKET")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| {
+        let socket_path = std::env::var_os("SENSOR_ARRAY_SOCKET").map_or_else(
+            || {
+                let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(
+                    || {
                         use std::os::unix::fs::MetadataExt;
-                        let uid = std::fs::metadata("/proc/self")
-                            .map(|m| m.uid())
-                            .unwrap_or(1000);
+                        let uid = std::fs::metadata("/proc/self").map_or(1000, |m| m.uid());
                         PathBuf::from(format!("/run/user/{uid}"))
-                    });
+                    },
+                    PathBuf::from,
+                );
                 runtime_dir.join(DEFAULT_SOCKET_NAME)
-            });
+            },
+            PathBuf::from,
+        );
 
         Self { socket_path }
     }
 
-    /// Creates an McpClient targeting an explicit socket path.
+    /// Creates an `McpClient` targeting an explicit socket path.
     #[must_use]
     pub fn with_path<P: AsRef<Path>>(path: P) -> Self {
         Self {
@@ -168,6 +168,12 @@ impl McpClient {
 
         let mut line = String::new();
         reader.read_line(&mut line).await?;
+
+        if line.trim().is_empty() {
+            return Err(AgentError::Mcp(
+                "Received empty response from sensor-array socket".to_string(),
+            ));
+        }
 
         let resp: JsonRpcResponse = serde_json::from_str(&line)?;
         if let Some(err) = resp.error {

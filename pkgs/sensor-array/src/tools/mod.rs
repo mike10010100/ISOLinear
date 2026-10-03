@@ -122,8 +122,8 @@ impl ToolRegistry {
             .ok_or_else(|| SensorError::InvalidRequest("Missing 'name' argument".to_string()))?;
 
         let scope = match args.get("scope").and_then(Value::as_str) {
-            Some("user") => SystemdScope::User,
-            Some("system") | None => SystemdScope::System,
+            Some("system") => SystemdScope::System,
+            Some("user") | None => SystemdScope::User,
             Some(other) => {
                 return Err(SensorError::InvalidRequest(format!(
                     "Invalid scope '{other}': expected 'system' or 'user'"
@@ -280,6 +280,19 @@ impl ToolRegistry {
         cmd.arg("--json");
 
         if let Some(ws) = args.get("workspace").and_then(Value::as_str) {
+            if ws == "/"
+                || ws.starts_with("/persist")
+                || ws.starts_with("/etc")
+                || ws.starts_with("/root")
+                || ws.starts_with("/boot")
+                || ws.contains(".ssh")
+                || ws.contains(".gnupg")
+                || ws.contains(".aws")
+            {
+                return Err(SensorError::InvalidRequest(format!(
+                    "Workspace path '{ws}' violates sandbox security policy"
+                )));
+            }
             cmd.arg("--workspace").arg(ws);
         }
 
