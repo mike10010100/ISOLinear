@@ -28,7 +28,6 @@ let
   btrfsMountOptions = [
     "compress=zstd"
     "noatime"
-    "ssd"
   ];
 in
 {

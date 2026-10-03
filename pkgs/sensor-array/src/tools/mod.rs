@@ -63,7 +63,12 @@ impl ToolRegistry {
     async fn handle_systemd_list(&self, args: Value) -> Result<CallToolResult> {
         let scope = match args.get("scope").and_then(Value::as_str) {
             Some("user") => SystemdScope::User,
-            _ => SystemdScope::System,
+            Some("system") | None => SystemdScope::System,
+            Some(other) => {
+                return Err(SensorError::InvalidRequest(format!(
+                    "Invalid scope '{other}': expected 'system' or 'user'"
+                )))
+            }
         };
         let filter = args.get("filter").and_then(Value::as_str);
 
@@ -86,7 +91,12 @@ impl ToolRegistry {
 
         let scope = match args.get("scope").and_then(Value::as_str) {
             Some("user") => SystemdScope::User,
-            _ => SystemdScope::System,
+            Some("system") | None => SystemdScope::System,
+            Some(other) => {
+                return Err(SensorError::InvalidRequest(format!(
+                    "Invalid scope '{other}': expected 'system' or 'user'"
+                )))
+            }
         };
 
         let details = self.systemd.get_unit_status(scope, name).await?;
@@ -101,8 +111,13 @@ impl ToolRegistry {
             .ok_or_else(|| SensorError::InvalidRequest("Missing 'name' argument".to_string()))?;
 
         let scope = match args.get("scope").and_then(Value::as_str) {
-            Some("system") => SystemdScope::System,
-            _ => SystemdScope::User,
+            Some("user") => SystemdScope::User,
+            Some("system") | None => SystemdScope::System,
+            Some(other) => {
+                return Err(SensorError::InvalidRequest(format!(
+                    "Invalid scope '{other}': expected 'system' or 'user'"
+                )))
+            }
         };
 
         let job_path = self.systemd.restart_unit(scope, name).await?;
@@ -165,6 +180,20 @@ impl ToolRegistry {
                 SensorError::InvalidRequest("Missing 'command' array argument".to_string())
             })?;
 
+        if cmd_values.is_empty() {
+            return Err(SensorError::InvalidRequest(
+                "'command' array cannot be empty".to_string(),
+            ));
+        }
+
+        let mut command_args = Vec::with_capacity(cmd_values.len());
+        for v in cmd_values {
+            let arg_str = v.as_str().ok_or_else(|| {
+                SensorError::InvalidRequest(format!("Command argument must be a string, got: {v}"))
+            })?;
+            command_args.push(arg_str);
+        }
+
         let holodeck_bin = find_holodeck_bin();
         let mut cmd = tokio::process::Command::new(&holodeck_bin);
         cmd.arg("run");
@@ -189,10 +218,8 @@ impl ToolRegistry {
         }
 
         cmd.arg("--");
-        for v in cmd_values {
-            if let Some(arg_str) = v.as_str() {
-                cmd.arg(arg_str);
-            }
+        for arg in command_args {
+            cmd.arg(arg);
         }
 
         let output = cmd.output().await.map_err(|e| {
@@ -203,6 +230,16 @@ impl ToolRegistry {
         })?;
 
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+        if !output.status.success() {
+            let err_msg = if stdout.is_empty() { stderr } else { stdout };
+            return Ok(CallToolResult::error(format!(
+                "Holodeck execution failed (exit code {}): {err_msg}",
+                output.status.code().unwrap_or(-1)
+            )));
+        }
+
         Ok(CallToolResult::success(stdout))
     }
 
@@ -232,6 +269,16 @@ impl ToolRegistry {
         })?;
 
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+        if !output.status.success() {
+            let err_msg = if stdout.is_empty() { stderr } else { stdout };
+            return Ok(CallToolResult::error(format!(
+                "Holodeck test-vm failed (exit code {}): {err_msg}",
+                output.status.code().unwrap_or(-1)
+            )));
+        }
+
         Ok(CallToolResult::success(stdout))
     }
 }

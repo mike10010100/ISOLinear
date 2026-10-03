@@ -27,21 +27,20 @@ in
     # Ambient daemon running under the user's graphical session
     systemd.user.services.sensor-array = {
       description = "ISOLinear Sensor Array MCP Telemetry Daemon";
-      wantedBy = [
-        "graphical-session.target"
-        "default.target"
-      ];
+      wantedBy = [ "graphical-session.target" ];
       after = [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
 
       path = [
         config.programs.holodeck.package
+        config.nix.package
         pkgs.bubblewrap
         pkgs.coreutils
       ];
 
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/sensor-array --socket %t/sensor-array.sock";
+        WorkingDirectory = "%h";
         Restart = "on-failure";
         RestartSec = "3s";
       };

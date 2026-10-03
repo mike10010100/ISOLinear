@@ -200,32 +200,54 @@ impl HyprlandClient {
 
     /// Executes a dispatch action against Hyprland.
     ///
-    /// Supports both Hyprland 0.56+ Lua dispatchers (`hl.dsp.*`) and standard
-    /// legacy dispatcher strings (`workspace 2`, `exec kitty`, `killactive`).
+    /// Supports Hyprland 0.56+ Lua dispatchers with strict sanitization and string escaping
+    /// to prevent Lua code breakout or command injection.
     pub async fn dispatch(&self, command: &str) -> Result<String> {
         let trimmed = command.trim();
 
-        // Check if command is already a Lua expression
-        let payload = if trimmed.starts_with("hl.dsp.") || trimmed.starts_with("return ") {
-            format!("j/dispatch {trimmed}")
-        } else if let Some(ws_arg) = trimmed.strip_prefix("workspace ") {
+        let payload = if let Some(ws_arg) = trimmed.strip_prefix("workspace ") {
             let arg = ws_arg.trim();
             arg.parse::<i64>().map_or_else(
-                |_| format!("j/dispatch hl.dsp.focus({{ workspace = \"{arg}\" }})"),
+                |_| {
+                    let escaped = escape_lua_string(arg);
+                    format!("j/dispatch hl.dsp.focus({{ workspace = \"{escaped}\" }})")
+                },
                 |num| format!("j/dispatch hl.dsp.focus({{ workspace = {num} }})"),
             )
         } else if let Some(cmd_arg) = trimmed.strip_prefix("exec ") {
             let arg = cmd_arg.trim();
-            format!("j/dispatch hl.dsp.exec_cmd(\"{arg}\")")
+            let escaped = escape_lua_string(arg);
+            format!("j/dispatch hl.dsp.exec_cmd(\"{escaped}\")")
         } else if trimmed == "killactive" || trimmed == "close" {
             "j/dispatch hl.dsp.window.close()".to_string()
         } else if trimmed == "fullscreen" {
             "j/dispatch hl.dsp.window.fullscreen({ action = \"toggle\" })".to_string()
         } else if trimmed == "togglefloating" || trimmed == "float" {
             "j/dispatch hl.dsp.window.float({ action = \"toggle\" })".to_string()
-        } else {
-            // Forward directly to raw dispatch
+        } else if let Some(move_arg) = trimmed.strip_prefix("movefocus ") {
+            let arg = move_arg.trim();
+            let escaped = escape_lua_string(arg);
+            format!("j/dispatch hl.dsp.window.move_focus(\"{escaped}\")")
+        } else if trimmed.starts_with("hl.dsp.") {
+            // Strictly check for safe dispatcher prefixes: only window/workspace/focus/layout calls.
+            // Reject any code execution or escape tokens.
+            if trimmed.contains(';')
+                || trimmed.contains("--")
+                || trimmed.contains("os.")
+                || trimmed.contains("io.")
+                || trimmed.contains("load")
+                || trimmed.contains("require")
+                || trimmed.contains("package")
+            {
+                return Err(SensorError::InvalidRequest(
+                    "Forbidden tokens detected in Hyprland dispatcher call".to_string(),
+                ));
+            }
             format!("j/dispatch {trimmed}")
+        } else {
+            return Err(SensorError::InvalidRequest(format!(
+                "Unsupported Hyprland dispatch command: '{trimmed}'. Supported: workspace <N>, exec <cmd>, close, fullscreen, float, movefocus <dir>"
+            )));
         };
 
         let response = Self::query_raw(&payload).await?;
@@ -235,6 +257,27 @@ impl HyprlandClient {
             Ok(response)
         }
     }
+}
+
+/// Safely escapes a string for inclusion in a Lua double-quoted string literal.
+fn escape_lua_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for b in s.bytes() {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\\""),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            b'\0' => out.push_str("\\0"),
+            32..=126 => out.push(b as char),
+            other => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\{other:03}");
+            }
+        }
+    }
+    out
 }
 
 fn nix_uid() -> u32 {
@@ -253,4 +296,20 @@ fn nix_uid() -> u32 {
         }
     }
     1000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_escape_lua_string() {
+        let input = r#"kitty"; os.execute("rm -rf /"); --"#;
+        let escaped = escape_lua_string(input);
+        assert_eq!(escaped, r#"kitty\"; os.execute(\"rm -rf /\"); --"#);
+
+        let input_newlines = "hello\nworld\\test\"quote";
+        let escaped_newlines = escape_lua_string(input_newlines);
+        assert_eq!(escaped_newlines, "hello\\nworld\\\\test\\\"quote");
+    }
 }

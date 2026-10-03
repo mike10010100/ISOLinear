@@ -48,6 +48,12 @@ pub async fn build_microvm(flake_ref: &str) -> Result<PathBuf> {
 
     let vm_attr = if flake_ref.contains(".config.system.build.vm") {
         flake_ref.to_string()
+    } else if let Some((base, target)) = flake_ref.split_once('#') {
+        if target.starts_with("nixosConfigurations.") {
+            format!("{base}#{target}.config.system.build.vm")
+        } else {
+            format!("{base}#nixosConfigurations.{target}.config.system.build.vm")
+        }
     } else {
         format!("{flake_ref}.config.system.build.vm")
     };
@@ -83,30 +89,17 @@ pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
         .tempdir()
         .map_err(|e| HolodeckError::VmExecution(format!("Failed to create temp VM dir: {e}")))?;
 
-    let disk_image = temp_dir.path().join("sim-disk.qcow2");
-
-    let mut cmd = Command::new(&runner_script);
-    cmd.kill_on_drop(true);
-    cmd.env("NIX_DISK_IMAGE", &disk_image);
-    cmd.env("TMPDIR", temp_dir.path());
-    cmd.env("USE_TMPDIR", "1");
-    cmd.env(
-        "QEMU_OPTS",
-        "-nographic -serial stdio -monitor none -display none",
-    );
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
-
-    let mut child = cmd.spawn().map_err(|e| {
-        HolodeckError::VmExecution(format!(
-            "Failed to spawn VM runner {}: {e}",
-            runner_script.display()
-        ))
-    })?;
+    let mut child = spawn_vm(&runner_script, temp_dir.path())?;
 
     let stdout = child.stdout.take().ok_or_else(|| {
         HolodeckError::VmExecution("Failed to capture VM stdout stream".to_string())
     })?;
+
+    let stderr = child.stderr.take().ok_or_else(|| {
+        HolodeckError::VmExecution("Failed to capture VM stderr stream".to_string())
+    })?;
+
+    let stderr_task = spawn_stderr_drain(stderr);
 
     let mut reader = BufReader::new(stdout).lines();
     let start_instant = Instant::now();
@@ -151,6 +144,12 @@ pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
             "MicroVM simulation timed out after {}s",
             config.timeout_secs
         );
+        let stderr_lines: Vec<String> = stderr_task.await.unwrap_or_default();
+        let log_excerpt = if log_lines.is_empty() {
+            stderr_lines.join("\n")
+        } else {
+            log_lines.join("\n")
+        };
         return Ok(VmTestResult {
             passed: false,
             boot_time_secs: None,
@@ -158,9 +157,11 @@ pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
                 "MicroVM simulation timed out after {}s",
                 config.timeout_secs
             ),
-            log_excerpt: log_lines.join("\n"),
+            log_excerpt,
         });
     }
+
+    let stderr_lines: Vec<String> = stderr_task.await.unwrap_or_default();
 
     let elapsed = Instant::now().saturating_duration_since(start_instant);
     let duration_secs = elapsed.as_secs_f64();
@@ -174,11 +175,59 @@ pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
         "MicroVM simulation failed to reach active state.".to_string()
     };
 
+    let log_excerpt = if log_lines.is_empty() {
+        stderr_lines.join("\n")
+    } else {
+        log_lines.join("\n")
+    };
+
     Ok(VmTestResult {
         passed,
-        boot_time_secs: boot_time_secs.or(Some(duration_secs)),
+        boot_time_secs: if passed {
+            boot_time_secs.or(Some(duration_secs))
+        } else {
+            None
+        },
         summary,
-        log_excerpt: log_lines.join("\n"),
+        log_excerpt,
+    })
+}
+
+fn spawn_vm(runner_script: &Path, temp_dir: &Path) -> Result<tokio::process::Child> {
+    let disk_image = temp_dir.join("sim-disk.qcow2");
+    let mut cmd = Command::new(runner_script);
+    cmd.kill_on_drop(true);
+    cmd.env("NIX_DISK_IMAGE", &disk_image);
+    cmd.env("TMPDIR", temp_dir);
+    cmd.env("USE_TMPDIR", "1");
+    cmd.env("QEMU_KERNEL_PARAMS", "console=ttyS0,115200");
+    cmd.env(
+        "QEMU_OPTS",
+        "-nographic -serial stdio -monitor none -display none",
+    );
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+
+    cmd.spawn().map_err(|e| {
+        HolodeckError::VmExecution(format!(
+            "Failed to spawn VM runner {}: {e}",
+            runner_script.display()
+        ))
+    })
+}
+
+fn spawn_stderr_drain(stderr: tokio::process::ChildStderr) -> tokio::task::JoinHandle<Vec<String>> {
+    tokio::spawn(async move {
+        let mut err_reader = BufReader::new(stderr).lines();
+        let mut err_lines = Vec::new();
+        while let Ok(Some(line)) = err_reader.next_line().await {
+            debug!(vm_stderr = %line);
+            err_lines.push(line);
+            if err_lines.len() > 100 {
+                err_lines.remove(0);
+            }
+        }
+        err_lines
     })
 }
 

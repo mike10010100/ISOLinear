@@ -111,6 +111,7 @@
         chmod 700 /persist/secrets
         echo '$6$EF4wna2rd2YUhXqP$cnl8UKWzR1yqWKh2ptQicTrBjGuDkEjT5.0wM5WQBlU6KYMRuC7aWpuJomyZCFR3H3f24WTrMmhczG339W/6E/' > /persist/secrets/iso-password.hash
         chmod 600 /persist/secrets/iso-password.hash
+        echo "WARNING: Bootstrapped default password for 'iso' user. Change with 'mkpasswd -m sha-512 > /persist/secrets/iso-password.hash'!" >&2
       fi
     '';
   };
@@ -135,7 +136,8 @@
     enable = true;
     settings = {
       PermitRootLogin = "no";
-      PasswordAuthentication = true;
+      PasswordAuthentication = false;
+      KbdInteractiveAuthentication = false;
     };
   };
 

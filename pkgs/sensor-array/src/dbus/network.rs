@@ -3,7 +3,7 @@
 use crate::error::{Result, SensorError};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::zvariant::{OwnedObjectPath, Value};
 use zbus::Connection;
 
 /// Summary of an active network interface/device.
@@ -234,8 +234,15 @@ impl NetworkClient {
         let device_type = match device_type_code {
             1 => "ethernet",
             2 => "wifi",
-            14 => "wireguard",
-            30 => "veth",
+            5 => "bluetooth",
+            10 => "bond",
+            11 => "vlan",
+            13 => "bridge",
+            14 => "generic",
+            16 => "tun",
+            20 => "veth",
+            29 => "wireguard",
+            30 => "wifi-p2p",
             32 => "loopback",
             _ => "other",
         }
@@ -247,14 +254,19 @@ impl NetworkClient {
             .unwrap_or(0);
 
         let state = match state_code {
+            10 => "unmanaged",
+            20 => "unavailable",
+            30 => "disconnected",
+            40 => "prepare",
+            50 => "config",
+            60 => "need-auth",
+            70 => "ip-config",
+            80 => "ip-check",
+            90 => "secondaries",
             100 => "activated",
-            40 => "disconnected",
-            50 => "prepare",
-            60 => "config",
-            70 => "need-auth",
-            80 => "ip-config",
-            90 => "ip-check",
-            _ => "unmanaged",
+            110 => "deactivating",
+            120 => "failed",
+            _ => "unknown",
         }
         .to_string();
 
@@ -307,23 +319,31 @@ impl NetworkClient {
             .map(ToString::to_string);
 
         let mut addresses = Vec::new();
+
+        // 1. Primary: Parse modern AddressData (aa{sv})
         if let Some(addr_data_val) = props.get("AddressData") {
-            if let Ok(arr) = <&zbus::zvariant::Array<'_>>::try_from(addr_data_val) {
-                for elem in arr.inner() {
-                    if let Ok(dict) = <&zbus::zvariant::Dict<'_, '_>>::try_from(elem) {
-                        let mut addr = None;
-                        let mut prefix = None;
-                        for (k, v) in dict.iter() {
-                            if let Ok(key_str) = <&str>::try_from(k) {
-                                if key_str == "address" {
-                                    addr = <&str>::try_from(v).ok();
-                                } else if key_str == "prefix" {
-                                    prefix = u32::try_from(v).ok();
-                                }
-                            }
-                        }
-                        if let (Some(a), Some(p)) = (addr, prefix) {
-                            addresses.push(format!("{a}/{p}"));
+            if let Ok(entries) = Value::from(addr_data_val.clone())
+                .downcast::<Vec<HashMap<String, zbus::zvariant::OwnedValue>>>()
+            {
+                for entry in entries {
+                    let addr = entry.get("address").and_then(|v| <&str>::try_from(v).ok());
+                    let prefix = entry.get("prefix").and_then(|v| u32::try_from(v).ok());
+                    if let (Some(a), Some(p)) = (addr, prefix) {
+                        addresses.push(format!("{a}/{p}"));
+                    }
+                }
+            }
+        }
+
+        // 2. Fallback: Parse legacy Addresses property (aau) if AddressData was empty
+        if addresses.is_empty() {
+            if let Some(addrs_val) = props.get("Addresses") {
+                if let Ok(raw_addrs) = Value::from(addrs_val.clone()).downcast::<Vec<Vec<u32>>>() {
+                    for entry in raw_addrs {
+                        if entry.len() >= 2 {
+                            let ip = std::net::Ipv4Addr::from(entry[0].to_be());
+                            let prefix = entry[1];
+                            addresses.push(format!("{ip}/{prefix}"));
                         }
                     }
                 }
@@ -331,5 +351,30 @@ impl NetworkClient {
         }
 
         Ok((addresses, gateway))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zbus::zvariant::{OwnedValue, Value};
+
+    #[test]
+    fn test_address_data_deserialization() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let mut map: HashMap<String, Value<'_>> = HashMap::new();
+        map.insert("address".to_string(), Value::from("192.168.86.51"));
+        map.insert("prefix".to_string(), Value::from(24u32));
+
+        let raw_entries = vec![map];
+        let val = Value::from(raw_entries);
+        let owned = OwnedValue::try_from(val)?;
+
+        let entries = Value::from(owned).downcast::<Vec<HashMap<String, OwnedValue>>>()?;
+        assert_eq!(entries.len(), 1);
+        let addr = <&str>::try_from(&entries[0]["address"])?;
+        let prefix = u32::try_from(&entries[0]["prefix"])?;
+        assert_eq!(addr, "192.168.86.51");
+        assert_eq!(prefix, 24);
+        Ok(())
     }
 }

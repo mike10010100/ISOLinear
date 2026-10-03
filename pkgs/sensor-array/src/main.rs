@@ -34,11 +34,11 @@ use tracing_subscriber::EnvFilter;
 )]
 pub struct CliArgs {
     /// Run MCP server over standard input and output (default).
-    #[arg(long, default_value_t = true)]
+    #[arg(long, conflicts_with = "socket")]
     pub stdio: bool,
 
     /// Bind to a Unix domain socket at the specified path instead of stdio.
-    #[arg(long, value_name = "SOCKET_PATH")]
+    #[arg(long, value_name = "SOCKET_PATH", conflicts_with = "stdio")]
     pub socket: Option<PathBuf>,
 }
 

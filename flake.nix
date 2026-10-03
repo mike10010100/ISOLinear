@@ -75,6 +75,7 @@
               environment.sessionVariables = {
                 AQ_NO_MODIFIERS = "1";
               };
+              virtualisation.vmVariant.virtualisation.graphics = false;
             }
           ];
         };
@@ -107,6 +108,7 @@
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           iso = self.nixosConfigurations.iso.config.system.build.isoImage;
+          vm = self.nixosConfigurations.vm.config.system.build.vm;
         }
       );
 
