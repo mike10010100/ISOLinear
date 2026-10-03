@@ -1,9 +1,10 @@
 //! Agent Execution Planner and Streamer for the Ambient HUD.
 
 use crate::error::Result;
+use crate::llm::{ChatMessage, LlmClient, LlmConfig, LlmTurnOutcome};
 use crate::mcp_client::McpClient;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::io::Write;
 
 /// Real-time streaming event emitted to Quickshell HUD.
@@ -54,20 +55,131 @@ pub fn emit_event(event: &AgentEvent) {
     }
 }
 
+const MAX_LLM_TURNS: usize = 5;
+
 /// Agent orchestrator executing requests and streaming events.
 pub struct AgentOrchestrator {
     mcp: McpClient,
+    llm: Option<LlmClient>,
 }
 
 impl AgentOrchestrator {
-    /// Creates a new `AgentOrchestrator`.
+    /// Creates a new `AgentOrchestrator` with default LLM client.
     #[must_use]
-    pub const fn new(mcp: McpClient) -> Self {
-        Self { mcp }
+    pub fn new(mcp: McpClient) -> Self {
+        let llm = Some(LlmClient::new(LlmConfig::default()));
+        Self { mcp, llm }
+    }
+
+    /// Creates a new `AgentOrchestrator` with an explicit LLM client.
+    #[must_use]
+    pub const fn with_llm(mcp: McpClient, llm: Option<LlmClient>) -> Self {
+        Self { mcp, llm }
     }
 
     /// Evaluates a user prompt, executes necessary MCP tools, and streams events.
     pub async fn execute(&self, prompt: &str) -> Result<()> {
+        if let Some(ref llm) = self.llm {
+            if llm.is_available().await {
+                return self.execute_with_llm(llm, prompt).await;
+            }
+        }
+        self.execute_heuristic(prompt).await
+    }
+
+    async fn execute_with_llm(&self, llm: &LlmClient, prompt: &str) -> Result<()> {
+        let model = &llm.config().model;
+        emit_event(&AgentEvent::Thought {
+            content: format!("Engaging ISOLinear Neural Inference Engine (`{model}`)..."),
+        });
+
+        // 1. Fetch available tools from sensor-array MCP daemon
+        let mcp_tools = self.mcp.list_tools().await.unwrap_or_default();
+        let function_defs: Vec<Value> = mcp_tools
+            .iter()
+            .map(crate::llm::mcp_tool_to_function_def)
+            .collect();
+
+        // 2. Prepare conversation history
+        let system_prompt = "You are ISOLinear Computer, the ambient AI orchestrator of an immutable NixOS operating system.\n\
+            You operate inside a Wayland desktop (Hyprland) with direct access to the Sensor Array (D-Bus, systemd, PipeWire, NetworkManager, Hyprland) and Holodeck sandboxing.\n\
+            When asked to check telemetry, manage services, control media, or run tasks, invoke the available tools.\n\
+            Always keep responses concise, direct, and formatted in clean GitHub-flavored markdown.";
+
+        let mut messages = vec![
+            ChatMessage::system(system_prompt),
+            ChatMessage::user(prompt),
+        ];
+
+        // 3. Multi-turn execution loop (up to MAX_LLM_TURNS)
+        for _turn in 0..MAX_LLM_TURNS {
+            let outcome = match llm
+                .stream_turn(&messages, &function_defs, |token| {
+                    emit_event(&AgentEvent::Token {
+                        content: token.to_string(),
+                    });
+                })
+                .await
+            {
+                Ok(res) => res,
+                Err(e) => {
+                    emit_event(&AgentEvent::Thought {
+                        content: format!(
+                            "LLM inference error ({e}); falling back to heuristic engine..."
+                        ),
+                    });
+                    return self.execute_heuristic(prompt).await;
+                }
+            };
+
+            match outcome {
+                LlmTurnOutcome::Finished { .. } => {
+                    emit_event(&AgentEvent::Done);
+                    return Ok(());
+                }
+                LlmTurnOutcome::ToolCalls { text, calls } => {
+                    messages.push(ChatMessage::assistant(text, Some(calls.clone())));
+
+                    for call in calls {
+                        emit_event(&AgentEvent::Thought {
+                            content: format!("Executing tool `{}` via Sensor Array...", call.name),
+                        });
+                        emit_event(&AgentEvent::ToolCall {
+                            name: call.name.clone(),
+                            arguments: call.arguments.clone(),
+                        });
+
+                        let res = self.mcp.call_tool(&call.name, call.arguments).await;
+                        let (output_val, is_error) = match res {
+                            Ok(output) => {
+                                let is_err = output
+                                    .get("isError")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                                (output, is_err)
+                            }
+                            Err(e) => (json!({"error": e.to_string()}), true),
+                        };
+
+                        emit_event(&AgentEvent::ToolResult {
+                            name: call.name.clone(),
+                            output: output_val.clone(),
+                            is_error,
+                        });
+
+                        let content_str = serde_json::to_string(&output_val).unwrap_or_default();
+                        messages.push(ChatMessage::tool(content_str));
+                    }
+                }
+            }
+        }
+
+        emit_event(&AgentEvent::Done);
+        Ok(())
+    }
+
+    /// Evaluates a user prompt using deterministic heuristic pattern matching.
+    pub async fn execute_heuristic(&self, prompt: &str) -> Result<()> {
         let p_lower = prompt.trim().to_lowercase();
 
         // 1. Network / Wi-Fi / VPN queries

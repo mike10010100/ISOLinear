@@ -180,8 +180,8 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
 - [x] Design and implement the Quickshell HUD overlay.
 - [x] Implement the `agent-bridge` (`isolinear-agent`) MCP routing engine with streaming NDJSON event protocol (`thought`, `tool_call`, `tool_result`, `token`, `done`, `error`).
 - [x] Integrate push-to-talk voice capture pipeline (`SUPER + C` / `isolinear-agent voice`) via PipeWire and local speech engines (`whisper-cli`).
-- [ ] Connect HUD to local/remote streaming LLM inference backend (Ollama / OpenAI API endpoint streaming).
-  > *Status: Core Ambient HUD interface and orchestration bridge fully implemented and verified on target QEMU VM. Built using Quickshell (Qt6/Wayland Layer Shell) with resident systemd user daemon, diegetic abyssal void/isolinear cyan visual styling, real-time Subspace Violet thought streaming, live MCP tool call execution telemetry, and PipeWire push-to-talk speech pipeline (`SUPER + C`). Intent execution is currently powered by a robust MCP heuristic planner with streaming token generation, providing the foundational contract and event bus for full LLM backend integration.*
+- [x] Connect HUD to local/remote streaming LLM inference backend (Ollama NDJSON & OpenAI SSE streaming with multi-turn autonomous tool calling and graceful heuristic fallback).
+  > *Status: Fully implemented and verified on target QEMU VM. Built using Quickshell (Qt6/Wayland Layer Shell) with resident systemd user daemon, diegetic abyssal void/isolinear cyan visual styling, real-time Subspace Violet thought streaming, live MCP tool call execution telemetry, PipeWire push-to-talk speech pipeline (`SUPER + C`), and an asynchronous streaming LLM client in `agent-bridge` supporting local Ollama (`/api/chat`) and OpenAI endpoints (`/v1/chat/completions`) with multi-turn autonomous tool execution over MCP and automatic fallback to the deterministic heuristic engine.*
 
 ---
 

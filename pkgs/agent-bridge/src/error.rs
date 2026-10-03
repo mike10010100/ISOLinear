@@ -24,6 +24,14 @@ pub enum AgentError {
     /// Invalid request parameters.
     #[error("Invalid request: {0}")]
     InvalidRequest(String),
+
+    /// HTTP client failure.
+    #[error("HTTP error: {0}")]
+    Http(#[from] reqwest::Error),
+
+    /// LLM inference or backend error.
+    #[error("LLM error: {0}")]
+    Llm(String),
 }
 
 /// Convenience result alias for agent-bridge operations.

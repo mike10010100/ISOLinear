@@ -16,12 +16,14 @@
 #![allow(clippy::missing_errors_doc)]
 
 pub mod error;
+pub mod llm;
 pub mod mcp_client;
 pub mod planner;
 pub mod telemetry;
 pub mod voice;
 
 pub use error::{AgentError, Result};
+pub use llm::{ChatMessage, LlmClient, LlmConfig, LlmProvider, LlmToolCall, LlmTurnOutcome};
 pub use mcp_client::McpClient;
 pub use planner::{AgentEvent, AgentOrchestrator};
 pub use telemetry::{query_hud_telemetry, HudTelemetry};

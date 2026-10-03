@@ -26,7 +26,21 @@ enum Commands {
         /// The instruction or question from the user.
         #[arg(short, long)]
         prompt: String,
+
+        /// Optional LLM API endpoint URL (e.g. http://127.0.0.1:11434).
+        #[arg(long)]
+        api_url: Option<String>,
+
+        /// Optional LLM model name (e.g. qwen2.5-coder:latest, llama3.2).
+        #[arg(long)]
+        model: Option<String>,
+
+        /// Force heuristic planner without querying LLM.
+        #[arg(long)]
+        heuristic_only: bool,
     },
+    /// Checks connectivity to the LLM backend (Ollama / OpenAI).
+    LlmStatus,
     /// Queries real-time compact system telemetry for the HUD header.
     Telemetry,
     /// Lists all tools currently exposed by the sensor-array daemon.
@@ -69,13 +83,45 @@ async fn main() -> Result<()> {
     let mcp = McpClient::new();
 
     match cli.command {
-        Commands::Run { prompt } => {
-            let orchestrator = AgentOrchestrator::new(mcp);
+        Commands::Run {
+            prompt,
+            api_url,
+            model,
+            heuristic_only,
+        } => {
+            let llm = if heuristic_only {
+                None
+            } else {
+                let mut config = agent_bridge::LlmConfig::default();
+                if let Some(url) = api_url {
+                    config.endpoint = url;
+                }
+                if let Some(m) = model {
+                    config.model = m;
+                }
+                Some(agent_bridge::LlmClient::new(config))
+            };
+            let orchestrator = AgentOrchestrator::with_llm(mcp, llm);
             if let Err(e) = orchestrator.execute(&prompt).await {
                 emit_event(&AgentEvent::Error {
                     message: e.to_string(),
                 });
                 emit_event(&AgentEvent::Done);
+            }
+        }
+        Commands::LlmStatus => {
+            let config = agent_bridge::LlmConfig::default();
+            let client = agent_bridge::LlmClient::new(config.clone());
+            if client.is_available().await {
+                safe_println(&format!(
+                    "ONLINE: LLM endpoint {} (model: {}, provider: {:?})",
+                    config.endpoint, config.model, config.provider
+                ));
+            } else {
+                safe_println(&format!(
+                    "OFFLINE: LLM endpoint {} not responding (fallback to heuristic planner active)",
+                    config.endpoint
+                ));
             }
         }
         Commands::Telemetry => match query_hud_telemetry(&mcp).await {

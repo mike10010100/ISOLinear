@@ -175,7 +175,9 @@ The Ambient HUD is a Wayland Layer Shell overlay built with Quickshell (Qt6/QML)
 
   # Direct CLI orchestration & telemetry
   isolinear-agent telemetry
+  isolinear-agent llm-status
   isolinear-agent run --prompt "Show failed systemd units and logs"
+  isolinear-agent run --api-url http://127.0.0.1:11434 --model qwen2.5-coder:latest --prompt "Inspect network status"
   ```
 
 ---
