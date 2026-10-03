@@ -21,7 +21,11 @@ rustPlatform.buildRustPackage {
   meta = with lib; {
     description = "Ambient HUD Agent Orchestrator & MCP Client for ISOLinear";
     homepage = "https://github.com/mike10010100/ISOLinear";
-    license = licenses.mit;
+    license = with licenses; [
+      mit
+      asl20
+    ];
     mainProgram = "isolinear-agent";
+    platforms = lib.platforms.linux;
   };
 }

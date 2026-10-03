@@ -77,9 +77,20 @@ pub async fn run_socket(
         socket_path.display()
     );
 
-    // Clean up stale socket file if present
-    if socket_path.exists() {
-        let _ = std::fs::remove_file(&socket_path);
+    // Clean up stale socket file if present (verifying it is indeed a socket)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if let Ok(meta) = std::fs::symlink_metadata(&socket_path) {
+            if meta.file_type().is_socket() {
+                let _ = std::fs::remove_file(&socket_path);
+            } else {
+                return Err(SensorError::Io(format!(
+                    "Path '{}' exists and is not a Unix domain socket; refusing to overwrite",
+                    socket_path.display()
+                )));
+            }
+        }
     }
 
     if let Some(parent) = socket_path.parent() {
@@ -89,6 +100,11 @@ pub async fn run_socket(
                 parent.display()
             ))
         })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
     }
 
     let listener = UnixListener::bind(&socket_path).map_err(|e| {
@@ -113,6 +129,7 @@ pub async fn run_socket(
 
     let cleaner_path = socket_path.clone();
     let cleanup_guard = SocketCleanupGuard(cleaner_path);
+    let conn_semaphore = Arc::new(tokio::sync::Semaphore::new(32));
 
     loop {
         tokio::select! {
@@ -123,9 +140,15 @@ pub async fn run_socket(
             accept_res = listener.accept() => {
                 match accept_res {
                     Ok((stream, _addr)) => {
+                        let Ok(permit) = conn_semaphore.clone().try_acquire_owned() else {
+                            warn!("Maximum concurrent socket connections reached (32); rejecting client");
+                            drop(stream);
+                            continue;
+                        };
                         let server_clone = Arc::clone(&server);
                         let client_cancel = cancel.clone();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             if let Err(e) = handle_socket_client(server_clone, stream, client_cancel).await {
                                 warn!("Error handling socket client: {e}");
                             }

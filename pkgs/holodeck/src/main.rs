@@ -64,6 +64,10 @@ pub struct RunArgs {
     #[arg(long)]
     pub json: bool,
 
+    /// Maximum seconds to wait before terminating the sandbox execution (default: 120).
+    #[arg(short, long, default_value_t = 120, value_name = "SECS")]
+    pub timeout: u64,
+
     /// Command and arguments to execute inside the sandbox.
     #[arg(trailing_var_arg = true, value_name = "COMMAND")]
     pub command: Vec<String>,
@@ -83,6 +87,32 @@ pub struct TestVmArgs {
     /// Emit structured JSON test summary.
     #[arg(long)]
     pub json: bool,
+}
+
+use std::io::Write;
+
+fn safe_print(s: &str) {
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout.write_all(s.as_bytes());
+    let _ = stdout.flush();
+}
+
+fn safe_println(s: &str) {
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "{s}");
+    let _ = stdout.flush();
+}
+
+fn safe_eprint(s: &str) {
+    let mut stderr = std::io::stderr().lock();
+    let _ = stderr.write_all(s.as_bytes());
+    let _ = stderr.flush();
+}
+
+fn safe_eprintln(s: &str) {
+    let mut stderr = std::io::stderr().lock();
+    let _ = writeln!(stderr, "{s}");
+    let _ = stderr.flush();
 }
 
 #[tokio::main]
@@ -112,15 +142,16 @@ async fn main() -> Result<()> {
                 ro_binds: Vec::new(),
                 rw_binds: Vec::new(),
                 command: args.command,
+                timeout_secs: args.timeout,
             };
 
             let output = run_sandbox(config).await?;
 
             if args.json {
-                println!("{}", serde_json::to_string_pretty(&output)?);
+                safe_println(&serde_json::to_string_pretty(&output)?);
             } else {
-                print!("{}", output.stdout);
-                eprint!("{}", output.stderr);
+                safe_print(&output.stdout);
+                safe_eprint(&output.stderr);
             }
 
             std::process::exit(output.exit_code);
@@ -134,11 +165,14 @@ async fn main() -> Result<()> {
             let result = simulate_vm(config).await?;
 
             if args.json {
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                safe_println(&serde_json::to_string_pretty(&result)?);
             } else {
-                println!("{}", result.summary);
+                safe_println(&result.summary);
                 if !result.passed {
-                    eprintln!("\n--- Console Log Excerpt ---\n{}", result.log_excerpt);
+                    safe_eprintln(&format!(
+                        "\n--- Console Log Excerpt ---\n{}",
+                        result.log_excerpt
+                    ));
                 }
             }
 

@@ -12,6 +12,7 @@ fn test_sandbox_config_defaults() {
     assert!(!config.network);
     assert_eq!(config.command, vec!["/bin/sh"]);
     assert!(config.env.is_empty());
+    assert_eq!(config.timeout_secs, 120);
 }
 
 #[test]
@@ -26,12 +27,14 @@ fn test_sandbox_config_custom() {
         ro_binds: vec![(PathBuf::from("/etc/hosts"), PathBuf::from("/etc/hosts"))],
         rw_binds: Vec::new(),
         command: vec!["echo".to_string(), "hello".to_string()],
+        timeout_secs: 30,
     };
 
     assert_eq!(config.workspace, Some(PathBuf::from("/tmp/test-ws")));
     assert!(config.network);
     assert_eq!(config.env.get("FOO").map(String::as_str), Some("BAR"));
     assert_eq!(config.command.len(), 2);
+    assert_eq!(config.timeout_secs, 30);
 }
 
 #[test]
@@ -52,14 +55,26 @@ fn test_validate_workspace_path_security() -> Result<(), Box<dyn std::error::Err
     assert!(validate_workspace_path(Path::new("/etc")).is_err());
     // Reject /persist
     assert!(validate_workspace_path(Path::new("/persist")).is_err());
+    // Reject bare home directory
+    assert!(validate_workspace_path(Path::new("/home/iso")).is_err());
     // Reject .ssh inside path
     assert!(validate_workspace_path(Path::new("/home/iso/.ssh")).is_err());
+    // Reject hidden dotfile/dir
+    assert!(validate_workspace_path(Path::new("/tmp/.hidden")).is_err());
     // Reject empty path
     assert!(validate_workspace_path(Path::new("")).is_err());
+    // Reject non-allowlisted directory under home
+    assert!(validate_workspace_path(Path::new("/home/iso/Downloads")).is_err());
 
     // Valid temp path
     let tmp = tempfile::tempdir()?;
     assert!(validate_workspace_path(tmp.path()).is_ok());
+
+    // Valid allowlisted project paths under home
+    assert!(validate_workspace_path(Path::new("/home/iso/workspace")).is_ok());
+    assert!(validate_workspace_path(Path::new("/home/iso/git/my-project")).is_ok());
+    assert!(validate_workspace_path(Path::new("/home/iso/src/app")).is_ok());
+
     Ok(())
 }
 

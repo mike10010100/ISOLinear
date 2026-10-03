@@ -61,15 +61,38 @@ async fn main() -> Result<()> {
 
     let cancel_sig = cancel.clone();
     tokio::spawn(async move {
-        match tokio::signal::ctrl_c().await {
-            Ok(()) => {
-                info!("SIGINT / Ctrl-C received, initiating graceful shutdown");
-                cancel_sig.cancel();
-            }
-            Err(e) => {
-                error!("Failed to register Ctrl-C handler: {e}");
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut sigterm = signal(SignalKind::terminate()).ok();
+
+            tokio::select! {
+                res = tokio::signal::ctrl_c() => {
+                    match res {
+                        Ok(()) => info!("SIGINT / Ctrl-C received, initiating graceful shutdown"),
+                        Err(e) => error!("Failed to listen for Ctrl-C: {e}"),
+                    }
+                }
+                () = async {
+                    if let Some(s) = sigterm.as_mut() {
+                        s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    info!("SIGTERM received, initiating graceful shutdown");
+                }
             }
         }
+        #[cfg(not(unix))]
+        {
+            if let Err(e) = tokio::signal::ctrl_c().await {
+                error!("Failed to register Ctrl-C handler: {e}");
+            } else {
+                info!("SIGINT / Ctrl-C received, initiating graceful shutdown");
+            }
+        }
+        cancel_sig.cancel();
     });
 
     if let Some(socket_path) = args.socket {

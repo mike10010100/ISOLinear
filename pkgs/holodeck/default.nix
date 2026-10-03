@@ -32,5 +32,6 @@ rustPlatform.buildRustPackage {
       asl20
     ];
     mainProgram = "holodeck";
+    platforms = lib.platforms.linux;
   };
 }

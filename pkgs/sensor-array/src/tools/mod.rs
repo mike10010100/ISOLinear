@@ -280,19 +280,7 @@ impl ToolRegistry {
         cmd.arg("--json");
 
         if let Some(ws) = args.get("workspace").and_then(Value::as_str) {
-            if ws == "/"
-                || ws.starts_with("/persist")
-                || ws.starts_with("/etc")
-                || ws.starts_with("/root")
-                || ws.starts_with("/boot")
-                || ws.contains(".ssh")
-                || ws.contains(".gnupg")
-                || ws.contains(".aws")
-            {
-                return Err(SensorError::InvalidRequest(format!(
-                    "Workspace path '{ws}' violates sandbox security policy"
-                )));
-            }
+            validate_workspace_path_str(ws)?;
             cmd.arg("--workspace").arg(ws);
         }
 
@@ -304,6 +292,11 @@ impl ToolRegistry {
 
         if let Some(env_obj) = args.get("env").and_then(Value::as_object) {
             for (k, v) in env_obj {
+                if !is_valid_env_key(k) {
+                    return Err(SensorError::InvalidRequest(format!(
+                        "Invalid environment variable name '{k}': must match [A-Za-z_][A-Za-z0-9_]*"
+                    )));
+                }
                 if let Some(val_str) = v.as_str() {
                     cmd.arg("--env").arg(format!("{k}={val_str}"));
                 }
@@ -315,12 +308,21 @@ impl ToolRegistry {
             cmd.arg(arg);
         }
 
-        let output = cmd.output().await.map_err(|e| {
-            SensorError::ServiceUnavailable(format!(
-                "Failed to execute holodeck binary ({}): {e}",
-                holodeck_bin.display()
-            ))
-        })?;
+        let timeout_duration = std::time::Duration::from_secs(120);
+        let output = match tokio::time::timeout(timeout_duration, cmd.output()).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => {
+                return Err(SensorError::ServiceUnavailable(format!(
+                    "Failed to execute holodeck binary ({}): {e}",
+                    holodeck_bin.display()
+                )));
+            }
+            Err(_) => {
+                return Ok(CallToolResult::error(
+                    "Holodeck execution timed out after 120 seconds".to_string(),
+                ));
+            }
+        };
 
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -354,12 +356,22 @@ impl ToolRegistry {
         cmd.arg("--timeout").arg(timeout_secs.to_string());
         cmd.arg("--json");
 
-        let output = cmd.output().await.map_err(|e| {
-            SensorError::ServiceUnavailable(format!(
-                "Failed to execute holodeck binary ({}): {e}",
-                holodeck_bin.display()
-            ))
-        })?;
+        let total_timeout = std::time::Duration::from_secs(timeout_secs.saturating_add(300));
+        let output = match tokio::time::timeout(total_timeout, cmd.output()).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => {
+                return Err(SensorError::ServiceUnavailable(format!(
+                    "Failed to execute holodeck binary ({}): {e}",
+                    holodeck_bin.display()
+                )));
+            }
+            Err(_) => {
+                return Ok(CallToolResult::error(format!(
+                    "Holodeck test-vm timed out after {} seconds",
+                    total_timeout.as_secs()
+                )));
+            }
+        };
 
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -374,6 +386,76 @@ impl ToolRegistry {
 
         Ok(CallToolResult::success(stdout))
     }
+}
+
+fn is_valid_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => (),
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn validate_workspace_path_str(ws: &str) -> Result<()> {
+    const ALLOWED_SUBDIRS: &[&str] = &["workspace", "src", "git", "projects", "dev", "code"];
+
+    if ws.is_empty() {
+        return Err(SensorError::InvalidRequest(
+            "Workspace path cannot be empty".to_string(),
+        ));
+    }
+    let p = std::path::Path::new(ws);
+    if ws == "/"
+        || ws.starts_with("/persist")
+        || ws.starts_with("/etc")
+        || ws.starts_with("/root")
+        || ws.starts_with("/boot")
+        || ws.starts_with("/sys")
+        || ws.starts_with("/proc")
+        || ws.starts_with("/dev")
+        || ws.starts_with("/run")
+    {
+        return Err(SensorError::InvalidRequest(format!(
+            "Workspace path '{ws}' violates sandbox security policy"
+        )));
+    }
+    let is_tmp = ws == "/tmp" || ws.starts_with("/tmp/") || ws.starts_with("/var/tmp/");
+    for component in p.components() {
+        if let std::path::Component::Normal(c) = component {
+            let s = c.to_string_lossy();
+            if s == ".ssh"
+                || s == ".gnupg"
+                || s == ".aws"
+                || s == "secrets"
+                || (!is_tmp && s.starts_with('.'))
+                || (is_tmp && s.starts_with('.') && !s.starts_with(".tmp"))
+            {
+                return Err(SensorError::InvalidRequest(format!(
+                    "Workspace path '{ws}' contains sensitive/hidden component '{s}'"
+                )));
+            }
+        }
+    }
+    let mut is_allowed = is_tmp;
+    if !is_allowed {
+        if let Ok(rel) = p.strip_prefix("/home") {
+            let mut comps = rel.components();
+            let _user = comps.next();
+            if let Some(sub) = comps.next() {
+                let sub_str = sub.as_os_str().to_string_lossy();
+                if ALLOWED_SUBDIRS.iter().any(|&d| d == sub_str) {
+                    is_allowed = true;
+                }
+            }
+        }
+    }
+    if !is_allowed {
+        return Err(SensorError::InvalidRequest(format!(
+            "Workspace path '{ws}' must reside under /tmp or ~/{{workspace, src, git, projects, dev, code}}"
+        )));
+    }
+    Ok(())
 }
 
 fn find_holodeck_bin() -> std::path::PathBuf {

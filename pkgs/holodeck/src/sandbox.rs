@@ -29,6 +29,8 @@ pub struct SandboxConfig {
     pub rw_binds: Vec<(PathBuf, PathBuf)>,
     /// Command and arguments to execute inside the sandbox.
     pub command: Vec<String>,
+    /// Maximum execution duration in seconds before terminating the sandbox (default: 120s).
+    pub timeout_secs: u64,
 }
 
 impl Default for SandboxConfig {
@@ -40,6 +42,7 @@ impl Default for SandboxConfig {
             ro_binds: Vec::new(),
             rw_binds: Vec::new(),
             command: vec!["/bin/sh".to_string()],
+            timeout_secs: 120,
         }
     }
 }
@@ -86,7 +89,8 @@ pub fn discover_bwrap() -> Result<PathBuf> {
     ))
 }
 
-/// Validates that a host workspace path does not point to sensitive system directories or credentials.
+/// Validates that a host workspace path strictly resides within allowed workspace roots
+/// and does not expose sensitive host state, user home roots, or hidden dotfiles.
 pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
     if path.as_os_str().is_empty() {
         return Err(HolodeckError::SecurityViolation(
@@ -133,7 +137,7 @@ pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
         resolved
     };
 
-    // Check sensitive root targets
+    // 1. Reject forbidden host roots
     if canonical == Path::new("/")
         || canonical == Path::new("/root")
         || canonical == Path::new("/boot")
@@ -143,7 +147,7 @@ pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
         || canonical == Path::new("/dev")
         || canonical == Path::new("/run")
         || canonical == Path::new("/persist")
-        || canonical.starts_with("/persist/secrets")
+        || canonical.starts_with("/persist")
         || canonical.starts_with("/etc")
         || canonical.starts_with("/root")
     {
@@ -153,19 +157,67 @@ pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
         )));
     }
 
-    // Disallow components with sensitive credentials (SSH keys, GPG, AWS credentials)
+    // 2. Reject sensitive credentials or hidden dotfile components
+    let is_tmp = canonical.starts_with("/tmp") || canonical.starts_with("/var/tmp");
     for component in canonical.components() {
-        let comp_str = component.as_os_str().to_string_lossy();
-        if comp_str == ".ssh" || comp_str == ".gnupg" || comp_str == ".aws" || comp_str == "secrets"
-        {
-            return Err(HolodeckError::SecurityViolation(format!(
-                "Workspace path '{}' contains sensitive component '{comp_str}'; access denied",
-                canonical.display()
-            )));
+        if let std::path::Component::Normal(c) = component {
+            let comp_str = c.to_string_lossy();
+            if comp_str == ".ssh"
+                || comp_str == ".gnupg"
+                || comp_str == ".aws"
+                || comp_str == "secrets"
+                || (!is_tmp && comp_str.starts_with('.'))
+                || (is_tmp && comp_str.starts_with('.') && !comp_str.starts_with(".tmp"))
+            {
+                return Err(HolodeckError::SecurityViolation(format!(
+                    "Workspace path '{}' contains sensitive/hidden component '{comp_str}'; access denied",
+                    canonical.display()
+                )));
+            }
         }
     }
 
+    // 3. Strict allowlist validation
+    let is_tmp = canonical.starts_with("/tmp") || canonical.starts_with("/var/tmp");
+    let is_allowed_project = is_within_allowed_project_dir(&canonical);
+
+    if !is_tmp && !is_allowed_project {
+        return Err(HolodeckError::SecurityViolation(format!(
+            "Workspace path '{}' is outside allowed development directories. Workspaces must reside under /tmp or ~/{{workspace, src, git, projects, dev, code}}",
+            canonical.display()
+        )));
+    }
+
     Ok(canonical)
+}
+
+fn is_within_allowed_project_dir(path: &Path) -> bool {
+    const ALLOWED_SUBDIRS: &[&str] = &["workspace", "src", "git", "projects", "dev", "code"];
+
+    if let Ok(home) = std::env::var("HOME") {
+        let home_path = PathBuf::from(home);
+        if let Ok(rel) = path.strip_prefix(&home_path) {
+            if let Some(first) = rel.components().next() {
+                let first_str = first.as_os_str().to_string_lossy();
+                if ALLOWED_SUBDIRS.iter().any(|&d| d == first_str) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    if let Ok(rel) = path.strip_prefix("/home") {
+        let mut comps = rel.components();
+        let _user = comps.next();
+        if let Some(project_root) = comps.next() {
+            let root_str = project_root.as_os_str().to_string_lossy();
+            if ALLOWED_SUBDIRS.iter().any(|&d| d == root_str) {
+                return true;
+            }
+        }
+    }
+
+    false
 }
 
 fn prepare_workspace(workspace: Option<PathBuf>) -> Result<(PathBuf, Option<TempDir>)> {
@@ -305,6 +357,7 @@ fn configure_bwrap_cmd(
         cmd.env(k, v);
     }
 
+    cmd.arg("--");
     if config.command.is_empty() {
         cmd.arg("/bin/sh");
     } else {
@@ -330,9 +383,31 @@ pub async fn run_sandbox(config: SandboxConfig) -> Result<SandboxOutput> {
     debug!("Executing bwrap command: {:?}", cmd);
     let start_instant = Instant::now();
 
-    let output = cmd.output().await.map_err(|e| {
-        HolodeckError::SandboxExecution(format!("Failed to spawn sandbox process: {e}"))
-    })?;
+    let child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            HolodeckError::SandboxExecution(format!("Failed to spawn sandbox process: {e}"))
+        })?;
+
+    let timeout_duration = std::time::Duration::from_secs(config.timeout_secs);
+    let wait_res = tokio::time::timeout(timeout_duration, child.wait_with_output()).await;
+
+    let output = match wait_res {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => {
+            return Err(HolodeckError::SandboxExecution(format!(
+                "Failed to wait for sandbox process: {e}"
+            )));
+        }
+        Err(_) => {
+            return Err(HolodeckError::Timeout(format!(
+                "Sandbox execution timed out after {} seconds",
+                config.timeout_secs
+            )));
+        }
+    };
 
     let elapsed = Instant::now().saturating_duration_since(start_instant);
     let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);

@@ -45,7 +45,7 @@
   # Auto-login the defined operator user (upstream defaults to `nixos`).
   services.getty.autologinUser = lib.mkForce "iso";
 
-  services.openssh.settings.PermitRootLogin = lib.mkForce "yes";
+  services.openssh.settings.PermitRootLogin = lib.mkForce "prohibit-password";
 
   # Mirror the installer console to the first serial port. This is what makes
   # the image drivable headlessly by an agent (and testable in CI/QEMU) rather

@@ -105,9 +105,8 @@ impl AgentOrchestrator {
             || p_lower.contains("sound")
             || p_lower.contains("audio")
         {
-            if let Some(vol) = extract_number(&p_lower) {
-                let clamped = (vol / 100.0).clamp(0.0, 1.5);
-                self.handle_audio_volume(clamped).await?;
+            if let Some(vol) = extract_volume_level(&p_lower) {
+                self.handle_audio_volume(vol).await?;
             } else {
                 self.handle_audio_status().await?;
             }
@@ -137,7 +136,7 @@ impl AgentOrchestrator {
             || p_lower.contains("failure")
         {
             let unit =
-                extract_unit_name(&p_lower).unwrap_or_else(|| "sensor-array.service".to_string());
+                extract_unit_name(prompt).unwrap_or_else(|| "sensor-array.service".to_string());
             self.handle_unit_logs(&unit).await?;
         } else if p_lower.contains("systemd")
             || has_word(&p_lower, "unit")
@@ -822,18 +821,38 @@ impl AgentOrchestrator {
                     .get("boot_time_secs")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0);
-                let status_label = if success { "PASSED" } else { "FAILED" };
 
-                let content = format!(
-                    "### Holodeck MicroVM Simulation: `{status_label}`\n\
-                    * **Target**: `.#vm`\n\
-                    * **Boot Time**: `{boot_time:.2}s`\n\
-                    * **System Validation**: All systemd boot milestones reached with host inviolability intact.\n\n\
-                    ```diff\n\
-                    + System generation verified clean in isolated QEMU MicroVM\n\
-                    + Ready for bare-metal switch\n\
-                    ```"
-                );
+                let content = if success {
+                    format!(
+                        "### Holodeck MicroVM Simulation: `PASSED`\n\
+                        * **Target**: `.#vm`\n\
+                        * **Boot Time**: `{boot_time:.2}s`\n\
+                        * **System Validation**: All systemd boot milestones reached with host inviolability intact.\n\n\
+                        ```diff\n\
+                        + System generation verified clean in isolated QEMU MicroVM\n\
+                        + Ready for bare-metal switch\n\
+                        ```"
+                    )
+                } else {
+                    let log_excerpt = output
+                        .get("log_excerpt")
+                        .and_then(Value::as_str)
+                        .unwrap_or("No logs available");
+                    let summary = output
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Simulation failed to reach target milestones");
+                    format!(
+                        "### Holodeck MicroVM Simulation: `FAILED`\n\
+                        * **Target**: `.#vm`\n\
+                        * **Failure Reason**: {summary}\n\n\
+                        ```diff\n\
+                        - System generation failed boot verification\n\
+                        - Do NOT switch on bare metal\n\
+                        ```\n\
+                        **Console Log Excerpt**:\n```text\n{log_excerpt}\n```"
+                    )
+                };
 
                 emit_event(&AgentEvent::Token { content });
             }
@@ -887,14 +906,20 @@ impl AgentOrchestrator {
     }
 }
 
-fn extract_number(text: &str) -> Option<f64> {
+fn extract_volume_level(text: &str) -> Option<f64> {
     for word in text.split_whitespace() {
+        let is_pct = word.ends_with('%');
         let cleaned: String = word
             .chars()
             .filter(|c| c.is_ascii_digit() || *c == '.')
             .collect();
         if let Ok(num) = cleaned.parse::<f64>() {
-            return Some(num);
+            let val = if is_pct || num > 1.5 {
+                num / 100.0
+            } else {
+                num
+            };
+            return Some(val.clamp(0.0, 1.5));
         }
     }
     None

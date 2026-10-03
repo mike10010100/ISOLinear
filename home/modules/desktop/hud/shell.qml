@@ -119,12 +119,25 @@ ShellRoot {
             if (root.agentState === "executing" || root.agentState === "thinking") {
                 root.agentState = "done";
             }
+            var list = root.toolEvents.slice();
+            var modified = false;
+            for (var i = 0; i < list.length; i++) {
+                if (list[i].status === "running") {
+                    list[i].status = "error";
+                    list[i].result = exitCode !== 0 ? ("Process terminated unexpectedly (exit code " + exitCode + ")") : "Interrupted";
+                    modified = true;
+                }
+            }
+            if (modified) {
+                root.toolEvents = list;
+            }
         }
     }
 
     function runPrompt(p: string): void {
         var trimmed = p.trim();
         if (trimmed.length === 0) return;
+        if (agentProc.running) return;
 
         root.currentPrompt = trimmed;
         root.agentState = "thinking";

@@ -78,6 +78,7 @@ pub async fn trigger_voice_command(config: &VoiceConfig) -> Result<()> {
             )))
             .await;
             let _ = child.kill().await;
+            let _ = child.wait().await;
         }
         Err(e) => {
             return Err(AgentError::Unavailable(format!(
@@ -96,12 +97,15 @@ pub async fn trigger_voice_command(config: &VoiceConfig) -> Result<()> {
             .args([
                 "-f",
                 config.temp_audio_path.to_string_lossy().as_ref(),
-                "--no-timestamps",
                 "-nt",
             ])
             .output()
             .await?;
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
+        if out.status.success() {
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        } else {
+            String::new()
+        }
     } else {
         String::new()
     };

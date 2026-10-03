@@ -26,5 +26,6 @@ rustPlatform.buildRustPackage {
       asl20
     ];
     mainProgram = "sensor-array";
+    platforms = lib.platforms.linux;
   };
 }

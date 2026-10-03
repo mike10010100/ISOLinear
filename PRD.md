@@ -91,7 +91,7 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
 
 * **Compositor**: [Hyprland](https://hyprland.org/) (Wayland), chosen for its dynamic tiling, Wayland-native security, smooth animations, and comprehensive JSON IPC socket (`hyprctl -j`).
 * **The Ambient HUD**:
-  * Triggered via global keybinding (`SUPER + Space`) or optional local voice wake-word ("*Computer...*").
+  * Triggered via global keybinding (`SUPER + Space`) or push-to-talk voice capture (`SUPER + C`).
   * Built using **Quickshell** (Qt/QML) or lightweight Wayland Layer Shell overlay.
   * Displays a non-intrusive modal overlay with:
     * Natural language prompt input.

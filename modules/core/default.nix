@@ -101,17 +101,23 @@
   # writing a new hash (mkpasswd) to that file.
   #
   # To avoid first-boot lockouts if /persist/secrets/iso-password.hash was not
-  # provisioned during installation, the activation script below bootstraps a
-  # default password hash ("isolinear") if the file does not already exist.
+  # provisioned during installation, the activation script below generates a secure
+  # random initial password if the file does not already exist.
   system.activationScripts.iso-password-bootstrap = {
     deps = [ "specialfs" ];
     text = ''
       if [ ! -f /persist/secrets/iso-password.hash ]; then
         mkdir -p /persist/secrets
         chmod 700 /persist/secrets
-        echo '$6$EF4wna2rd2YUhXqP$cnl8UKWzR1yqWKh2ptQicTrBjGuDkEjT5.0wM5WQBlU6KYMRuC7aWpuJomyZCFR3H3f24WTrMmhczG339W/6E/' > /persist/secrets/iso-password.hash
+        RANDOM_PW=$(head -c 16 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 16)
+        ${pkgs.openssl}/bin/openssl passwd -6 "$RANDOM_PW" > /persist/secrets/iso-password.hash
         chmod 600 /persist/secrets/iso-password.hash
-        echo "WARNING: Bootstrapped default password for 'iso' user. Change with 'mkpasswd -m sha-512 > /persist/secrets/iso-password.hash'!" >&2
+        echo "$RANDOM_PW" > /persist/secrets/iso-initial-password.txt
+        chmod 600 /persist/secrets/iso-initial-password.txt
+        echo "=================================================================" >&2
+        echo "GENERATED INITIAL OPERATOR PASSWORD: $RANDOM_PW" >&2
+        echo "Stored in /persist/secrets/iso-initial-password.txt (mode 0600)" >&2
+        echo "=================================================================" >&2
       fi
     '';
   };

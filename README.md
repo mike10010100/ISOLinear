@@ -20,7 +20,7 @@ Most "developer-focused" Linux spins are essentially collections of bash scripts
 * **The System is a Pure Function**: Configured 100% declaratively via Nix flakes. An ephemeral root filesystem (a Btrfs subvolume wiped and recreated at every boot) erases all state on reboot.
 * **The Holodeck (Hermetic Sandboxing)**: Agents operate in isolated, zero-privilege containers (`bwrap` / `podman`) and MicroVM simulations (`nixos-rebuild build-vm`). The agent never touches your host system unverified.
 * **The Sensor Array (Structured Telemetry via MCP)**: Instead of scraping noisy terminal text streams, the agent interacts with Linux subsystems (D-Bus, `systemd`, `NetworkManager`, `PipeWire`, Hyprland) via structured Model Context Protocol (MCP) APIs.
-* **Ambient Interface**: A low-latency, high-contrast Wayland HUD overlay (invoked via `SUPER + Space` or local voice wake-word `"Computer"`).
+* **Ambient Interface**: A low-latency, high-contrast Wayland HUD overlay (invoked via `SUPER + Space` or push-to-talk voice capture `SUPER + C`).
 
 ### The Quadruple Resonance (Triple Entendre + 24th-Century Heritage)
 1. **`.iso`**: Bootable, bit-reproducible installation media generated directly from the Nix flake.

@@ -380,7 +380,7 @@ impl NetworkClient {
                 if let Ok(raw_addrs) = Value::from(addrs_val.clone()).downcast::<Vec<Vec<u32>>>() {
                     for entry in raw_addrs {
                         if entry.len() >= 2 {
-                            let ip = std::net::Ipv4Addr::from(entry[0].to_be());
+                            let ip = std::net::Ipv4Addr::from(entry[0].to_ne_bytes());
                             let prefix = entry[1];
                             addresses.push(format!("{ip}/{prefix}"));
                         }

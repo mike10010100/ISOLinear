@@ -41,8 +41,30 @@ enum Commands {
     },
 }
 
+use std::io::Write;
+
+fn safe_println(s: &str) {
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "{s}");
+    let _ = stdout.flush();
+}
+
+fn safe_eprintln(s: &str) {
+    let mut stderr = std::io::stderr().lock();
+    let _ = writeln!(stderr, "{s}");
+    let _ = stderr.flush();
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+
     let cli = Cli::parse();
     let mcp = McpClient::new();
 
@@ -59,26 +81,26 @@ async fn main() -> Result<()> {
         Commands::Telemetry => match query_hud_telemetry(&mcp).await {
             Ok(telemetry) => {
                 let json = serde_json::to_string(&telemetry)?;
-                println!("{json}");
+                safe_println(&json);
             }
             Err(e) => {
-                eprintln!("Failed to query telemetry: {e}");
+                safe_eprintln(&format!("Failed to query telemetry: {e}"));
             }
         },
         Commands::Tools => match mcp.list_tools().await {
             Ok(tools) => {
                 let json = serde_json::to_string_pretty(&tools)?;
-                println!("{json}");
+                safe_println(&json);
             }
             Err(e) => {
-                eprintln!("Failed to list tools: {e}");
+                safe_eprintln(&format!("Failed to list tools: {e}"));
             }
         },
         Commands::Ping => {
             if mcp.is_available() {
-                println!("PONG: sensor-array socket detected");
+                safe_println("PONG: sensor-array socket detected");
             } else {
-                eprintln!("FAIL: sensor-array socket not found");
+                safe_eprintln("FAIL: sensor-array socket not found");
                 std::process::exit(1);
             }
         }
@@ -88,7 +110,7 @@ async fn main() -> Result<()> {
                 ..Default::default()
             };
             if let Err(e) = agent_bridge::trigger_voice_command(&config).await {
-                eprintln!("Voice command failed: {e}");
+                safe_eprintln(&format!("Voice command failed: {e}"));
             }
         }
     }

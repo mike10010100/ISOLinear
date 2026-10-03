@@ -31,6 +31,7 @@ impl McpServer {
 
         match message.method.as_str() {
             "initialize" => {
+                let req_id = id?;
                 let init_res = InitializeResult {
                     protocol_version: "2024-11-05".to_string(),
                     capabilities: ServerCapabilities {
@@ -44,9 +45,9 @@ impl McpServer {
                     },
                 };
                 match serde_json::to_value(init_res) {
-                    Ok(val) => Some(JsonRpcResponse::success(id, val)),
+                    Ok(val) => Some(JsonRpcResponse::success(Some(req_id), val)),
                     Err(e) => Some(JsonRpcResponse::error(
-                        id,
+                        Some(req_id),
                         JsonRpcError::internal_error(e.to_string()),
                     )),
                 }
@@ -55,21 +56,30 @@ impl McpServer {
                 // MCP client notification acknowledging initialization; no response returned
                 None
             }
-            "ping" => Some(JsonRpcResponse::success(id, json!({}))),
+            "ping" => {
+                let req_id = id?;
+                Some(JsonRpcResponse::success(Some(req_id), json!({})))
+            }
             "tools/list" => {
+                let req_id = id?;
                 let tools = self.registry.list_tools();
-                Some(JsonRpcResponse::success(id, json!({ "tools": tools })))
+                Some(JsonRpcResponse::success(
+                    Some(req_id),
+                    json!({ "tools": tools }),
+                ))
             }
             "tools/call" => {
+                let req_id = id?;
                 let response = self.handle_tool_call(message.params).await;
                 Some(match response {
                     Ok(call_result) => match serde_json::to_value(call_result) {
-                        Ok(val) => JsonRpcResponse::success(id, val),
-                        Err(e) => {
-                            JsonRpcResponse::error(id, JsonRpcError::internal_error(e.to_string()))
-                        }
+                        Ok(val) => JsonRpcResponse::success(Some(req_id), val),
+                        Err(e) => JsonRpcResponse::error(
+                            Some(req_id),
+                            JsonRpcError::internal_error(e.to_string()),
+                        ),
                     },
-                    Err(rpc_err) => JsonRpcResponse::error(id, rpc_err),
+                    Err(rpc_err) => JsonRpcResponse::error(Some(req_id), rpc_err),
                 })
             }
             unknown_method => {

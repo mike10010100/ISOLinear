@@ -42,8 +42,40 @@ pub struct VmTestResult {
     pub log_excerpt: String,
 }
 
+fn validate_flake_ref(flake_ref: &str) -> Result<()> {
+    let trimmed = flake_ref.trim();
+    if trimmed.is_empty() {
+        return Err(HolodeckError::InvalidConfig(
+            "Flake reference cannot be empty".to_string(),
+        ));
+    }
+    if trimmed.starts_with('-') {
+        return Err(HolodeckError::InvalidConfig(format!(
+            "Flake reference cannot start with '-': '{trimmed}'"
+        )));
+    }
+    for forbidden in [
+        "http://", "https://", "git://", "ssh://", "github:", "gitlab:",
+    ] {
+        if trimmed.contains(forbidden) {
+            return Err(HolodeckError::SecurityViolation(format!(
+                "Remote flake references are forbidden for MicroVM simulation: '{trimmed}'"
+            )));
+        }
+    }
+    if !trimmed.chars().all(|c| {
+        c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '/' || c == '#'
+    }) {
+        return Err(HolodeckError::InvalidConfig(format!(
+            "Flake reference contains invalid characters: '{trimmed}'"
+        )));
+    }
+    Ok(())
+}
+
 /// Builds the NixOS `MicroVM` package and returns the path to the runner script.
 pub async fn build_microvm(flake_ref: &str) -> Result<PathBuf> {
+    validate_flake_ref(flake_ref)?;
     info!(flake = %flake_ref, "Building NixOS MicroVM simulation package");
 
     let vm_attr = if flake_ref.contains(".config.system.build.vm") {
@@ -58,11 +90,36 @@ pub async fn build_microvm(flake_ref: &str) -> Result<PathBuf> {
         format!("{flake_ref}.config.system.build.vm")
     };
 
-    let build_output = Command::new("nix")
-        .args(["build", &vm_attr, "--no-link", "--print-out-paths"])
-        .output()
-        .await
-        .map_err(|e| HolodeckError::VmBuild(format!("Failed to execute 'nix build': {e}")))?;
+    let mut cmd = Command::new("nix");
+    cmd.env_clear();
+    cmd.env("PATH", "/run/current-system/sw/bin:/bin:/usr/bin");
+    cmd.args([
+        "build",
+        &vm_attr,
+        "--no-link",
+        "--print-out-paths",
+        "--option",
+        "post-build-hook",
+        "",
+        "--option",
+        "sandbox",
+        "true",
+    ]);
+
+    let build_timeout = std::time::Duration::from_secs(300);
+    let build_output = match tokio::time::timeout(build_timeout, cmd.output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => {
+            return Err(HolodeckError::VmBuild(format!(
+                "Failed to execute 'nix build': {e}"
+            )));
+        }
+        Err(_) => {
+            return Err(HolodeckError::Timeout(
+                "MicroVM build timed out after 300 seconds".to_string(),
+            ));
+        }
+    };
 
     if !build_output.status.success() {
         let err = String::from_utf8_lossy(&build_output.stderr);
@@ -133,13 +190,13 @@ pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
         }
     };
 
-    if tokio::time::timeout(timeout_duration, boot_future)
+    let timed_out = tokio::time::timeout(timeout_duration, boot_future)
         .await
-        .is_ok()
-    {
-        let _ = child.kill().await;
-    } else {
-        let _ = child.kill().await;
+        .is_err();
+
+    terminate_child(child).await;
+
+    if timed_out {
         warn!(
             "MicroVM simulation timed out after {}s",
             config.timeout_secs
@@ -193,10 +250,35 @@ pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
     })
 }
 
+async fn terminate_child(mut child: tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        let _ = Command::new("kill")
+            .args(["-TERM", &format!("-{pid}")])
+            .output()
+            .await;
+
+        let wait_res =
+            tokio::time::timeout(std::time::Duration::from_millis(500), child.wait()).await;
+
+        if wait_res.is_err() {
+            let _ = Command::new("kill")
+                .args(["-KILL", &format!("-{pid}")])
+                .output()
+                .await;
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+    } else {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
+}
+
 fn spawn_vm(runner_script: &Path, temp_dir: &Path) -> Result<tokio::process::Child> {
     let disk_image = temp_dir.join("sim-disk.qcow2");
     let mut cmd = Command::new(runner_script);
     cmd.kill_on_drop(true);
+    cmd.process_group(0);
     cmd.env("NIX_DISK_IMAGE", &disk_image);
     cmd.env("TMPDIR", temp_dir);
     cmd.env("USE_TMPDIR", "1");

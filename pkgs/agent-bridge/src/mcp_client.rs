@@ -43,6 +43,10 @@ pub struct McpClient {
     socket_path: PathBuf,
 }
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
+
 impl McpClient {
     /// Discovers the sensor-array socket from the environment or default XDG runtime directory.
     #[must_use]
@@ -79,8 +83,12 @@ impl McpClient {
         self.socket_path.exists()
     }
 
-    /// Invokes an MCP tool call on the `sensor-array` daemon.
-    pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value> {
+    async fn connect_and_handshake(
+        &self,
+    ) -> Result<(
+        BufReader<tokio::net::unix::OwnedReadHalf>,
+        tokio::net::unix::OwnedWriteHalf,
+    )> {
         let stream = UnixStream::connect(&self.socket_path).await.map_err(|e| {
             AgentError::Mcp(format!(
                 "Failed to connect to sensor-array socket at '{}': {e}",
@@ -91,9 +99,65 @@ impl McpClient {
         let (reader, mut writer) = stream.into_split();
         let mut reader = BufReader::new(reader);
 
+        // 1. Send standard MCP initialize request
+        let init_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
+        let init_req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": init_id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "clientInfo": {
+                    "name": "isolinear-agent",
+                    "version": env!("CARGO_PKG_VERSION")
+                },
+                "capabilities": {}
+            }
+        });
+
+        let mut req_bytes = serde_json::to_vec(&init_req)?;
+        req_bytes.push(b'\n');
+        writer.write_all(&req_bytes).await?;
+        writer.flush().await?;
+
+        let mut line = String::new();
+        reader.read_line(&mut line).await?;
+
+        if line.trim().is_empty() {
+            return Err(AgentError::Mcp(
+                "Received empty initialize response from sensor-array socket".to_string(),
+            ));
+        }
+
+        let resp: JsonRpcResponse = serde_json::from_str(&line)?;
+        if let Some(err) = resp.error {
+            return Err(AgentError::Mcp(format!(
+                "Initialize failed: {}",
+                err.message
+            )));
+        }
+
+        // 2. Acknowledge initialization with standard notification
+        let notify = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        });
+        let mut notify_bytes = serde_json::to_vec(&notify)?;
+        notify_bytes.push(b'\n');
+        writer.write_all(&notify_bytes).await?;
+        writer.flush().await?;
+
+        Ok((reader, writer))
+    }
+
+    /// Invokes an MCP tool call on the `sensor-array` daemon.
+    pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value> {
+        let (mut reader, mut writer) = self.connect_and_handshake().await?;
+
+        let req_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
         let request = JsonRpcRequest {
             jsonrpc: "2.0",
-            id: 1,
+            id: req_id,
             method: "tools/call",
             params: serde_json::json!({
                 "name": name,
@@ -125,17 +189,30 @@ impl McpClient {
             .result
             .ok_or_else(|| AgentError::Mcp("Missing result in MCP response".to_string()))?;
 
+        let is_error = result
+            .get("isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
         // Extract inner text from MCP tool result content array if present
-        if let Some(content) = result.get("content").and_then(|c| c.as_array()) {
-            if let Some(first) = content.first() {
-                if let Some(text) = first.get("text").and_then(|t| t.as_str()) {
-                    // Try parsing the text content as JSON; fallback to raw string value
-                    if let Ok(parsed) = serde_json::from_str::<Value>(text) {
-                        return Ok(parsed);
-                    }
-                    return Ok(Value::String(text.to_string()));
-                }
+        let content_text = result
+            .get("content")
+            .and_then(|c| c.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|item| item.get("text"))
+            .and_then(|t| t.as_str());
+
+        if is_error {
+            let err_msg = content_text.unwrap_or("MCP tool execution failed");
+            return Err(AgentError::Mcp(err_msg.to_string()));
+        }
+
+        if let Some(text) = content_text {
+            // Try parsing the text content as JSON; fallback to raw string value
+            if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                return Ok(parsed);
             }
+            return Ok(Value::String(text.to_string()));
         }
 
         Ok(result)
@@ -143,19 +220,12 @@ impl McpClient {
 
     /// Lists the available tools exposed by the `sensor-array` daemon.
     pub async fn list_tools(&self) -> Result<Vec<Value>> {
-        let stream = UnixStream::connect(&self.socket_path).await.map_err(|e| {
-            AgentError::Mcp(format!(
-                "Failed to connect to sensor-array socket at '{}': {e}",
-                self.socket_path.display()
-            ))
-        })?;
+        let (mut reader, mut writer) = self.connect_and_handshake().await?;
 
-        let (reader, mut writer) = stream.into_split();
-        let mut reader = BufReader::new(reader);
-
+        let req_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
         let request = JsonRpcRequest {
             jsonrpc: "2.0",
-            id: 1,
+            id: req_id,
             method: "tools/list",
             params: serde_json::json!({}),
         };

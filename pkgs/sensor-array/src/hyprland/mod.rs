@@ -271,20 +271,24 @@ impl HyprlandClient {
 
 /// Safely escapes a string for inclusion in a Lua double-quoted string literal.
 fn escape_lua_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 8);
-    for b in s.bytes() {
-        match b {
-            b'\\' => out.push_str("\\\\"),
-            b'"' => out.push_str("\\\""),
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            b'\t' => out.push_str("\\t"),
-            b'\0' => out.push_str("\\0"),
-            32..=126 => out.push(b as char),
-            other => {
+    let mut out = String::with_capacity(s.len().saturating_add(8));
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            '\x07' => out.push_str("\\a"),
+            '\x08' => out.push_str("\\b"),
+            '\x0b' => out.push_str("\\v"),
+            '\x0c' => out.push_str("\\f"),
+            c if c.is_control() => {
                 use std::fmt::Write;
-                let _ = write!(out, "\\{other:03}");
+                let _ = write!(out, "\\x{:02x}", c as u32);
             }
+            c => out.push(c),
         }
     }
     out
@@ -321,5 +325,9 @@ mod tests {
         let input_newlines = "hello\nworld\\test\"quote";
         let escaped_newlines = escape_lua_string(input_newlines);
         assert_eq!(escaped_newlines, "hello\\nworld\\\\test\\\"quote");
+
+        let input_utf8 = "kitty 日本語 — test";
+        let escaped_utf8 = escape_lua_string(input_utf8);
+        assert_eq!(escaped_utf8, "kitty 日本語 — test");
     }
 }
