@@ -32,6 +32,41 @@ pub struct PrimaryConnection {
     pub state: u32,
 }
 
+/// Active VPN or `WireGuard` connection details.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VpnConnection {
+    /// Connection profile identifier.
+    pub id: String,
+    /// Connection type description (e.g. "vpn", "wireguard").
+    pub connection_type: String,
+    /// Numeric connection state.
+    pub state: u32,
+}
+
+/// Discovered wireless access point.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccessPointInfo {
+    /// Network SSID.
+    pub ssid: String,
+    /// Signal strength percentage (0-100).
+    pub strength: u8,
+    /// Radio frequency in MHz.
+    pub frequency_mhz: u32,
+    /// Hardware BSSID MAC address.
+    pub bssid: String,
+    /// Security protocol ("WPA2/WPA3", "WPA", "WEP", "Open").
+    pub security: String,
+}
+
+/// Result of a Wi-Fi scan operation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WifiScanResult {
+    /// Interface name of the wireless device used for the scan.
+    pub device: Option<String>,
+    /// Discovered access points sorted by signal strength.
+    pub access_points: Vec<AccessPointInfo>,
+}
+
 /// Overall system network telemetry snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkStatus {
@@ -41,6 +76,8 @@ pub struct NetworkStatus {
     pub state: String,
     /// Primary active connection details, if any.
     pub primary_connection: Option<PrimaryConnection>,
+    /// Active VPN connections, if any.
+    pub vpn_connections: Vec<VpnConnection>,
     /// List of detected network devices.
     pub devices: Vec<NetworkDevice>,
 }
@@ -119,12 +156,14 @@ impl NetworkClient {
             None
         };
 
+        let vpn_connections = self.fetch_active_vpns().await;
         let devices = self.fetch_devices().await.unwrap_or_default();
 
         Ok(NetworkStatus {
             connectivity,
             state,
             primary_connection,
+            vpn_connections,
             devices,
         })
     }
@@ -351,6 +390,259 @@ impl NetworkClient {
         }
 
         Ok((addresses, gateway))
+    }
+
+    async fn fetch_active_vpns(&self) -> Vec<VpnConnection> {
+        let Ok(reply) = self
+            .system_conn
+            .call_method(
+                Some("org.freedesktop.NetworkManager"),
+                "/org/freedesktop/NetworkManager",
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &("org.freedesktop.NetworkManager", "ActiveConnections"),
+            )
+            .await
+        else {
+            return Vec::new();
+        };
+
+        let Ok((val,)): std::result::Result<(zbus::zvariant::OwnedValue,), _> =
+            reply.body().deserialize()
+        else {
+            return Vec::new();
+        };
+
+        let Ok(paths) = Value::from(val).downcast::<Vec<OwnedObjectPath>>() else {
+            return Vec::new();
+        };
+
+        let mut vpns = Vec::new();
+        for path in paths {
+            if let Ok(reply) = self
+                .system_conn
+                .call_method(
+                    Some("org.freedesktop.NetworkManager"),
+                    path.as_str(),
+                    Some("org.freedesktop.DBus.Properties"),
+                    "GetAll",
+                    &("org.freedesktop.NetworkManager.Connection.Active"),
+                )
+                .await
+            {
+                if let Ok((props,)) = reply
+                    .body()
+                    .deserialize::<(HashMap<String, zbus::zvariant::OwnedValue>,)>()
+                {
+                    let is_vpn = props
+                        .get("Vpn")
+                        .and_then(|v| bool::try_from(v).ok())
+                        .unwrap_or(false);
+                    let conn_type = props
+                        .get("Type")
+                        .and_then(|v| <&str>::try_from(v).ok())
+                        .unwrap_or("");
+                    if is_vpn || conn_type == "vpn" || conn_type == "wireguard" {
+                        let id = props
+                            .get("Id")
+                            .and_then(|v| <&str>::try_from(v).ok())
+                            .unwrap_or("unknown")
+                            .to_string();
+                        let state = props
+                            .get("State")
+                            .and_then(|v| u32::try_from(v).ok())
+                            .unwrap_or(0);
+                        vpns.push(VpnConnection {
+                            id,
+                            connection_type: conn_type.to_string(),
+                            state,
+                        });
+                    }
+                }
+            }
+        }
+        vpns
+    }
+
+    async fn find_wifi_device(&self) -> Result<Option<(OwnedObjectPath, String)>> {
+        let reply = self
+            .system_conn
+            .call_method(
+                Some("org.freedesktop.NetworkManager"),
+                "/org/freedesktop/NetworkManager",
+                Some("org.freedesktop.NetworkManager"),
+                "GetDevices",
+                &(),
+            )
+            .await
+            .map_err(|e| SensorError::Dbus(format!("GetDevices failed: {e}")))?;
+
+        let (device_paths,): (Vec<OwnedObjectPath>,) = reply
+            .body()
+            .deserialize()
+            .map_err(|e| SensorError::Dbus(format!("Failed to deserialize device paths: {e}")))?;
+
+        for dev_path in device_paths {
+            let prop_reply = self
+                .system_conn
+                .call_method(
+                    Some("org.freedesktop.NetworkManager"),
+                    dev_path.as_str(),
+                    Some("org.freedesktop.DBus.Properties"),
+                    "GetAll",
+                    &("org.freedesktop.NetworkManager.Device"),
+                )
+                .await;
+
+            if let Ok(reply) = prop_reply {
+                if let Ok((props,)) = reply
+                    .body()
+                    .deserialize::<(HashMap<String, zbus::zvariant::OwnedValue>,)>()
+                {
+                    let dev_type = props
+                        .get("DeviceType")
+                        .and_then(|v| u32::try_from(v).ok())
+                        .unwrap_or(0);
+                    if dev_type == 2 {
+                        // NM_DEVICE_TYPE_WIFI
+                        let iface = props
+                            .get("Interface")
+                            .and_then(|v| <&str>::try_from(v).ok())
+                            .unwrap_or("wlan0")
+                            .to_string();
+                        return Ok(Some((dev_path, iface)));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    async fn parse_access_point(&self, ap_path: &OwnedObjectPath) -> Option<AccessPointInfo> {
+        let prop_reply = self
+            .system_conn
+            .call_method(
+                Some("org.freedesktop.NetworkManager"),
+                ap_path.as_str(),
+                Some("org.freedesktop.DBus.Properties"),
+                "GetAll",
+                &("org.freedesktop.NetworkManager.AccessPoint"),
+            )
+            .await
+            .ok()?;
+
+        let (ap_props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
+            prop_reply.body().deserialize().ok()?;
+
+        let ssid = ap_props
+            .get("Ssid")
+            .and_then(|v| Value::from(v.clone()).downcast::<Vec<u8>>().ok())
+            .map(|b: Vec<u8>| String::from_utf8_lossy(&b).to_string())
+            .unwrap_or_default();
+
+        if ssid.is_empty() {
+            return None;
+        }
+
+        let strength = ap_props
+            .get("Strength")
+            .and_then(|v| u8::try_from(v).ok())
+            .unwrap_or(0);
+
+        let frequency_mhz = ap_props
+            .get("Frequency")
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+
+        let bssid = ap_props
+            .get("HwAddress")
+            .and_then(|v| <&str>::try_from(v).ok())
+            .unwrap_or("")
+            .to_string();
+
+        let rsn_flags = ap_props
+            .get("RsnFlags")
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+
+        let wpa_flags = ap_props
+            .get("WpaFlags")
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+
+        let flags = ap_props
+            .get("Flags")
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+
+        let security = if rsn_flags > 0 {
+            "WPA2/WPA3"
+        } else if wpa_flags > 0 {
+            "WPA"
+        } else if flags > 0 {
+            "WEP"
+        } else {
+            "Open"
+        }
+        .to_string();
+
+        Some(AccessPointInfo {
+            ssid,
+            strength,
+            frequency_mhz,
+            bssid,
+            security,
+        })
+    }
+
+    /// Scans for wireless access points via `NetworkManager`.
+    pub async fn scan_wifi(&self) -> Result<WifiScanResult> {
+        let Some((wifi_path, wifi_iface)) = self.find_wifi_device().await? else {
+            return Ok(WifiScanResult {
+                device: None,
+                access_points: Vec::new(),
+            });
+        };
+
+        // Query access points
+        let ap_reply = self
+            .system_conn
+            .call_method(
+                Some("org.freedesktop.NetworkManager"),
+                wifi_path.as_str(),
+                Some("org.freedesktop.NetworkManager.Device.Wireless"),
+                "GetAllAccessPoints",
+                &(),
+            )
+            .await;
+
+        let Ok(reply) = ap_reply else {
+            return Ok(WifiScanResult {
+                device: Some(wifi_iface),
+                access_points: Vec::new(),
+            });
+        };
+
+        let Ok((ap_paths,)) = reply.body().deserialize::<(Vec<OwnedObjectPath>,)>() else {
+            return Ok(WifiScanResult {
+                device: Some(wifi_iface),
+                access_points: Vec::new(),
+            });
+        };
+
+        let mut access_points = Vec::new();
+        for ap_path in ap_paths {
+            if let Some(ap_info) = self.parse_access_point(&ap_path).await {
+                access_points.push(ap_info);
+            }
+        }
+
+        access_points.sort_by_key(|a| std::cmp::Reverse(a.strength));
+
+        Ok(WifiScanResult {
+            device: Some(wifi_iface),
+            access_points,
+        })
     }
 }
 

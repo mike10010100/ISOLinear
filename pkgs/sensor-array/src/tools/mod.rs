@@ -4,6 +4,7 @@ use crate::dbus::{NetworkClient, PowerClient, SystemdClient, SystemdScope};
 use crate::error::{Result, SensorError};
 use crate::hyprland::HyprlandClient;
 use crate::mcp::protocol::{CallToolResult, Tool};
+use crate::media::MediaClient;
 use serde_json::{json, Value};
 
 /// Registry providing all MCP tools exposed by the `ISOLinear` Sensor Array.
@@ -13,6 +14,7 @@ pub struct ToolRegistry {
     network: NetworkClient,
     power: PowerClient,
     hyprland: HyprlandClient,
+    media: MediaClient,
 }
 
 impl ToolRegistry {
@@ -22,12 +24,15 @@ impl ToolRegistry {
         let network = NetworkClient::new().await?;
         let power = PowerClient::new().await?;
         let hyprland = HyprlandClient::new();
+        let session_conn = zbus::Connection::session().await.ok();
+        let media = MediaClient::new(session_conn);
 
         Ok(Self {
             systemd,
             network,
             power,
             hyprland,
+            media,
         })
     }
 
@@ -36,6 +41,7 @@ impl ToolRegistry {
     pub fn list_tools(&self) -> Vec<Tool> {
         let mut tools = systemd_tools();
         tools.extend(telemetry_tools());
+        tools.extend(audio_tools());
         tools.extend(hyprland_tools());
         tools.extend(holodeck_tools());
         tools
@@ -46,9 +52,14 @@ impl ToolRegistry {
         match name {
             "systemd_list_units" => self.handle_systemd_list(args).await,
             "systemd_get_unit_status" => self.handle_systemd_get(args).await,
+            "systemd_get_unit_logs" => self.handle_systemd_logs(args).await,
             "systemd_restart_unit" => self.handle_systemd_restart(args).await,
             "network_get_status" => self.handle_network_status().await,
+            "network_scan_wifi" => self.handle_network_scan_wifi().await,
             "power_get_status" => self.handle_power_status().await,
+            "audio_get_status" => self.handle_audio_status().await,
+            "audio_set_volume" => self.handle_audio_set_volume(args).await,
+            "media_control" => self.handle_media_control(args).await,
             "hyprland_get_workspaces" => self.handle_hyprland_workspaces().await,
             "hyprland_get_windows" => self.handle_hyprland_windows().await,
             "hyprland_dispatch" => self.handle_hyprland_dispatch(args).await,
@@ -132,9 +143,41 @@ impl ToolRegistry {
         )?))
     }
 
+    async fn handle_systemd_logs(&self, args: Value) -> Result<CallToolResult> {
+        let name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'name' argument".to_string()))?;
+
+        let scope = match args.get("scope").and_then(Value::as_str) {
+            Some("user") => SystemdScope::User,
+            Some("system") | None => SystemdScope::System,
+            Some(other) => {
+                return Err(SensorError::InvalidRequest(format!(
+                    "Invalid scope '{other}': expected 'system' or 'user'"
+                )))
+            }
+        };
+
+        let lines = args
+            .get("lines")
+            .and_then(Value::as_u64)
+            .map_or(50, |v| u32::try_from(v).unwrap_or(50));
+
+        let logs = self.systemd.get_unit_logs(scope, name, lines).await?;
+        let json_str = serde_json::to_string_pretty(&logs)?;
+        Ok(CallToolResult::success(json_str))
+    }
+
     async fn handle_network_status(&self) -> Result<CallToolResult> {
         let status = self.network.get_status().await?;
         let json_str = serde_json::to_string_pretty(&status)?;
+        Ok(CallToolResult::success(json_str))
+    }
+
+    async fn handle_network_scan_wifi(&self) -> Result<CallToolResult> {
+        let scan_result = self.network.scan_wifi().await?;
+        let json_str = serde_json::to_string_pretty(&scan_result)?;
         Ok(CallToolResult::success(json_str))
     }
 
@@ -142,6 +185,43 @@ impl ToolRegistry {
         let status = self.power.get_status().await?;
         let json_str = serde_json::to_string_pretty(&status)?;
         Ok(CallToolResult::success(json_str))
+    }
+
+    async fn handle_audio_status(&self) -> Result<CallToolResult> {
+        let status = self.media.get_status().await?;
+        let json_str = serde_json::to_string_pretty(&status)?;
+        Ok(CallToolResult::success(json_str))
+    }
+
+    async fn handle_audio_set_volume(&self, args: Value) -> Result<CallToolResult> {
+        if let Some(vol) = args.get("volume").and_then(Value::as_f64) {
+            self.media.set_volume(vol).await?;
+        }
+        if let Some(mute) = args.get("mute").and_then(Value::as_bool) {
+            self.media.set_mute(mute).await?;
+        }
+        let updated = self.media.get_status().await?;
+        let json_str = serde_json::to_string_pretty(&updated)?;
+        Ok(CallToolResult::success(json_str))
+    }
+
+    async fn handle_media_control(&self, args: Value) -> Result<CallToolResult> {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'action' argument".to_string()))?;
+
+        let player = args.get("player").and_then(Value::as_str);
+        self.media.dispatch_mpris(player, action).await?;
+
+        let response = json!({
+            "action": action,
+            "player": player.unwrap_or("default"),
+            "status": "dispatched"
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &response,
+        )?))
     }
 
     async fn handle_hyprland_workspaces(&self) -> Result<CallToolResult> {
@@ -363,6 +443,30 @@ fn systemd_tools() -> Vec<Tool> {
                 }
             }),
         },
+        Tool {
+            name: "systemd_get_unit_logs".to_string(),
+            description: "Retrieve recent journal logs for a systemd unit in system or user scope."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Name of the unit to inspect (e.g. 'NetworkManager.service')"
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["system", "user"],
+                        "description": "Scope where the unit resides (default: 'system')"
+                    },
+                    "lines": {
+                        "type": "integer",
+                        "description": "Number of recent log lines to retrieve (default: 50, max: 500)"
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -378,12 +482,73 @@ fn telemetry_tools() -> Vec<Tool> {
             }),
         },
         Tool {
+            name: "network_scan_wifi".to_string(),
+            description: "Scan for nearby Wi-Fi access points, signal strengths, frequencies, and security."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        Tool {
             name: "power_get_status".to_string(),
             description: "Query UPower for battery percentage, charging state, AC online status, and power devices."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {}
+            }),
+        },
+    ]
+}
+
+fn audio_tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "audio_get_status".to_string(),
+            description: "Query PipeWire audio sink volume, mute status, and active MPRIS media players."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        Tool {
+            name: "audio_set_volume".to_string(),
+            description: "Set volume level (0.0 to 1.5) or mute state for the default PipeWire audio sink."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "volume": {
+                        "type": "number",
+                        "description": "Desired volume level as a float (e.g. 0.8 for 80%, up to 1.5)"
+                    },
+                    "mute": {
+                        "type": "boolean",
+                        "description": "Whether to mute (true) or unmute (false) the audio output"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "media_control".to_string(),
+            description: "Control MPRIS-compatible media playback (play_pause, play, pause, next, previous, stop)."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["play_pause", "play", "pause", "next", "previous", "stop"],
+                        "description": "Playback action to dispatch"
+                    },
+                    "player": {
+                        "type": "string",
+                        "description": "Optional specific media player bus name or alias (e.g. 'spotify')"
+                    }
+                }
             }),
         },
     ]

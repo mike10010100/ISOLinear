@@ -216,4 +216,84 @@ impl SystemdClient {
 
         Ok(job_path.as_str().to_string())
     }
+
+    /// Retrieves recent journal logs for a designated unit.
+    pub async fn get_unit_logs(
+        &self,
+        scope: SystemdScope,
+        name: &str,
+        lines: u32,
+    ) -> Result<Vec<String>> {
+        if !is_valid_unit_name(name) {
+            return Err(SensorError::InvalidRequest(format!(
+                "Invalid unit name for journal query: '{name}'"
+            )));
+        }
+
+        let clamped_lines = lines.clamp(1, 500);
+
+        let mut cmd = tokio::process::Command::new("journalctl");
+        cmd.arg("--no-pager");
+        cmd.arg("-n").arg(clamped_lines.to_string());
+
+        if scope == SystemdScope::User {
+            cmd.arg("--user");
+        }
+        cmd.arg("-u").arg(name);
+
+        let output = cmd.output().await.map_err(|e| {
+            SensorError::ServiceUnavailable(format!("Failed to execute journalctl: {e}"))
+        })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(SensorError::ServiceUnavailable(format!(
+                "journalctl failed (exit code {}): {stderr}",
+                output.status.code().unwrap_or(-1)
+            )));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let log_lines = stdout.lines().map(ToString::to_string).collect();
+
+        Ok(log_lines)
+    }
+}
+
+fn is_valid_unit_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.contains(|c: char| {
+            c.is_whitespace()
+                || c == ';'
+                || c == '&'
+                || c == '|'
+                || c == '$'
+                || c == '`'
+                || c == '\''
+                || c == '"'
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_valid_unit_names() {
+        assert!(is_valid_unit_name("sensor-array.service"));
+        assert!(is_valid_unit_name("NetworkManager.service"));
+        assert!(is_valid_unit_name("user@1000.service"));
+        assert!(is_valid_unit_name("hyprland.target"));
+    }
+
+    #[test]
+    fn test_invalid_unit_names() {
+        assert!(!is_valid_unit_name(""));
+        assert!(!is_valid_unit_name("-u root"));
+        assert!(!is_valid_unit_name("sensor-array.service; reboot"));
+        assert!(!is_valid_unit_name("test | sh"));
+        assert!(!is_valid_unit_name("service with spaces"));
+        assert!(!is_valid_unit_name("$(whoami)"));
+    }
 }

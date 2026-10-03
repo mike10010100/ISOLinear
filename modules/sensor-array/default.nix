@@ -36,6 +36,8 @@ in
         config.nix.package
         pkgs.bubblewrap
         pkgs.coreutils
+        pkgs.systemd
+        pkgs.wireplumber
       ];
 
       serviceConfig = {

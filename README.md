@@ -128,8 +128,13 @@ nc -U /run/user/$UID/sensor-array.sock
 * `systemd_list_units`: Query loaded/active system and user units.
 * `systemd_get_unit_status`: Inspect unit load, active state, sub-state, and enablement.
 * `systemd_restart_unit`: Restart user or system service units.
-* `network_get_status`: `NetworkManager` connectivity, active connection, interfaces, and IPv4 addresses.
+* `systemd_get_unit_logs`: Retrieve recent journal logs for a designated unit with line bounds and input sanitization.
+* `network_get_status`: `NetworkManager` connectivity, active connection, interfaces, IPv4 addresses, and active VPN tunnels.
+* `network_scan_wifi`: Scan wireless access points, SSIDs, signal strengths, frequencies, and encryption suites.
 * `power_get_status`: `UPower` battery level, charging status, and AC connection.
+* `audio_get_status`: Query PipeWire default sink volume, mute state, and active MPRIS media players.
+* `audio_set_volume`: Adjust PipeWire default sink volume or mute state via `wpctl`.
+* `media_control`: Control MPRIS media player playback (`play_pause`, `play`, `pause`, `next`, `previous`, `stop`).
 * `hyprland_get_workspaces`: Wayland active workspaces, monitor assignments, and window counts.
 * `hyprland_get_windows`: Open application windows, window titles, classes, and positions.
 * `hyprland_dispatch`: Dispatch compositor actions (`workspace <N>`, `exec <app>`, `close`, Lua dispatches).

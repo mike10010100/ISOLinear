@@ -25,6 +25,7 @@ pub mod dbus;
 pub mod error;
 pub mod hyprland;
 pub mod mcp;
+pub mod media;
 pub mod tools;
 
 pub use error::{Result, SensorError};
