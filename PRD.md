@@ -183,6 +183,15 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
 - [x] Connect HUD to local/remote streaming LLM inference backend (Ollama NDJSON & OpenAI SSE streaming with multi-turn autonomous tool calling and graceful heuristic fallback).
   > *Status: Fully implemented and verified on target QEMU VM. Built using Quickshell (Qt6/Wayland Layer Shell) with resident systemd user daemon, diegetic abyssal void/isolinear cyan visual styling, real-time Subspace Violet thought streaming, live MCP tool call execution telemetry, PipeWire push-to-talk speech pipeline (`SUPER + C`), and an asynchronous streaming LLM client in `agent-bridge` supporting local Ollama (`/api/chat`) and OpenAI endpoints (`/v1/chat/completions`) with multi-turn autonomous tool execution over MCP and automatic fallback to the deterministic heuristic engine.*
 
+### Phase 6: Universal Memory & Audit Trail (Layer 5)
+- [x] Integrate structured, local SQLite database (`timeline.db`) with WAL mode in `sensor-array`.
+- [x] Automatically capture all tool executions across systemd, NetworkManager, UPower, PipeWire, Hyprland, and Holodeck with execution latency, status, input arguments, and error outputs.
+- [x] Expose `timeline_query` and `timeline_record_event` tools over the Model Context Protocol (MCP).
+- [x] Implement retrospective intent routing in `agent-bridge` for queries like *"Why did my build fail?"*, *"Show recent failures"*, and relative time windows.
+- [x] Expose `isolinear-agent timeline` CLI inspection utility.
+- [x] Embed quick-access chips directly in the Ambient HUD.
+  > *Status: Fully implemented and verified on target QEMU VM. Written in pure safe Rust adhering strictly to the [Rust Best Practices](https://github.com/mike10010100/rust-best-practices) (`#![forbid(unsafe_code)]`, zero unwrap/expect in non-test code, clippy pedantic & nursery gates). Stored durably at `~/.local/share/isolinear/timeline.db` with Btrfs impermanence bind-mount preservation across ephemeral boots.*
+
 ---
 
 ## 7. Success Criteria

@@ -400,6 +400,8 @@ ShellRoot {
                                         "Show failed systemd units and logs",
                                         "Query Hyprland windows & workspaces",
                                         "Simulate system update in MicroVM",
+                                        "Why did my build fail?",
+                                        "Show Universal Memory audit timeline",
                                         "Mute audio output sink"
                                     ]
 

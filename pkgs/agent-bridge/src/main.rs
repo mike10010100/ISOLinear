@@ -53,6 +53,24 @@ enum Commands {
         #[arg(short, long, default_value_t = 5)]
         duration: u32,
     },
+    /// Queries the Universal Memory audit trail and event log.
+    Timeline {
+        /// Number of seconds in the past to query (e.g. 1200 for last 20 minutes).
+        #[arg(short, long)]
+        since: Option<u64>,
+
+        /// Only show failure and error events.
+        #[arg(short, long)]
+        only_errors: bool,
+
+        /// Search text within event action, tags, or details.
+        #[arg(long)]
+        search: Option<String>,
+
+        /// Maximum number of events to display.
+        #[arg(short, long, default_value_t = 20)]
+        limit: u32,
+    },
 }
 
 use std::io::Write;
@@ -70,6 +88,7 @@ fn safe_eprintln(s: &str) {
 }
 
 #[tokio::main]
+#[allow(clippy::too_many_lines)]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -157,6 +176,92 @@ async fn main() -> Result<()> {
             };
             if let Err(e) = agent_bridge::trigger_voice_command(&config).await {
                 safe_eprintln(&format!("Voice command failed: {e}"));
+            }
+        }
+        Commands::Timeline {
+            since,
+            only_errors,
+            search,
+            limit,
+        } => {
+            let mut args = serde_json::json!({
+                "limit": limit,
+                "only_errors": only_errors,
+            });
+            if let Some(s) = since {
+                args["since_seconds_ago"] = serde_json::json!(s);
+            }
+            if let Some(ref q) = search {
+                args["search"] = serde_json::json!(q);
+            }
+
+            match mcp.call_tool("timeline_query", args).await {
+                Ok(output) => {
+                    let events: Vec<serde_json::Value> = output
+                        .as_array()
+                        .cloned()
+                        .or_else(|| output.as_str().and_then(|s| serde_json::from_str(s).ok()))
+                        .unwrap_or_default();
+
+                    if events.is_empty() {
+                        safe_println("No matching timeline events found.");
+                    } else {
+                        safe_println(&format!(
+                            "{:<20} {:<10} {:<24} {:<10} {:<12}",
+                            "TIMESTAMP", "STATUS", "ACTION", "DURATION", "SUBSYSTEM"
+                        ));
+                        safe_println(&"-".repeat(80));
+
+                        for ev in events {
+                            let ts = ev
+                                .get("iso_timestamp")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("-");
+                            let status = ev
+                                .get("status")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("info");
+                            let action = ev
+                                .get("action")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("unknown");
+                            let dur = ev
+                                .get("duration_ms")
+                                .and_then(serde_json::Value::as_u64)
+                                .map(|d| format!("{d}ms"))
+                                .unwrap_or_else(|| "-".to_string());
+                            let source = ev
+                                .get("source")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("-");
+
+                            safe_println(&format!(
+                                "{:<20} {:<10} {:<24} {:<10} {:<12}",
+                                ts, status, action, dur, source
+                            ));
+
+                            if let Some(details) = ev.get("details") {
+                                if let Some(err) =
+                                    details.get("error").and_then(serde_json::Value::as_str)
+                                {
+                                    safe_println(&format!("  └─ ERROR: {err}"));
+                                } else if let Some(out) =
+                                    details.get("output").and_then(serde_json::Value::as_str)
+                                {
+                                    if status == "error" {
+                                        let first = out.lines().next().unwrap_or(out).trim();
+                                        if !first.is_empty() {
+                                            safe_println(&format!("  └─ DIAGNOSTIC: {first}"));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    safe_eprintln(&format!("Failed to query timeline: {e}"));
+                }
             }
         }
     }

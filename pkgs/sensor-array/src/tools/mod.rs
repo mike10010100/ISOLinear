@@ -5,7 +5,11 @@ use crate::error::{Result, SensorError};
 use crate::hyprland::HyprlandClient;
 use crate::mcp::protocol::{CallToolResult, Tool};
 use crate::media::MediaClient;
+use crate::timeline::{
+    format_iso_timestamp, now_epoch_secs, TimelineEntry, TimelineFilter, TimelineStore,
+};
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 /// Registry providing all MCP tools exposed by the `ISOLinear` Sensor Array.
 #[derive(Debug, Clone)]
@@ -15,6 +19,7 @@ pub struct ToolRegistry {
     power: PowerClient,
     hyprland: HyprlandClient,
     media: MediaClient,
+    timeline: Arc<TimelineStore>,
 }
 
 impl ToolRegistry {
@@ -26,6 +31,7 @@ impl ToolRegistry {
         let hyprland = HyprlandClient::new();
         let session_conn = zbus::Connection::session().await.ok();
         let media = MediaClient::new(session_conn);
+        let timeline = Arc::new(TimelineStore::open_default()?);
 
         Ok(Self {
             systemd,
@@ -33,7 +39,15 @@ impl ToolRegistry {
             power,
             hyprland,
             media,
+            timeline,
         })
+    }
+
+    /// Overrides the timeline store with a custom instance (e.g. in-memory for testing).
+    #[must_use]
+    pub fn with_timeline(mut self, timeline: Arc<TimelineStore>) -> Self {
+        self.timeline = timeline;
+        self
     }
 
     /// Returns the complete list of registered MCP tools and their schemas.
@@ -44,31 +58,70 @@ impl ToolRegistry {
         tools.extend(audio_tools());
         tools.extend(hyprland_tools());
         tools.extend(holodeck_tools());
+        tools.extend(timeline_tools());
         tools
     }
 
     /// Dispatches an MCP tool call to the designated subsystem handler.
     pub async fn call_tool(&self, name: &str, args: Value) -> Result<CallToolResult> {
-        match name {
-            "systemd_list_units" => self.handle_systemd_list(args).await,
-            "systemd_get_unit_status" => self.handle_systemd_get(args).await,
-            "systemd_get_unit_logs" => self.handle_systemd_logs(args).await,
-            "systemd_restart_unit" => self.handle_systemd_restart(args).await,
+        let start_time = std::time::Instant::now();
+        let res = match name {
+            "systemd_list_units" => self.handle_systemd_list(args.clone()).await,
+            "systemd_get_unit_status" => self.handle_systemd_get(args.clone()).await,
+            "systemd_get_unit_logs" => self.handle_systemd_logs(args.clone()).await,
+            "systemd_restart_unit" => self.handle_systemd_restart(args.clone()).await,
             "network_get_status" => self.handle_network_status().await,
             "network_scan_wifi" => self.handle_network_scan_wifi().await,
             "power_get_status" => self.handle_power_status().await,
             "audio_get_status" => self.handle_audio_status().await,
-            "audio_set_volume" => self.handle_audio_set_volume(args).await,
-            "media_control" => self.handle_media_control(args).await,
+            "audio_set_volume" => self.handle_audio_set_volume(args.clone()).await,
+            "media_control" => self.handle_media_control(args.clone()).await,
             "hyprland_get_workspaces" => self.handle_hyprland_workspaces().await,
             "hyprland_get_windows" => self.handle_hyprland_windows().await,
-            "hyprland_dispatch" => self.handle_hyprland_dispatch(args).await,
-            "holodeck_exec" => self.handle_holodeck_exec(args).await,
-            "holodeck_test_vm" => self.handle_holodeck_test_vm(args).await,
+            "hyprland_dispatch" => self.handle_hyprland_dispatch(args.clone()).await,
+            "holodeck_exec" => self.handle_holodeck_exec(args.clone()).await,
+            "holodeck_test_vm" => self.handle_holodeck_test_vm(args.clone()).await,
+            "timeline_query" => self.handle_timeline_query(args.clone()).await,
+            "timeline_record_event" => self.handle_timeline_record(args.clone()).await,
             unknown => Err(SensorError::InvalidRequest(format!(
                 "Unknown tool: {unknown}"
             ))),
+        };
+        let duration_ms = u64::try_from(start_time.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        // Auto-record tool execution into Universal Memory (skip timeline_query to avoid feedback loops)
+        if name != "timeline_query" {
+            let status = match &res {
+                Ok(r) if r.is_error => "error",
+                Ok(_) => "success",
+                Err(_) => "error",
+            };
+            let details = match &res {
+                Ok(r) => json!({
+                    "arguments": &args,
+                    "output": r.content.first().map(|c| &c.text),
+                }),
+                Err(e) => json!({
+                    "arguments": &args,
+                    "error": e.to_string(),
+                }),
+            };
+            let now = now_epoch_secs();
+            let _ = self.timeline.record_event(&TimelineEntry {
+                id: None,
+                timestamp: now,
+                iso_timestamp: format_iso_timestamp(now),
+                event_type: "tool_execution".to_string(),
+                source: "sensor-array".to_string(),
+                action: name.to_string(),
+                status: status.to_string(),
+                duration_ms: Some(duration_ms),
+                details,
+                tags: vec![tool_category(name).to_string()],
+            });
         }
+
+        res
     }
 
     async fn handle_systemd_list(&self, args: Value) -> Result<CallToolResult> {
@@ -385,6 +438,86 @@ impl ToolRegistry {
         }
 
         Ok(CallToolResult::success(stdout))
+    }
+
+    async fn handle_timeline_query(&self, args: Value) -> Result<CallToolResult> {
+        let filter = TimelineFilter {
+            since_seconds_ago: args.get("since_seconds_ago").and_then(Value::as_u64),
+            only_errors: args
+                .get("only_errors")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            event_type: args
+                .get("event_type")
+                .and_then(Value::as_str)
+                .map(String::from),
+            action: args.get("action").and_then(Value::as_str).map(String::from),
+            status: args.get("status").and_then(Value::as_str).map(String::from),
+            search: args.get("search").and_then(Value::as_str).map(String::from),
+            limit: args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|v| u32::try_from(v).unwrap_or(20)),
+        };
+
+        let timeline = self.timeline.clone();
+        let events = tokio::task::spawn_blocking(move || timeline.query_events(&filter))
+            .await
+            .map_err(|e| SensorError::Database(e.to_string()))??;
+
+        let json_str = serde_json::to_string_pretty(&events)?;
+        Ok(CallToolResult::success(json_str))
+    }
+
+    async fn handle_timeline_record(&self, args: Value) -> Result<CallToolResult> {
+        let event_type = args
+            .get("event_type")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing 'event_type' argument".to_string())
+            })?;
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'action' argument".to_string()))?;
+        let status = args.get("status").and_then(Value::as_str).unwrap_or("info");
+        let details = args.get("details").cloned().unwrap_or_else(|| json!({}));
+        let tags: Vec<String> = args
+            .get("tags")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let now = now_epoch_secs();
+        let entry = TimelineEntry {
+            id: None,
+            timestamp: now,
+            iso_timestamp: format_iso_timestamp(now),
+            event_type: event_type.to_string(),
+            source: "client".to_string(),
+            action: action.to_string(),
+            status: status.to_string(),
+            duration_ms: None,
+            details,
+            tags,
+        };
+
+        let timeline = self.timeline.clone();
+        let id = tokio::task::spawn_blocking(move || timeline.record_event(&entry))
+            .await
+            .map_err(|e| SensorError::Database(e.to_string()))??;
+
+        let res = json!({
+            "recorded": true,
+            "id": id,
+            "timestamp": now,
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
     }
 }
 
@@ -766,4 +899,93 @@ fn holodeck_tools() -> Vec<Tool> {
             }),
         },
     ]
+}
+
+fn timeline_tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "timeline_query".to_string(),
+            description: "Queries the ISOLinear Universal Memory event store for past tool executions, system events, errors, and sandbox sessions.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "since_seconds_ago": {
+                        "type": "integer",
+                        "description": "Optional time window in seconds (e.g., 1200 for events within the last 20 minutes)"
+                    },
+                    "only_errors": {
+                        "type": "boolean",
+                        "description": "If true, only returns failed events or error occurrences"
+                    },
+                    "event_type": {
+                        "type": "string",
+                        "description": "Filter by event category (e.g. 'tool_execution', 'user_prompt', 'service_event')"
+                    },
+                    "action": {
+                        "type": "string",
+                        "description": "Filter by specific action or tool name (e.g. 'holodeck_exec', 'systemd_restart_unit')"
+                    },
+                    "search": {
+                        "type": "string",
+                        "description": "Substring search within event details, arguments, or error logs"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum number of events to return (default: 20, max: 100)"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "timeline_record_event".to_string(),
+            description: "Appends a custom audit event, user prompt, or milestone into the ISOLinear Universal Memory timeline.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["event_type", "action"],
+                "properties": {
+                    "event_type": {
+                        "type": "string",
+                        "description": "Event category (e.g. 'user_prompt', 'audit_milestone', 'diagnostic')"
+                    },
+                    "action": {
+                        "type": "string",
+                        "description": "Name of the action or milestone"
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": ["success", "error", "info", "warning"],
+                        "description": "Status classification of the event (default: 'info')"
+                    },
+                    "details": {
+                        "description": "Structured details or message describing the event"
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional list of tags for categorical searching"
+                    }
+                }
+            }),
+        },
+    ]
+}
+
+fn tool_category(name: &str) -> &'static str {
+    if name.starts_with("systemd") {
+        "systemd"
+    } else if name.starts_with("network") {
+        "network"
+    } else if name.starts_with("power") {
+        "power"
+    } else if name.starts_with("audio") || name.starts_with("media") {
+        "media"
+    } else if name.starts_with("hyprland") {
+        "hyprland"
+    } else if name.starts_with("holodeck") {
+        "holodeck"
+    } else if name.starts_with("timeline") {
+        "timeline"
+    } else {
+        "general"
+    }
 }

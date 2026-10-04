@@ -180,8 +180,31 @@ The Ambient HUD is a Wayland Layer Shell overlay built with Quickshell (Qt6/QML)
   isolinear-agent run --api-url http://127.0.0.1:11434 --model qwen2.5-coder:latest --prompt "Inspect network status"
   ```
 
+### Universal Memory & Audit Trail (Layer 5)
+
+ISOLinear features a local, durable, structured SQLite event log (`timeline.db`) managed by `sensor-array` with WAL mode and zero ambient cloud telemetry:
+
+* **Automatic Tool Auditing**: Every tool execution across systemd, NetworkManager, UPower, PipeWire, Hyprland, and Holodeck is automatically recorded with duration in milliseconds, arguments, exit statuses, and diagnostic excerpts.
+* **Retrospective Contextual Recall**: Query past events and diagnostic failures naturally without copy-pasting logs:
+  - *"Why did my build fail?"*
+  - *"Show recent failures from the last 20 minutes"*
+  - *"Show Universal Memory audit timeline"*
+* **CLI Inspection**:
+  ```sh
+  # View recent timeline events
+  isolinear-agent timeline
+
+  # Query only failure events within the past 30 minutes (1800s)
+  isolinear-agent timeline --only-errors --since 1800
+
+  # Search event logs for holodeck or sandbox sessions
+  isolinear-agent timeline --search holodeck
+  ```
+* **Durable Storage**: Located at `~/.local/share/isolinear/timeline.db` (persisted across ephemeral reboots via Btrfs impermanence bind-mount).
+
 ---
 
 ## License
 
 MIT © 2026 ISOLinear Contributors.
+

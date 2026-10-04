@@ -26,8 +26,10 @@ pub mod error;
 pub mod hyprland;
 pub mod mcp;
 pub mod media;
+pub mod timeline;
 pub mod tools;
 
 pub use error::{Result, SensorError};
 pub use mcp::{run_socket, run_stdio, McpServer};
+pub use timeline::{TimelineEntry, TimelineFilter, TimelineStore};
 pub use tools::ToolRegistry;

@@ -179,6 +179,7 @@ impl AgentOrchestrator {
     }
 
     /// Evaluates a user prompt using deterministic heuristic pattern matching.
+    #[allow(clippy::too_many_lines)]
     pub async fn execute_heuristic(&self, prompt: &str) -> Result<()> {
         let p_lower = prompt.trim().to_lowercase();
 
@@ -242,11 +243,28 @@ impl AgentOrchestrator {
             };
             self.handle_media_control(action).await?;
         }
-        // 4. Systemd services & failure logs
-        else if p_lower.contains("log")
-            || p_lower.contains("journal")
-            || p_lower.contains("failure")
+        // 4. Universal Memory & Audit Trail (Layer 5) - Retrospective queries & recent failures
+        else if p_lower.contains("timeline")
+            || p_lower.contains("audit")
+            || (p_lower.contains("history") && !p_lower.contains("browser"))
+            || (p_lower.contains("fail")
+                && (p_lower.contains("build")
+                    || p_lower.contains("recent")
+                    || p_lower.contains("why")
+                    || p_lower.contains("ago")
+                    || p_lower.contains("command")))
+            || (p_lower.contains("recent")
+                && (p_lower.contains("error")
+                    || p_lower.contains("event")
+                    || p_lower.contains("action")))
+            || (p_lower.contains("error") && p_lower.contains("ago"))
+            || p_lower.contains("minutes ago")
+            || p_lower.contains("hours ago")
         {
+            self.handle_timeline_query(prompt, &p_lower).await?;
+        }
+        // 5. Systemd services & journal logs
+        else if p_lower.contains("log") || p_lower.contains("journal") {
             let unit =
                 extract_unit_name(prompt).unwrap_or_else(|| "sensor-array.service".to_string());
             self.handle_unit_logs(&unit).await?;
@@ -255,10 +273,11 @@ impl AgentOrchestrator {
             || has_word(&p_lower, "units")
             || has_word(&p_lower, "service")
             || has_word(&p_lower, "services")
+            || p_lower.contains("failure")
         {
             self.handle_systemd_status().await?;
         }
-        // 5. Hyprland windows & workspaces
+        // 6. Hyprland windows & workspaces
         else if p_lower.contains("window")
             || p_lower.contains("workspace")
             || has_word(&p_lower, "app")
@@ -982,6 +1001,164 @@ impl AgentOrchestrator {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
+    async fn handle_timeline_query(&self, _prompt: &str, p_lower: &str) -> Result<()> {
+        emit_event(&AgentEvent::Thought {
+            content: "Querying Universal Memory audit trail (`timeline.db`) for retrospective event telemetry...".to_string(),
+        });
+
+        let since_seconds_ago = extract_since_seconds(p_lower).or_else(|| {
+            if p_lower.contains("recent") || p_lower.contains("ago") {
+                Some(1800)
+            } else {
+                None
+            }
+        });
+
+        let only_errors = p_lower.contains("fail") || p_lower.contains("error");
+
+        let search = if p_lower.contains("sand") || p_lower.contains("holodeck") {
+            Some("holodeck".to_string())
+        } else if p_lower.contains("systemd") || p_lower.contains("service") {
+            Some("systemd".to_string())
+        } else if p_lower.contains("network") {
+            Some("network".to_string())
+        } else {
+            None
+        };
+
+        let mut args = serde_json::json!({
+            "limit": 15,
+        });
+
+        if let Some(since) = since_seconds_ago {
+            args["since_seconds_ago"] = serde_json::json!(since);
+        }
+        if only_errors {
+            args["only_errors"] = serde_json::json!(true);
+        }
+        if let Some(ref s) = search {
+            args["search"] = serde_json::json!(s);
+        }
+
+        emit_event(&AgentEvent::ToolCall {
+            name: "timeline_query".to_string(),
+            arguments: args.clone(),
+        });
+
+        let res = self.mcp.call_tool("timeline_query", args).await;
+        match res {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "timeline_query".to_string(),
+                    output: output.clone(),
+                    is_error: false,
+                });
+
+                let events: Vec<Value> = output
+                    .as_array()
+                    .cloned()
+                    .or_else(|| output.as_str().and_then(|s| serde_json::from_str(s).ok()))
+                    .unwrap_or_default();
+
+                let window_desc = match since_seconds_ago {
+                    Some(s) if s >= 3600 => format!("past {} hr(s)", s / 3600),
+                    Some(s) if s >= 60 => format!("past {} min(s)", s / 60),
+                    Some(s) => format!("past {s} sec(s)"),
+                    None => "recent events".to_string(),
+                };
+
+                if events.is_empty() {
+                    let err_filter = if only_errors { " (failures only)" } else { "" };
+                    emit_event(&AgentEvent::Token {
+                        content: format!(
+                            "### Universal Memory Audit Trail\n\
+                            * **Time Window**: {window_desc}{err_filter}\n\
+                            * **Results**: No matching events recorded in `timeline.db`."
+                        ),
+                    });
+                } else {
+                    let mut lines = Vec::new();
+                    lines.push(format!(
+                        "### Universal Memory Audit Trail (`{}` events, {})\n",
+                        events.len(),
+                        window_desc
+                    ));
+
+                    for (idx, ev) in events.iter().enumerate() {
+                        let action = ev
+                            .get("action")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        let status = ev.get("status").and_then(Value::as_str).unwrap_or("info");
+                        let iso_ts = ev
+                            .get("iso_timestamp")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let dur = ev.get("duration_ms").and_then(Value::as_u64);
+                        let source = ev
+                            .get("source")
+                            .and_then(Value::as_str)
+                            .unwrap_or("sensor-array");
+                        let dur_str = dur.map(|d| format!(", {d}ms")).unwrap_or_default();
+                        let status_badge = if status == "error" {
+                            "`FAILED`"
+                        } else if status == "success" {
+                            "`SUCCESS`"
+                        } else {
+                            "`INFO`"
+                        };
+
+                        lines.push(format!(
+                            "{}. **{}** — `{}` ({status_badge}{dur_str}) `[{source}]`",
+                            idx + 1,
+                            iso_ts,
+                            action
+                        ));
+
+                        if let Some(details) = ev.get("details") {
+                            if let Some(err_msg) = details.get("error").and_then(Value::as_str) {
+                                lines.push(format!("   - **Error Details**: `{err_msg}`"));
+                            } else if let Some(out_msg) =
+                                details.get("output").and_then(Value::as_str)
+                            {
+                                let first_line = out_msg.lines().next().unwrap_or(out_msg).trim();
+                                if !first_line.is_empty() {
+                                    lines.push(format!("   - **Diagnostic**: `{first_line}`"));
+                                }
+                            } else if let Some(stderr) =
+                                details.get("stderr").and_then(Value::as_str)
+                            {
+                                if !stderr.is_empty() {
+                                    lines.push(format!("   - **Stderr**: `{}`", stderr.trim()));
+                                }
+                            } else if let Some(summary) =
+                                details.get("summary").and_then(Value::as_str)
+                            {
+                                lines.push(format!("   - **Summary**: {summary}"));
+                            }
+                        }
+                    }
+
+                    emit_event(&AgentEvent::Token {
+                        content: lines.join("\n"),
+                    });
+                }
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "timeline_query".to_string(),
+                    output: serde_json::json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Timeline query failed: {e}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
     async fn handle_general_query(&self, prompt: &str) -> Result<()> {
         emit_event(&AgentEvent::Thought {
             content: format!("Analyzing instruction: '{prompt}' against available system telemetry and control capabilities..."),
@@ -1054,4 +1231,46 @@ fn extract_unit_name(text: &str) -> Option<String> {
 fn has_word(text: &str, word: &str) -> bool {
     text.split(|c: char| !c.is_alphanumeric() && c != '-')
         .any(|w| w == word)
+}
+
+fn extract_since_seconds(text: &str) -> Option<u64> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    for (i, word) in words.iter().enumerate() {
+        let cleaned: String = word.chars().filter(char::is_ascii_digit).collect();
+        if let Ok(num) = cleaned.parse::<u64>() {
+            if let Some(next) = words.get(i + 1) {
+                let next_low = next.to_lowercase();
+                if next_low.starts_with("min") {
+                    return Some(num.saturating_mul(60));
+                } else if next_low.starts_with("hour") || next_low.starts_with("hr") {
+                    return Some(num.saturating_mul(3600));
+                } else if next_low.starts_with("sec") {
+                    return Some(num);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_since_seconds() {
+        assert_eq!(
+            extract_since_seconds("why did my build fail 20 minutes ago?"),
+            Some(1200)
+        );
+        assert_eq!(
+            extract_since_seconds("show failures from 2 hours ago"),
+            Some(7200)
+        );
+        assert_eq!(
+            extract_since_seconds("events in the last 45 seconds"),
+            Some(45)
+        );
+        assert_eq!(extract_since_seconds("show systemd status"), None);
+    }
 }

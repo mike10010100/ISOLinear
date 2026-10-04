@@ -46,6 +46,16 @@ pub enum SensorError {
     /// An underlying system service is unavailable.
     #[error("Service unavailable: {0}")]
     ServiceUnavailable(String),
+
+    /// Timeline database error.
+    #[error("Database error: {0}")]
+    Database(String),
+}
+
+impl From<rusqlite::Error> for SensorError {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::Database(err.to_string())
+    }
 }
 
 impl From<zbus::Error> for SensorError {
