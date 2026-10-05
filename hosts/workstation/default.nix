@@ -21,6 +21,23 @@
   services.sensor-array.enable = true;
   programs.holodeck.enable = true;
 
+  isolinear = {
+    enable = true;
+    programs.holodeck.profiles = {
+      default = {
+        network = false;
+        timeoutSecs = 120;
+        allowedDirectories = [ ];
+      };
+      dev = {
+        network = true;
+        timeoutSecs = 300;
+        allowedDirectories = [ "/tmp" ];
+      };
+    };
+    services.agent-bridge.speech.enable = true;
+  };
+
   networking.hostName = "workstation";
 
   # The disk layout (../../disko.nix) is applied with a concrete device in

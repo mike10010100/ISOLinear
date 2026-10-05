@@ -12,7 +12,7 @@ pub type Result<T, E = SensorError> = std::result::Result<T, E>;
 pub enum SensorError {
     /// D-Bus subsystem communication error.
     #[error("D-Bus communication error: {0}")]
-    Dbus(String),
+    Dbus(#[from] zbus::Error),
 
     /// Hyprland compositor IPC error.
     #[error("Hyprland IPC error: {0}")]
@@ -29,11 +29,11 @@ pub enum SensorError {
 
     /// JSON serialization or deserialization failure.
     #[error("JSON serialization error: {0}")]
-    Serialization(String),
+    Serialization(#[from] serde_json::Error),
 
     /// Low-level I/O error.
     #[error("I/O error: {0}")]
-    Io(String),
+    Io(#[from] std::io::Error),
 
     /// An operation timed out.
     #[error("Operation timed out: {0}")]
@@ -49,29 +49,17 @@ pub enum SensorError {
 
     /// Timeline database error.
     #[error("Database error: {0}")]
-    Database(String),
+    Database(#[from] rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for SensorError {
-    fn from(err: rusqlite::Error) -> Self {
-        Self::Database(err.to_string())
-    }
-}
-
-impl From<zbus::Error> for SensorError {
-    fn from(err: zbus::Error) -> Self {
-        Self::Dbus(err.to_string())
-    }
-}
-
-impl From<serde_json::Error> for SensorError {
-    fn from(err: serde_json::Error) -> Self {
-        Self::Serialization(err.to_string())
-    }
-}
-
-impl From<std::io::Error> for SensorError {
-    fn from(err: std::io::Error) -> Self {
-        Self::Io(err.to_string())
+impl From<isolinear_core::IsolinearError> for SensorError {
+    fn from(err: isolinear_core::IsolinearError) -> Self {
+        match err {
+            isolinear_core::IsolinearError::SecurityViolation(s) => Self::InvalidRequest(s),
+            isolinear_core::IsolinearError::Io(e) => Self::Io(e),
+            isolinear_core::IsolinearError::Serialization(e) => Self::Serialization(e),
+            isolinear_core::IsolinearError::InvalidConfig(s) => Self::InvalidRequest(s),
+            isolinear_core::IsolinearError::NotFound(s) => Self::InvalidRequest(s),
+        }
     }
 }

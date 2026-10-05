@@ -46,6 +46,7 @@
             disko.nixosModules.disko
             home-manager.nixosModules.home-manager
             impermanence.nixosModules.impermanence
+            { nixpkgs.overlays = [ self.overlays.default ]; }
             {
               # Apply the disk layout with a concrete device here. Importing the
               # parameterized function directly as a module would make the
@@ -64,6 +65,7 @@
             disko.nixosModules.disko
             home-manager.nixosModules.home-manager
             impermanence.nixosModules.impermanence
+            { nixpkgs.overlays = [ self.overlays.default ]; }
             {
               imports = [ (import ./disko.nix { disk = "/dev/vda"; }) ];
             }
@@ -96,12 +98,20 @@
       # type requires a string, and --arg produces a Nix path literal.
       diskoConfigurations.workstation = import ./disko.nix;
 
+      overlays.default = final: prev: {
+        isolinear-core = final.callPackage ./pkgs/isolinear-core { };
+        sensor-array = final.callPackage ./pkgs/sensor-array { };
+        holodeck = final.callPackage ./pkgs/holodeck { };
+        agent-bridge = final.callPackage ./pkgs/agent-bridge { };
+      };
+
       packages = forAllSystems (
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
         in
         (nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          isolinear-core = pkgs.callPackage ./pkgs/isolinear-core { };
           sensor-array = pkgs.callPackage ./pkgs/sensor-array { };
           holodeck = pkgs.callPackage ./pkgs/holodeck { };
           agent-bridge = pkgs.callPackage ./pkgs/agent-bridge { };
@@ -120,6 +130,7 @@
         {
           default = pkgs.mkShell {
             packages = with pkgs; [
+              nix
               nixfmt
               cargo
               rustc

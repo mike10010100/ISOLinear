@@ -277,6 +277,17 @@ impl AgentOrchestrator {
         {
             self.handle_systemd_status().await?;
         }
+        // Multi-window agentic workspace layout synthesis & orchestration
+        else if p_lower.contains("debugging environment")
+            || p_lower.contains("dev environment")
+            || p_lower.contains("set up my")
+            || p_lower.contains("setup environment")
+            || p_lower.contains("setup workspace")
+            || p_lower.contains("organize workspace")
+            || p_lower.contains("layout workspace")
+        {
+            self.handle_workspace_layout_synthesis().await?;
+        }
         // 6. Hyprland windows & workspaces
         else if p_lower.contains("window")
             || p_lower.contains("workspace")
@@ -918,6 +929,63 @@ impl AgentOrchestrator {
         Ok(())
     }
 
+    async fn handle_workspace_layout_synthesis(&self) -> Result<()> {
+        emit_event(&AgentEvent::Thought {
+            content: "Synthesizing development workspace environment: allocating dedicated workspace 2, launching Neovim code editor, live server logs terminal, and local preview browser...".to_string(),
+        });
+
+        let steps = [
+            ("workspace 2", "Switching to dedicated workspace 2"),
+            ("exec kitty -e nvim", "Launching code editor in terminal"),
+            ("exec kitty", "Launching secondary terminal for server logs"),
+            ("exec xdg-open http://localhost:3000", "Launching local web preview"),
+        ];
+
+        let mut all_succeeded = true;
+
+        for (cmd, _desc) in steps {
+            emit_event(&AgentEvent::ToolCall {
+                name: "hyprland_dispatch".to_string(),
+                arguments: serde_json::json!({ "command": cmd }),
+            });
+
+            let res = self
+                .mcp
+                .call_tool("hyprland_dispatch", serde_json::json!({ "command": cmd }))
+                .await;
+
+            match res {
+                Ok(output) => {
+                    emit_event(&AgentEvent::ToolResult {
+                        name: "hyprland_dispatch".to_string(),
+                        output,
+                        is_error: false,
+                    });
+                }
+                Err(e) => {
+                    all_succeeded = false;
+                    emit_event(&AgentEvent::ToolResult {
+                        name: "hyprland_dispatch".to_string(),
+                        output: serde_json::json!({ "error": e.to_string() }),
+                        is_error: true,
+                    });
+                }
+            }
+        }
+
+        if all_succeeded {
+            emit_event(&AgentEvent::Token {
+                content: "### Workspace Layout Synthesized\n\n* **Workspace 2**: Switched active workspace\n* **Primary Tile**: Neovim development environment (`kitty -e nvim`)\n* **Secondary Tile**: Split terminal for live server logs (`kitty`)\n* **Tiled Viewport**: Browser preview targeting `http://localhost:3000`".to_string(),
+            });
+        } else {
+            emit_event(&AgentEvent::Token {
+                content: "### Workspace Layout Synthesis Partially Failed\n\nOne or more Hyprland dispatch operations encountered an error. Please verify compositor status.".to_string(),
+            });
+        }
+
+        Ok(())
+    }
+
     async fn handle_vm_simulation(&self) -> Result<()> {
         emit_event(&AgentEvent::Thought {
             content: "Launching Holodeck MicroVM simulation for .#vm to validate systemd boot targets and configuration safety...".to_string(),
@@ -1272,5 +1340,27 @@ mod tests {
             Some(45)
         );
         assert_eq!(extract_since_seconds("show systemd status"), None);
+    }
+
+    #[test]
+    fn test_layout_intent_keywords() {
+        let prompts = [
+            "set up my debugging environment",
+            "dev environment setup",
+            "setup workspace for full stack",
+            "layout workspace",
+            "organize workspace",
+        ];
+        for p in prompts {
+            let p_lower = p.to_lowercase();
+            let matches = p_lower.contains("debugging environment")
+                || p_lower.contains("dev environment")
+                || p_lower.contains("set up my")
+                || p_lower.contains("setup environment")
+                || p_lower.contains("setup workspace")
+                || p_lower.contains("organize workspace")
+                || p_lower.contains("layout workspace");
+            assert!(matches, "Prompt '{p}' should match layout synthesis heuristic");
+        }
     }
 }

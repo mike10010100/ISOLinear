@@ -144,12 +144,7 @@ impl MediaClient {
             mpris_method,
             &(),
         )
-        .await
-        .map_err(|e| {
-            SensorError::Dbus(format!(
-                "MPRIS method '{mpris_method}' on '{target_bus_name}' failed: {e}"
-            ))
-        })?;
+        .await?;
 
         Ok(())
     }
@@ -246,13 +241,9 @@ impl MediaClient {
                 "ListNames",
                 &(),
             )
-            .await
-            .map_err(|e| SensorError::Dbus(format!("Failed to list D-Bus names: {e}")))?;
+            .await?;
 
-        let (all_names,): (Vec<String>,) = reply
-            .body()
-            .deserialize()
-            .map_err(|e| SensorError::Dbus(format!("Failed to deserialize D-Bus names: {e}")))?;
+        let (all_names,): (Vec<String>,) = reply.body().deserialize()?;
 
         let mpris_names: Vec<String> = all_names
             .into_iter()

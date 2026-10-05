@@ -333,8 +333,8 @@ impl ToolRegistry {
         cmd.arg("--json");
 
         if let Some(ws) = args.get("workspace").and_then(Value::as_str) {
-            validate_workspace_path_str(ws)?;
-            cmd.arg("--workspace").arg(ws);
+            let canonical = validate_workspace_path_str(ws)?;
+            cmd.arg("--workspace").arg(canonical);
         }
 
         if let Some(net) = args.get("network").and_then(Value::as_bool) {
@@ -463,7 +463,7 @@ impl ToolRegistry {
         let timeline = self.timeline.clone();
         let events = tokio::task::spawn_blocking(move || timeline.query_events(&filter))
             .await
-            .map_err(|e| SensorError::Database(e.to_string()))??;
+            .map_err(|e| SensorError::ServiceUnavailable(e.to_string()))??;
 
         let json_str = serde_json::to_string_pretty(&events)?;
         Ok(CallToolResult::success(json_str))
@@ -510,7 +510,7 @@ impl ToolRegistry {
         let timeline = self.timeline.clone();
         let id = tokio::task::spawn_blocking(move || timeline.record_event(&entry))
             .await
-            .map_err(|e| SensorError::Database(e.to_string()))??;
+            .map_err(|e| SensorError::ServiceUnavailable(e.to_string()))??;
 
         let res = json!({
             "recorded": true,
@@ -530,94 +530,9 @@ fn is_valid_env_key(key: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn validate_workspace_path_str(ws: &str) -> Result<()> {
-    const ALLOWED_SUBDIRS: &[&str] = &["workspace", "src", "git", "projects", "dev", "code"];
-
-    if ws.is_empty() {
-        return Err(SensorError::InvalidRequest(
-            "Workspace path cannot be empty".to_string(),
-        ));
-    }
-    let p = std::path::Path::new(ws);
-    if ws == "/"
-        || ws.starts_with("/persist")
-        || ws.starts_with("/etc")
-        || ws.starts_with("/root")
-        || ws.starts_with("/boot")
-        || ws.starts_with("/sys")
-        || ws.starts_with("/proc")
-        || ws.starts_with("/dev")
-        || ws.starts_with("/run")
-    {
-        return Err(SensorError::InvalidRequest(format!(
-            "Workspace path '{ws}' violates sandbox security policy"
-        )));
-    }
-    let is_tmp = is_temp_path_str(ws);
-    for component in p.components() {
-        if let std::path::Component::Normal(c) = component {
-            let s = c.to_string_lossy();
-            if s == ".ssh"
-                || s == ".gnupg"
-                || s == ".aws"
-                || s == "secrets"
-                || (!is_tmp && s.starts_with('.'))
-                || (is_tmp && s.starts_with('.') && !s.starts_with(".tmp"))
-            {
-                return Err(SensorError::InvalidRequest(format!(
-                    "Workspace path '{ws}' contains sensitive/hidden component '{s}'"
-                )));
-            }
-        }
-    }
-    let mut is_allowed = is_tmp;
-    if !is_allowed {
-        if let Ok(rel) = p.strip_prefix("/home") {
-            let mut comps = rel.components();
-            let _user = comps.next();
-            if let Some(sub) = comps.next() {
-                let sub_str = sub.as_os_str().to_string_lossy();
-                if ALLOWED_SUBDIRS.iter().any(|&d| d == sub_str) {
-                    is_allowed = true;
-                }
-            }
-        }
-    }
-    if !is_allowed {
-        return Err(SensorError::InvalidRequest(format!(
-            "Workspace path '{ws}' must reside under /tmp or ~/{{workspace, src, git, projects, dev, code}}"
-        )));
-    }
-    Ok(())
-}
-
-fn is_temp_path_str(ws: &str) -> bool {
-    if ws == "/tmp"
-        || ws.starts_with("/tmp/")
-        || ws == "/var/tmp"
-        || ws.starts_with("/var/tmp/")
-        || ws == "/build"
-        || ws.starts_with("/build/")
-    {
-        return true;
-    }
-    let sys_tmp = std::env::temp_dir();
-    if sys_tmp != std::path::Path::new("/") {
-        let sys_tmp_str = sys_tmp.to_string_lossy();
-        if ws == sys_tmp_str || ws.starts_with(&format!("{sys_tmp_str}/")) {
-            return true;
-        }
-    }
-    if let Some(tmpdir) = std::env::var_os("TMPDIR") {
-        let p = std::path::Path::new(&tmpdir);
-        if p != std::path::Path::new("/") {
-            let p_str = p.to_string_lossy();
-            if ws == p_str || ws.starts_with(&format!("{p_str}/")) {
-                return true;
-            }
-        }
-    }
-    false
+fn validate_workspace_path_str(ws: &str) -> Result<std::path::PathBuf> {
+    isolinear_core::path::validate_workspace_path(std::path::Path::new(ws))
+        .map_err(|e| SensorError::InvalidRequest(e.to_string()))
 }
 
 fn find_holodeck_bin() -> std::path::PathBuf {
@@ -841,7 +756,7 @@ fn hyprland_tools() -> Vec<Tool> {
                 "properties": {
                     "command": {
                         "type": "string",
-                        "description": "Dispatch command (e.g. 'workspace 2', 'exec kitty', 'close', 'hl.dsp.focus({ workspace = 1 })')"
+                        "description": "Dispatch command (e.g. 'workspace 2', 'exec kitty', 'close', 'fullscreen', 'float', 'movefocus r', 'movewindow u')"
                     }
                 }
             }),

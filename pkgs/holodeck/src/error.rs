@@ -32,11 +32,11 @@ pub enum HolodeckError {
 
     /// General I/O failure.
     #[error("I/O error: {0}")]
-    Io(String),
+    Io(#[from] std::io::Error),
 
     /// JSON serialization or deserialization failure.
     #[error("JSON serialization error: {0}")]
-    Json(String),
+    Json(#[from] serde_json::Error),
 
     /// Invalid configuration or parameters.
     #[error("Invalid configuration: {0}")]
@@ -47,14 +47,14 @@ pub enum HolodeckError {
     SecurityViolation(String),
 }
 
-impl From<std::io::Error> for HolodeckError {
-    fn from(err: std::io::Error) -> Self {
-        Self::Io(err.to_string())
-    }
-}
-
-impl From<serde_json::Error> for HolodeckError {
-    fn from(err: serde_json::Error) -> Self {
-        Self::Json(err.to_string())
+impl From<isolinear_core::IsolinearError> for HolodeckError {
+    fn from(err: isolinear_core::IsolinearError) -> Self {
+        match err {
+            isolinear_core::IsolinearError::SecurityViolation(s) => Self::SecurityViolation(s),
+            isolinear_core::IsolinearError::Io(e) => Self::Io(e),
+            isolinear_core::IsolinearError::Serialization(e) => Self::Json(e),
+            isolinear_core::IsolinearError::InvalidConfig(s) => Self::InvalidConfig(s),
+            isolinear_core::IsolinearError::NotFound(s) => Self::InvalidConfig(s),
+        }
     }
 }

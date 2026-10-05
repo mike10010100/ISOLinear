@@ -1,6 +1,6 @@
 //! `UPower` D-Bus client providing battery and power state telemetry.
 
-use crate::error::{Result, SensorError};
+use crate::error::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use zbus::zvariant::OwnedObjectPath;
@@ -47,9 +47,7 @@ pub struct PowerClient {
 impl PowerClient {
     /// Creates a new `PowerClient` connected to the system D-Bus.
     pub async fn new() -> Result<Self> {
-        let system_conn = Connection::system()
-            .await
-            .map_err(|e| SensorError::Dbus(format!("Failed to connect to system bus: {e}")))?;
+        let system_conn = Connection::system().await?;
 
         Ok(Self { system_conn })
     }
@@ -109,13 +107,9 @@ impl PowerClient {
                 "EnumerateDevices",
                 &(),
             )
-            .await
-            .map_err(|e| SensorError::Dbus(format!("EnumerateDevices failed: {e}")))?;
+            .await?;
 
-        let (device_paths,): (Vec<OwnedObjectPath>,) = reply
-            .body()
-            .deserialize()
-            .map_err(|e| SensorError::Dbus(format!("Failed to deserialize UPower devices: {e}")))?;
+        let (device_paths,): (Vec<OwnedObjectPath>,) = reply.body().deserialize()?;
 
         let mut devices = Vec::new();
         for dev_path in device_paths {
@@ -137,13 +131,9 @@ impl PowerClient {
                 "GetAll",
                 &("org.freedesktop.UPower.Device"),
             )
-            .await
-            .map_err(|e| SensorError::Dbus(format!("GetAll device properties failed: {e}")))?;
+            .await?;
 
-        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
-            reply.body().deserialize().map_err(|e| {
-                SensorError::Dbus(format!("Failed to deserialize UPower device: {e}"))
-            })?;
+        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) = reply.body().deserialize()?;
 
         let type_code = props
             .get("Type")

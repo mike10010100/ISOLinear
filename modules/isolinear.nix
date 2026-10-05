@@ -1,0 +1,180 @@
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+
+let
+  cfg = config.isolinear;
+in
+{
+  options.isolinear = {
+    enable = lib.mkEnableOption "ISOLinear Agentic Operating System";
+
+    user = {
+      name = lib.mkOption {
+        type = lib.types.str;
+        default = "iso";
+        description = "Primary operator username.";
+      };
+      description = lib.mkOption {
+        type = lib.types.str;
+        default = "ISOLinear Operator";
+        description = "Operator account description.";
+      };
+    };
+
+    storage = {
+      targetDisk = lib.mkOption {
+        type = lib.types.str;
+        default = "/dev/nvme0n1";
+        description = "Primary physical block device for Disko installation.";
+      };
+      luksMapperName = lib.mkOption {
+        type = lib.types.str;
+        default = "cryptroot";
+        description = "Device mapper name for the unlocked LUKS2 volume.";
+      };
+      persistPath = lib.mkOption {
+        type = lib.types.str;
+        default = "/persist";
+        description = "Mountpoint for durable state subvolume.";
+      };
+      retentionDays = lib.mkOption {
+        type = lib.types.int;
+        default = 14;
+        description = "Days to retain archived pre-wipe root subvolumes for forensics.";
+      };
+    };
+
+    services = {
+      sensor-array = {
+        enable = lib.mkEnableOption "ISOLinear Sensor Array MCP Telemetry Daemon";
+        package = lib.mkOption {
+          type = lib.types.package;
+          default = pkgs.sensor-array or (pkgs.callPackage ../pkgs/sensor-array { });
+          description = "The sensor-array package to run.";
+        };
+        socketPath = lib.mkOption {
+          type = lib.types.str;
+          default = "%t/sensor-array.sock";
+          description = "Unix domain socket path for ambient MCP JSON-RPC.";
+        };
+        logLevel = lib.mkOption {
+          type = lib.types.enum [
+            "trace"
+            "debug"
+            "info"
+            "warn"
+            "error"
+          ];
+          default = "info";
+          description = "Daemon tracing log verbosity.";
+        };
+      };
+
+      agent-bridge = {
+        enable = lib.mkEnableOption "ISOLinear Agent Bridge Orchestrator";
+        package = lib.mkOption {
+          type = lib.types.package;
+          default = pkgs.agent-bridge or (pkgs.callPackage ../pkgs/agent-bridge { });
+          description = "The agent-bridge package to run.";
+        };
+        llm = {
+          endpoint = lib.mkOption {
+            type = lib.types.str;
+            default = "http://127.0.0.1:11434";
+            description = "Ollama or OpenAI-compatible API base URL.";
+          };
+          model = lib.mkOption {
+            type = lib.types.str;
+            default = "qwen2.5-coder:latest";
+            description = "Default generative model for multi-turn planning.";
+          };
+          heuristicFallback = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Whether to fall back to deterministic heuristics on LLM offline.";
+          };
+        };
+        speech = {
+          enable = lib.mkEnableOption "Push-to-talk speech recognition";
+          package = lib.mkOption {
+            type = lib.types.package;
+            default = pkgs.whisper-cpp;
+            description = "The whisper-cpp package for speech-to-text transcription.";
+          };
+          modelPath = lib.mkOption {
+            type = lib.types.nullOr lib.types.path;
+            default = null;
+            description = "Path to default GGML model weights for whisper-cli.";
+          };
+          recordDurationSecs = lib.mkOption {
+            type = lib.types.int;
+            default = 5;
+            description = "Push-to-talk recording duration limit in seconds.";
+          };
+        };
+      };
+    };
+
+    programs = {
+      holodeck = {
+        enable = lib.mkEnableOption "ISOLinear Holodeck Execution Engine";
+        package = lib.mkOption {
+          type = lib.types.package;
+          default = pkgs.holodeck or (pkgs.callPackage ../pkgs/holodeck { });
+          description = "The holodeck package to install.";
+        };
+        profiles = lib.mkOption {
+          type = lib.types.attrsOf (
+            lib.types.submodule {
+              options = {
+                network = lib.mkOption {
+                  type = lib.types.bool;
+                  default = false;
+                  description = "Enable outbound network connectivity.";
+                };
+                timeoutSecs = lib.mkOption {
+                  type = lib.types.int;
+                  default = 120;
+                  description = "Maximum execution timeout in seconds.";
+                };
+                allowedDirectories = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [ ];
+                  description = "Explicitly allowlisted workspace paths for this profile.";
+                };
+              };
+            }
+          );
+          default = { };
+          description = "Declarative Bubblewrap execution profiles written to /etc/holodeck/profiles.json.";
+        };
+      };
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    environment.etc."holodeck/profiles.json" = lib.mkIf (cfg.programs.holodeck.profiles != { }) {
+      text = builtins.toJSON cfg.programs.holodeck.profiles;
+      mode = "0644";
+    };
+
+    environment.sessionVariables = lib.mkIf (cfg.services.agent-bridge.speech.modelPath != null) {
+      ISOLINEAR_WHISPER_MODEL = toString cfg.services.agent-bridge.speech.modelPath;
+    };
+
+    environment.etc."isolinear/models/ggml-base.en.bin" = lib.mkIf (cfg.services.agent-bridge.speech.modelPath != null) {
+      source = cfg.services.agent-bridge.speech.modelPath;
+    };
+
+    environment.systemPackages = [
+      cfg.programs.holodeck.package
+      cfg.services.sensor-array.package
+      cfg.services.agent-bridge.package
+    ]
+    ++ lib.optional cfg.services.agent-bridge.speech.enable cfg.services.agent-bridge.speech.package;
+  };
+}

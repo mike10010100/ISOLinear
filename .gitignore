@@ -14,5 +14,6 @@ result-*
 # Build caches & logs
 *.log
 scratch/
+.agents/
 target/
 pkgs/**/target/

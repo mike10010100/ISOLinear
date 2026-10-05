@@ -42,12 +42,8 @@ pub async fn run_stdio(server: Arc<McpServer>, cancel: CancellationToken) -> Res
                                 }
                             };
                             serialized.push('\n');
-                            if let Err(e) = stdout.write_all(serialized.as_bytes()).await {
-                                return Err(SensorError::Io(format!("Failed to write to stdout: {e}")));
-                            }
-                            if let Err(e) = stdout.flush().await {
-                                return Err(SensorError::Io(format!("Failed to flush stdout: {e}")));
-                            }
+                            stdout.write_all(serialized.as_bytes()).await?;
+                            stdout.flush().await?;
                         }
                     }
                     Ok(None) => {
@@ -56,7 +52,7 @@ pub async fn run_stdio(server: Arc<McpServer>, cancel: CancellationToken) -> Res
                     }
                     Err(e) => {
                         error!("Error reading line from stdin: {e}");
-                        return Err(SensorError::Io(e.to_string()));
+                        return Err(SensorError::Io(e));
                     }
                 }
             }
@@ -85,21 +81,16 @@ pub async fn run_socket(
             if meta.file_type().is_socket() {
                 let _ = std::fs::remove_file(&socket_path);
             } else {
-                return Err(SensorError::Io(format!(
+                return Err(SensorError::Io(std::io::Error::other(format!(
                     "Path '{}' exists and is not a Unix domain socket; refusing to overwrite",
                     socket_path.display()
-                )));
+                ))));
             }
         }
     }
 
     if let Some(parent) = socket_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            SensorError::Io(format!(
-                "Failed to create socket directory {}: {e}",
-                parent.display()
-            ))
-        })?;
+        std::fs::create_dir_all(parent)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -107,12 +98,7 @@ pub async fn run_socket(
         }
     }
 
-    let listener = UnixListener::bind(&socket_path).map_err(|e| {
-        SensorError::Io(format!(
-            "Failed to bind Unix socket at {}: {e}",
-            socket_path.display()
-        ))
-    })?;
+    let listener = UnixListener::bind(&socket_path)?;
 
     #[cfg(unix)]
     {

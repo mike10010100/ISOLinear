@@ -22,6 +22,7 @@
 {
   disk ? "/dev/nvme0n1",
   passwordFile ? null,
+  luksMapperName ? "cryptroot",
   ...
 }:
 let
@@ -57,7 +58,7 @@ in
             size = "100%";
             content = {
               type = "luks";
-              name = "cryptroot";
+              name = luksMapperName;
               inherit passwordFile;
               # Prompt for the passphrase interactively at install time if passwordFile is null.
               # To add a keyfile / FIDO2 / TPM unlock, set `settings` and/or

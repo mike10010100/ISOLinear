@@ -52,6 +52,10 @@ enum Commands {
         /// Optional maximum recording duration in seconds.
         #[arg(short, long, default_value_t = 5)]
         duration: u32,
+
+        /// Path to whisper GGML model weights file.
+        #[arg(short, long)]
+        model: Option<std::path::PathBuf>,
     },
     /// Queries the Universal Memory audit trail and event log.
     Timeline {
@@ -169,9 +173,10 @@ async fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
-        Commands::Voice { duration } => {
+        Commands::Voice { duration, model } => {
             let config = agent_bridge::VoiceConfig {
                 max_record_seconds: duration,
+                model_path: model,
                 ..Default::default()
             };
             if let Err(e) = agent_bridge::trigger_voice_command(&config).await {

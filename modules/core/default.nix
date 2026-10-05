@@ -15,6 +15,7 @@
 {
   imports = [
     ./impermanence.nix
+    ../isolinear.nix
   ];
 
   # --- Bootloader & generational timeline (the "Linearity" pillar) ----------

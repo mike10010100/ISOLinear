@@ -47,6 +47,10 @@ enum Commands {
 /// Arguments for `holodeck run`.
 #[derive(Args, Debug)]
 pub struct RunArgs {
+    /// Declarative profile name defined in /etc/holodeck/profiles.json.
+    #[arg(long, value_name = "NAME")]
+    pub profile: Option<String>,
+
     /// Host directory mounted read-write as `/workspace`. If omitted, an ephemeral
     /// directory is allocated on tmpfs and deleted on exit.
     #[arg(short, long, value_name = "DIR")]
@@ -128,6 +132,19 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Commands::Run(args) => {
+            let (profile_network, profile_timeout, profile_rw_binds) =
+                if let Some(ref profile_name) = args.profile {
+                    let prof = holodeck::sandbox::load_profile(profile_name)?;
+                    let binds: Vec<(PathBuf, PathBuf)> = prof
+                        .allowed_directories
+                        .iter()
+                        .map(|d| (PathBuf::from(d), PathBuf::from(d)))
+                        .collect();
+                    (prof.network, prof.timeout_secs, binds)
+                } else {
+                    (false, 120, Vec::new())
+                };
+
             let mut env_map = HashMap::new();
             for item in args.env {
                 if let Some((k, v)) = item.split_once('=') {
@@ -135,14 +152,21 @@ async fn main() -> Result<()> {
                 }
             }
 
+            let network = args.network || profile_network;
+            let timeout_secs = if args.timeout != 120 {
+                args.timeout
+            } else {
+                profile_timeout
+            };
+
             let config = SandboxConfig {
                 workspace: args.workspace,
-                network: args.network,
+                network,
                 env: env_map,
                 ro_binds: Vec::new(),
-                rw_binds: Vec::new(),
+                rw_binds: profile_rw_binds,
                 command: args.command,
-                timeout_secs: args.timeout,
+                timeout_secs,
             };
 
             let output = run_sandbox(config).await?;

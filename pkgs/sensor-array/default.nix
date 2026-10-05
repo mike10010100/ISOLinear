@@ -8,10 +8,11 @@ rustPlatform.buildRustPackage {
   pname = "sensor-array";
   version = "0.1.0";
 
-  src = lib.cleanSource ./.;
+  src = lib.cleanSource ../..;
+  buildAndTestSubdir = "pkgs/sensor-array";
 
   cargoLock = {
-    lockFile = ./Cargo.lock;
+    lockFile = ../../Cargo.lock;
   };
 
   nativeBuildInputs = [

@@ -126,10 +126,43 @@ impl TimelineStore {
         tmp_dir.join("timeline.db")
     }
 
-    /// Opens or initializes the default Universal Memory SQLite database.
+    /// Resolves user XDG state/data directory path.
+    #[must_use]
+    pub fn xdg_fallback_path() -> PathBuf {
+        if let Ok(home) = std::env::var("HOME") {
+            let xdg_data = PathBuf::from(home).join(".local/share/isolinear");
+            let _ = std::fs::create_dir_all(&xdg_data);
+            return xdg_data.join("timeline.db");
+        }
+        let tmp_dir = Path::new("/tmp/isolinear");
+        let _ = std::fs::create_dir_all(tmp_dir);
+        tmp_dir.join("timeline.db")
+    }
+
+    /// Opens or initializes the default Universal Memory SQLite database with resilient fallbacks.
     pub fn open_default() -> Result<Self> {
-        let path = Self::default_db_path();
-        Self::open_at(path)
+        let primary_path = Self::default_db_path();
+        match Self::open_at(&primary_path) {
+            Ok(store) => Ok(store),
+            Err(e) => {
+                tracing::warn!(
+                    "Failed to open primary timeline DB at '{}': {e}. Falling back to user XDG path",
+                    primary_path.display()
+                );
+                let fallback = Self::xdg_fallback_path();
+                match Self::open_at(&fallback) {
+                    Ok(store) => Ok(store),
+                    Err(fallback_err) => {
+                        tracing::warn!(
+                            "Failed to open XDG timeline DB at '{}': {fallback_err}. Falling back to /tmp",
+                            fallback.display()
+                        );
+                        let tmp_path = Path::new("/tmp/isolinear/timeline.db");
+                        Self::open_at(tmp_path)
+                    }
+                }
+            }
+        }
     }
 
     /// Opens or initializes a timeline database at the specified path.
@@ -195,7 +228,7 @@ impl TimelineStore {
         let conn = self
             .conn
             .lock()
-            .map_err(|e| SensorError::Database(format!("Failed to acquire database lock: {e}")))?;
+            .map_err(|e| SensorError::ServiceUnavailable(format!("Failed to acquire database lock: {e}")))?;
 
         let details_str = serde_json::to_string(&entry.details)?;
         let tags_str = entry.tags.join(",");
@@ -228,7 +261,7 @@ impl TimelineStore {
         let conn = self
             .conn
             .lock()
-            .map_err(|e| SensorError::Database(format!("Failed to acquire database lock: {e}")))?;
+            .map_err(|e| SensorError::ServiceUnavailable(format!("Failed to acquire database lock: {e}")))?;
 
         let mut sql = String::from(
             "SELECT id, timestamp, iso_timestamp, event_type, source, action, status, duration_ms, details, tags
@@ -391,5 +424,17 @@ mod tests {
         assert_eq!(search_res[0].id, Some(2));
 
         Ok(())
+    }
+
+    #[test]
+    fn test_xdg_fallback_path() {
+        let path = TimelineStore::xdg_fallback_path();
+        assert!(path.ends_with("timeline.db"));
+    }
+
+    #[test]
+    fn test_open_default_resilience() {
+        let store = TimelineStore::open_default();
+        assert!(store.is_ok());
     }
 }

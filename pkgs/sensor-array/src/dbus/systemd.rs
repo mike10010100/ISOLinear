@@ -76,9 +76,7 @@ type UnitTuple = (
 impl SystemdClient {
     /// Connects to D-Bus and creates a new `SystemdClient`.
     pub async fn new() -> Result<Self> {
-        let system_conn = Connection::system()
-            .await
-            .map_err(|e| SensorError::Dbus(format!("Failed to connect to system bus: {e}")))?;
+        let system_conn = Connection::system().await?;
 
         let session_conn = Connection::session().await.ok();
 
@@ -110,13 +108,9 @@ impl SystemdClient {
                 "ListUnits",
                 &(),
             )
-            .await
-            .map_err(|e| SensorError::Dbus(format!("ListUnits failed: {e}")))?;
+            .await?;
 
-        let (raw_units,): (Vec<UnitTuple>,) = reply
-            .body()
-            .deserialize()
-            .map_err(|e| SensorError::Dbus(format!("Failed to deserialize units: {e}")))?;
+        let (raw_units,): (Vec<UnitTuple>,) = reply.body().deserialize()?;
 
         let units = raw_units
             .into_iter()
@@ -149,13 +143,9 @@ impl SystemdClient {
                 "GetUnit",
                 &(name),
             )
-            .await
-            .map_err(|e| SensorError::Dbus(format!("GetUnit for '{name}' failed: {e}")))?;
+            .await?;
 
-        let (unit_path,): (OwnedObjectPath,) = reply
-            .body()
-            .deserialize()
-            .map_err(|e| SensorError::Dbus(format!("Failed to deserialize unit path: {e}")))?;
+        let (unit_path,): (OwnedObjectPath,) = reply.body().deserialize()?;
 
         let prop_reply = conn
             .call_method(
@@ -165,15 +155,10 @@ impl SystemdClient {
                 "GetAll",
                 &("org.freedesktop.systemd1.Unit"),
             )
-            .await
-            .map_err(|e| {
-                SensorError::Dbus(format!("GetAll properties for '{name}' failed: {e}"))
-            })?;
+            .await?;
 
-        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) = prop_reply
-            .body()
-            .deserialize()
-            .map_err(|e| SensorError::Dbus(format!("Failed to deserialize properties: {e}")))?;
+        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
+            prop_reply.body().deserialize()?;
 
         let get_string_prop = |key: &str| -> String {
             props
@@ -206,13 +191,9 @@ impl SystemdClient {
                 "RestartUnit",
                 &(name, "replace"),
             )
-            .await
-            .map_err(|e| SensorError::Dbus(format!("RestartUnit for '{name}' failed: {e}")))?;
+            .await?;
 
-        let (job_path,): (OwnedObjectPath,) = reply
-            .body()
-            .deserialize()
-            .map_err(|e| SensorError::Dbus(format!("Failed to deserialize job path: {e}")))?;
+        let (job_path,): (OwnedObjectPath,) = reply.body().deserialize()?;
 
         Ok(job_path.as_str().to_string())
     }

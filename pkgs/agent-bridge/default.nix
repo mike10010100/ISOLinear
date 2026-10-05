@@ -8,10 +8,11 @@ rustPlatform.buildRustPackage {
   pname = "agent-bridge";
   version = "0.1.0";
 
-  src = lib.cleanSource ./.;
+  src = lib.cleanSource ../..;
+  buildAndTestSubdir = "pkgs/agent-bridge";
 
   cargoLock = {
-    lockFile = ./Cargo.lock;
+    lockFile = ../../Cargo.lock;
   };
 
   nativeBuildInputs = [

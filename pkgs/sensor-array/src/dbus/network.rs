@@ -1,6 +1,6 @@
 //! `NetworkManager` D-Bus client providing structured network telemetry.
 
-use crate::error::{Result, SensorError};
+use crate::error::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use zbus::zvariant::{OwnedObjectPath, Value};
@@ -91,9 +91,7 @@ pub struct NetworkClient {
 impl NetworkClient {
     /// Creates a new `NetworkClient` connected to the system D-Bus.
     pub async fn new() -> Result<Self> {
-        let system_conn = Connection::system()
-            .await
-            .map_err(|e| SensorError::Dbus(format!("Failed to connect to system bus: {e}")))?;
+        let system_conn = Connection::system().await?;
 
         Ok(Self { system_conn })
     }
@@ -109,15 +107,10 @@ impl NetworkClient {
                 "GetAll",
                 &("org.freedesktop.NetworkManager"),
             )
-            .await
-            .map_err(|e| {
-                SensorError::Dbus(format!("Failed to query NetworkManager properties: {e}"))
-            })?;
+            .await?;
 
-        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) = prop_reply
-            .body()
-            .deserialize()
-            .map_err(|e| SensorError::Dbus(format!("Failed to deserialize NM properties: {e}")))?;
+        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
+            prop_reply.body().deserialize()?;
 
         let connectivity = match props
             .get("Connectivity")
@@ -178,13 +171,10 @@ impl NetworkClient {
                 "GetAll",
                 &("org.freedesktop.NetworkManager.Connection.Active"),
             )
-            .await
-            .map_err(|e| SensorError::Dbus(format!("Failed to query active connection: {e}")))?;
+            .await?;
 
         let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
-            reply.body().deserialize().map_err(|e| {
-                SensorError::Dbus(format!("Failed to deserialize active connection: {e}"))
-            })?;
+            reply.body().deserialize()?;
 
         let id = props
             .get("Id")
@@ -220,13 +210,9 @@ impl NetworkClient {
                 "GetDevices",
                 &(),
             )
-            .await
-            .map_err(|e| SensorError::Dbus(format!("GetDevices failed: {e}")))?;
+            .await?;
 
-        let (device_paths,): (Vec<OwnedObjectPath>,) = reply
-            .body()
-            .deserialize()
-            .map_err(|e| SensorError::Dbus(format!("Failed to deserialize device paths: {e}")))?;
+        let (device_paths,): (Vec<OwnedObjectPath>,) = reply.body().deserialize()?;
 
         let mut devices = Vec::new();
         for dev_path in device_paths {
@@ -251,13 +237,9 @@ impl NetworkClient {
                 "GetAll",
                 &("org.freedesktop.NetworkManager.Device"),
             )
-            .await
-            .map_err(|e| SensorError::Dbus(format!("GetAll device properties failed: {e}")))?;
+            .await?;
 
-        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
-            reply.body().deserialize().map_err(|e| {
-                SensorError::Dbus(format!("Failed to deserialize device props: {e}"))
-            })?;
+        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) = reply.body().deserialize()?;
 
         let interface = props
             .get("Interface")
@@ -342,14 +324,9 @@ impl NetworkClient {
                 "GetAll",
                 &("org.freedesktop.NetworkManager.IP4Config"),
             )
-            .await
-            .map_err(|e| SensorError::Dbus(format!("GetAll IP4Config failed: {e}")))?;
+            .await?;
 
-        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
-            reply
-                .body()
-                .deserialize()
-                .map_err(|e| SensorError::Dbus(format!("Failed to deserialize IP4Config: {e}")))?;
+        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) = reply.body().deserialize()?;
 
         let gateway = props
             .get("Gateway")
@@ -474,13 +451,9 @@ impl NetworkClient {
                 "GetDevices",
                 &(),
             )
-            .await
-            .map_err(|e| SensorError::Dbus(format!("GetDevices failed: {e}")))?;
+            .await?;
 
-        let (device_paths,): (Vec<OwnedObjectPath>,) = reply
-            .body()
-            .deserialize()
-            .map_err(|e| SensorError::Dbus(format!("Failed to deserialize device paths: {e}")))?;
+        let (device_paths,): (Vec<OwnedObjectPath>,) = reply.body().deserialize()?;
 
         for dev_path in device_paths {
             let prop_reply = self

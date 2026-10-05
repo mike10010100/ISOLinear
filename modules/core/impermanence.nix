@@ -13,14 +13,18 @@
   pkgs,
   ...
 }:
+let
+  luksMapper = config.isolinear.storage.luksMapperName or "cryptroot";
+  btrfsDevice = "/dev/disk/by-label/ISOLinear";
+in
 {
   boot.initrd.systemd.services.erase-root = {
     description = "ISOLinear: recreate the ephemeral btrfs root subvolume";
     wantedBy = [ "initrd.target" ];
-    requires = [ "systemd-cryptsetup@cryptroot.service" ];
+    requires = [ "systemd-cryptsetup@${luksMapper}.service" ];
     after = [
-      "systemd-cryptsetup@cryptroot.service"
-      "dev-mapper-cryptroot.device"
+      "systemd-cryptsetup@${luksMapper}.service"
+      "dev-mapper-${luksMapper}.device"
     ];
     before = [ "sysroot.mount" ];
     unitConfig.DefaultDependencies = "no";
@@ -37,7 +41,7 @@
       set -eu
 
       mkdir -p /btrfs_tmp
-      mount -o subvol=/ /dev/mapper/cryptroot /btrfs_tmp
+      mount -o subvol=/ ${btrfsDevice} /btrfs_tmp
 
       if [ -e /btrfs_tmp/root ]; then
         mkdir -p /btrfs_tmp/old_roots
@@ -81,6 +85,7 @@
       "/var/lib/bluetooth"
       "/var/lib/NetworkManager"
       "/var/lib/systemd/coredump"
+      "/var/lib/isolinear"
       "/var/log"
       "/etc/NetworkManager/system-connections"
       "/etc/nixos"

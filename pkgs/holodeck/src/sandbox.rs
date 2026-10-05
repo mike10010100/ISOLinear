@@ -89,151 +89,15 @@ pub fn discover_bwrap() -> Result<PathBuf> {
     ))
 }
 
+pub use isolinear_core::path::{
+    is_temp_path, is_within_allowed_project_dir, validate_workspace_path_str,
+};
+pub use isolinear_core::types::sandbox::{load_profile, load_profile_from_file, ProfileConfig};
+
 /// Validates that a host workspace path strictly resides within allowed workspace roots
 /// and does not expose sensitive host state, user home roots, or hidden dotfiles.
 pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
-    if path.as_os_str().is_empty() {
-        return Err(HolodeckError::SecurityViolation(
-            "Workspace path cannot be empty".to_string(),
-        ));
-    }
-
-    let canonical = if path.exists() {
-        path.canonicalize().map_err(|e| {
-            HolodeckError::SecurityViolation(format!(
-                "Failed to resolve workspace path '{}': {e}",
-                path.display()
-            ))
-        })?
-    } else {
-        // Resolve parent hierarchy to prevent symlink traversal
-        let mut cur = path.to_path_buf();
-        let mut subparts = Vec::new();
-        while !cur.exists() {
-            if let Some(file_name) = cur.file_name() {
-                subparts.push(file_name.to_os_string());
-                if let Some(parent) = cur.parent() {
-                    cur = parent.to_path_buf();
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        let mut resolved = if cur.exists() {
-            cur.canonicalize().map_err(|e| {
-                HolodeckError::SecurityViolation(format!("Failed to resolve ancestor path: {e}"))
-            })?
-        } else {
-            return Err(HolodeckError::SecurityViolation(format!(
-                "Invalid workspace base path: {}",
-                path.display()
-            )));
-        };
-        for part in subparts.into_iter().rev() {
-            resolved.push(part);
-        }
-        resolved
-    };
-
-    // 1. Reject forbidden host roots
-    if canonical == Path::new("/")
-        || canonical == Path::new("/root")
-        || canonical == Path::new("/boot")
-        || canonical == Path::new("/etc")
-        || canonical == Path::new("/sys")
-        || canonical == Path::new("/proc")
-        || canonical == Path::new("/dev")
-        || canonical == Path::new("/run")
-        || canonical == Path::new("/persist")
-        || canonical.starts_with("/persist")
-        || canonical.starts_with("/etc")
-        || canonical.starts_with("/root")
-    {
-        return Err(HolodeckError::SecurityViolation(format!(
-            "Workspace path '{}' is a protected host system path; access denied",
-            canonical.display()
-        )));
-    }
-
-    // 2. Reject sensitive credentials or hidden dotfile components
-    let is_tmp = is_temp_path(&canonical);
-    for component in canonical.components() {
-        if let std::path::Component::Normal(c) = component {
-            let comp_str = c.to_string_lossy();
-            if comp_str == ".ssh"
-                || comp_str == ".gnupg"
-                || comp_str == ".aws"
-                || comp_str == "secrets"
-                || (!is_tmp && comp_str.starts_with('.'))
-                || (is_tmp && comp_str.starts_with('.') && !comp_str.starts_with(".tmp"))
-            {
-                return Err(HolodeckError::SecurityViolation(format!(
-                    "Workspace path '{}' contains sensitive/hidden component '{comp_str}'; access denied",
-                    canonical.display()
-                )));
-            }
-        }
-    }
-
-    // 3. Strict allowlist validation
-    let is_allowed_project = is_within_allowed_project_dir(&canonical);
-
-    if !is_tmp && !is_allowed_project {
-        return Err(HolodeckError::SecurityViolation(format!(
-            "Workspace path '{}' is outside allowed development directories. Workspaces must reside under /tmp or ~/{{workspace, src, git, projects, dev, code}}",
-            canonical.display()
-        )));
-    }
-
-    Ok(canonical)
-}
-
-fn is_temp_path(path: &Path) -> bool {
-    if path.starts_with("/tmp") || path.starts_with("/var/tmp") || path.starts_with("/build") {
-        return true;
-    }
-    let system_temp = std::env::temp_dir();
-    if system_temp != Path::new("/") && path.starts_with(&system_temp) {
-        return true;
-    }
-    if let Some(tmpdir) = std::env::var_os("TMPDIR") {
-        let p = Path::new(&tmpdir);
-        if p != Path::new("/") && path.starts_with(p) {
-            return true;
-        }
-    }
-    false
-}
-
-fn is_within_allowed_project_dir(path: &Path) -> bool {
-    const ALLOWED_SUBDIRS: &[&str] = &["workspace", "src", "git", "projects", "dev", "code"];
-
-    if let Ok(home) = std::env::var("HOME") {
-        let home_path = PathBuf::from(home);
-        if let Ok(rel) = path.strip_prefix(&home_path) {
-            if let Some(first) = rel.components().next() {
-                let first_str = first.as_os_str().to_string_lossy();
-                if ALLOWED_SUBDIRS.iter().any(|&d| d == first_str) {
-                    return true;
-                }
-            }
-        }
-    }
-
-    if let Ok(rel) = path.strip_prefix("/home") {
-        let mut comps = rel.components();
-        let _user = comps.next();
-        if let Some(project_root) = comps.next() {
-            let root_str = project_root.as_os_str().to_string_lossy();
-            if ALLOWED_SUBDIRS.iter().any(|&d| d == root_str) {
-                return true;
-            }
-        }
-    }
-
-    false
+    isolinear_core::path::validate_workspace_path(path).map_err(Into::into)
 }
 
 fn prepare_workspace(workspace: Option<PathBuf>) -> Result<(PathBuf, Option<TempDir>)> {

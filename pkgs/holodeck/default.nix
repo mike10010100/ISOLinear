@@ -9,10 +9,11 @@ rustPlatform.buildRustPackage {
   pname = "holodeck";
   version = "0.1.0";
 
-  src = lib.cleanSource ./.;
+  src = lib.cleanSource ../..;
+  buildAndTestSubdir = "pkgs/holodeck";
 
   cargoLock = {
-    lockFile = ./Cargo.lock;
+    lockFile = ../../Cargo.lock;
   };
 
   nativeBuildInputs = [
