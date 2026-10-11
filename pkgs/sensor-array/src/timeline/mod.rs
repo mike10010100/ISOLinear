@@ -72,6 +72,8 @@ pub struct TimelineEntry {
     pub tags: Vec<String>,
 }
 
+pub mod semantic;
+
 /// Query filter options for retrieving timeline events.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TimelineFilter {
@@ -85,8 +87,10 @@ pub struct TimelineFilter {
     pub status: Option<String>,
     /// If true, restrict results exclusively to failure events.
     pub only_errors: bool,
-    /// Search substring matched against action, tags, or details text.
+    /// Search query matched against action, tags, or details text with FTS5 or semantic intent recall.
     pub search: Option<String>,
+    /// Whether to enable semantic intent expansion and relevance ranking (default: true).
+    pub semantic: Option<bool>,
     /// Maximum number of records to return (defaults to 20, capped at 100).
     pub limit: Option<u32>,
 }
@@ -218,8 +222,50 @@ impl TimelineStore {
              CREATE INDEX IF NOT EXISTS idx_timeline_timestamp ON timeline_events(timestamp DESC);
              CREATE INDEX IF NOT EXISTS idx_timeline_status ON timeline_events(status);
              CREATE INDEX IF NOT EXISTS idx_timeline_action ON timeline_events(action);
-             CREATE INDEX IF NOT EXISTS idx_timeline_event_type ON timeline_events(event_type);",
+             CREATE INDEX IF NOT EXISTS idx_timeline_event_type ON timeline_events(event_type);
+
+             CREATE VIRTUAL TABLE IF NOT EXISTS timeline_events_fts USING fts5(
+                 action,
+                 tags,
+                 details,
+                 content='timeline_events',
+                 content_rowid='id',
+                 tokenize='porter unicode61'
+             );
+
+             CREATE TRIGGER IF NOT EXISTS timeline_events_ai AFTER INSERT ON timeline_events BEGIN
+                 INSERT INTO timeline_events_fts(rowid, action, tags, details)
+                 VALUES (new.id, new.action, new.tags, new.details);
+             END;
+
+             CREATE TRIGGER IF NOT EXISTS timeline_events_ad AFTER DELETE ON timeline_events BEGIN
+                 INSERT INTO timeline_events_fts(timeline_events_fts, rowid, action, tags, details)
+                 VALUES ('delete', old.id, old.action, old.tags, old.details);
+             END;
+
+             CREATE TRIGGER IF NOT EXISTS timeline_events_au AFTER UPDATE ON timeline_events BEGIN
+                 INSERT INTO timeline_events_fts(timeline_events_fts, rowid, action, tags, details)
+                 VALUES ('delete', old.id, old.action, old.tags, old.details);
+                 INSERT INTO timeline_events_fts(rowid, action, tags, details)
+                 VALUES (new.id, new.action, new.tags, new.details);
+             END;",
         )?;
+
+        // Rebuild FTS index if external table has events but FTS index is empty
+        let needs_rebuild: bool = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM timeline_events) > 0 AND (SELECT count(*) FROM timeline_events_fts) == 0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+
+        if needs_rebuild {
+            conn.execute_batch(
+                "INSERT INTO timeline_events_fts(timeline_events_fts) VALUES('rebuild');",
+            )?;
+        }
+
         Ok(())
     }
 
@@ -254,6 +300,145 @@ impl TimelineStore {
         Ok(conn.last_insert_rowid())
     }
 
+    fn query_events_fts(
+        conn: &Connection,
+        filter: &TimelineFilter,
+        fts_query: &str,
+    ) -> Result<Vec<TimelineEntry>> {
+        let mut sql = String::from(
+            "SELECT e.id, e.timestamp, e.iso_timestamp, e.event_type, e.source, e.action, e.status, e.duration_ms, e.details, e.tags
+             FROM timeline_events_fts
+             JOIN timeline_events e ON e.id = timeline_events_fts.rowid
+             WHERE timeline_events_fts MATCH ?",
+        );
+        let mut params: Vec<Box<dyn ToSql>> = vec![Box::new(fts_query.to_string())];
+
+        if let Some(since_secs) = filter.since_seconds_ago {
+            let current = now_epoch_secs();
+            let min_ts = i64::try_from(current.saturating_sub(since_secs)).unwrap_or(0);
+            sql.push_str(" AND e.timestamp >= ?");
+            params.push(Box::new(min_ts));
+        }
+
+        if filter.only_errors {
+            sql.push_str(" AND e.status = 'error'");
+        } else if let Some(ref st) = filter.status {
+            sql.push_str(" AND e.status = ?");
+            params.push(Box::new(st.clone()));
+        }
+
+        if let Some(ref et) = filter.event_type {
+            sql.push_str(" AND e.event_type = ?");
+            params.push(Box::new(et.clone()));
+        }
+
+        if let Some(ref act) = filter.action {
+            sql.push_str(" AND e.action = ?");
+            params.push(Box::new(act.clone()));
+        }
+
+        sql.push_str(
+            " ORDER BY bm25(timeline_events_fts, 5.0, 2.0, 1.0) ASC, e.timestamp DESC, e.id DESC LIMIT ?",
+        );
+        let limit = i64::from(filter.limit.unwrap_or(20).clamp(1, 100));
+        params.push(Box::new(limit));
+
+        let param_refs: Vec<&dyn ToSql> = params.iter().map(|b| &**b).collect();
+        let mut stmt = conn.prepare(&sql)?;
+        parse_timeline_rows(&mut stmt, &param_refs)
+    }
+
+    fn query_events_like(
+        conn: &Connection,
+        filter: &TimelineFilter,
+        search_term: &str,
+    ) -> Result<Vec<TimelineEntry>> {
+        let mut sql = String::from(
+            "SELECT e.id, e.timestamp, e.iso_timestamp, e.event_type, e.source, e.action, e.status, e.duration_ms, e.details, e.tags
+             FROM timeline_events e
+             WHERE (e.details LIKE ? OR e.tags LIKE ? OR e.action LIKE ?)",
+        );
+        let pattern = format!("%{search_term}%");
+        let mut params: Vec<Box<dyn ToSql>> = vec![
+            Box::new(pattern.clone()),
+            Box::new(pattern.clone()),
+            Box::new(pattern),
+        ];
+
+        if let Some(since_secs) = filter.since_seconds_ago {
+            let current = now_epoch_secs();
+            let min_ts = i64::try_from(current.saturating_sub(since_secs)).unwrap_or(0);
+            sql.push_str(" AND e.timestamp >= ?");
+            params.push(Box::new(min_ts));
+        }
+
+        if filter.only_errors {
+            sql.push_str(" AND e.status = 'error'");
+        } else if let Some(ref st) = filter.status {
+            sql.push_str(" AND e.status = ?");
+            params.push(Box::new(st.clone()));
+        }
+
+        if let Some(ref et) = filter.event_type {
+            sql.push_str(" AND e.event_type = ?");
+            params.push(Box::new(et.clone()));
+        }
+
+        if let Some(ref act) = filter.action {
+            sql.push_str(" AND e.action = ?");
+            params.push(Box::new(act.clone()));
+        }
+
+        sql.push_str(" ORDER BY e.timestamp DESC, e.id DESC LIMIT ?");
+        let limit = i64::from(filter.limit.unwrap_or(20).clamp(1, 100));
+        params.push(Box::new(limit));
+
+        let param_refs: Vec<&dyn ToSql> = params.iter().map(|b| &**b).collect();
+        let mut stmt = conn.prepare(&sql)?;
+        parse_timeline_rows(&mut stmt, &param_refs)
+    }
+
+    fn query_events_all(conn: &Connection, filter: &TimelineFilter) -> Result<Vec<TimelineEntry>> {
+        let mut sql = String::from(
+            "SELECT e.id, e.timestamp, e.iso_timestamp, e.event_type, e.source, e.action, e.status, e.duration_ms, e.details, e.tags
+             FROM timeline_events e
+             WHERE 1=1",
+        );
+        let mut params: Vec<Box<dyn ToSql>> = Vec::new();
+
+        if let Some(since_secs) = filter.since_seconds_ago {
+            let current = now_epoch_secs();
+            let min_ts = i64::try_from(current.saturating_sub(since_secs)).unwrap_or(0);
+            sql.push_str(" AND e.timestamp >= ?");
+            params.push(Box::new(min_ts));
+        }
+
+        if filter.only_errors {
+            sql.push_str(" AND e.status = 'error'");
+        } else if let Some(ref st) = filter.status {
+            sql.push_str(" AND e.status = ?");
+            params.push(Box::new(st.clone()));
+        }
+
+        if let Some(ref et) = filter.event_type {
+            sql.push_str(" AND e.event_type = ?");
+            params.push(Box::new(et.clone()));
+        }
+
+        if let Some(ref act) = filter.action {
+            sql.push_str(" AND e.action = ?");
+            params.push(Box::new(act.clone()));
+        }
+
+        sql.push_str(" ORDER BY e.timestamp DESC, e.id DESC LIMIT ?");
+        let limit = i64::from(filter.limit.unwrap_or(20).clamp(1, 100));
+        params.push(Box::new(limit));
+
+        let param_refs: Vec<&dyn ToSql> = params.iter().map(|b| &**b).collect();
+        let mut stmt = conn.prepare(&sql)?;
+        parse_timeline_rows(&mut stmt, &param_refs)
+    }
+
     /// Queries events matching the specified filter criteria ordered newest first.
     #[allow(clippy::significant_drop_tightening)]
     pub fn query_events(&self, filter: &TimelineFilter) -> Result<Vec<TimelineEntry>> {
@@ -261,89 +446,33 @@ impl TimelineStore {
             SensorError::ServiceUnavailable(format!("Failed to acquire database lock: {e}"))
         })?;
 
-        let mut sql = String::from(
-            "SELECT id, timestamp, iso_timestamp, event_type, source, action, status, duration_ms, details, tags
-             FROM timeline_events WHERE 1=1",
-        );
-        let mut params: Vec<Box<dyn ToSql>> = Vec::new();
+        if let Some(search_raw) = filter
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let semantic = filter.semantic.unwrap_or(true);
+            if let Some(fts_expr) = semantic::build_fts_query(search_raw, semantic) {
+                match Self::query_events_fts(&conn, filter, &fts_expr) {
+                    Ok(results) if !results.is_empty() => return Ok(results),
+                    Ok(_) => {
+                        tracing::debug!(
+                            "FTS5 query yielded 0 results; falling back to substring LIKE search"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "FTS5 query failed ({e}); falling back to substring LIKE search"
+                        );
+                    }
+                }
+            }
 
-        if let Some(since_secs) = filter.since_seconds_ago {
-            let current = now_epoch_secs();
-            let min_ts = i64::try_from(current.saturating_sub(since_secs)).unwrap_or(0);
-            sql.push_str(" AND timestamp >= ?");
-            params.push(Box::new(min_ts));
+            Self::query_events_like(&conn, filter, search_raw)
+        } else {
+            Self::query_events_all(&conn, filter)
         }
-
-        if filter.only_errors {
-            sql.push_str(" AND status = 'error'");
-        } else if let Some(ref st) = filter.status {
-            sql.push_str(" AND status = ?");
-            params.push(Box::new(st.clone()));
-        }
-
-        if let Some(ref et) = filter.event_type {
-            sql.push_str(" AND event_type = ?");
-            params.push(Box::new(et.clone()));
-        }
-
-        if let Some(ref act) = filter.action {
-            sql.push_str(" AND action = ?");
-            params.push(Box::new(act.clone()));
-        }
-
-        if let Some(ref search) = filter.search {
-            sql.push_str(" AND (details LIKE ? OR tags LIKE ? OR action LIKE ?)");
-            let pattern = format!("%{search}%");
-            params.push(Box::new(pattern.clone()));
-            params.push(Box::new(pattern.clone()));
-            params.push(Box::new(pattern));
-        }
-
-        sql.push_str(" ORDER BY timestamp DESC, id DESC LIMIT ?");
-        let limit = i64::from(filter.limit.unwrap_or(20).clamp(1, 100));
-        params.push(Box::new(limit));
-
-        let param_refs: Vec<&dyn ToSql> = params.iter().map(|b| &**b).collect();
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(param_refs), |row| {
-            let id: i64 = row.get(0)?;
-            let ts: i64 = row.get(1)?;
-            let iso_ts: String = row.get(2)?;
-            let event_type: String = row.get(3)?;
-            let source: String = row.get(4)?;
-            let action: String = row.get(5)?;
-            let status: String = row.get(6)?;
-            let dur: Option<i64> = row.get(7)?;
-            let details_raw: String = row.get(8)?;
-            let tags_raw: String = row.get(9)?;
-
-            let details = serde_json::from_str(&details_raw).unwrap_or(Value::String(details_raw));
-            let tags = tags_raw
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect();
-
-            Ok(TimelineEntry {
-                id: Some(id),
-                timestamp: u64::try_from(ts.max(0)).unwrap_or(0),
-                iso_timestamp: iso_ts,
-                event_type,
-                source,
-                action,
-                status,
-                duration_ms: dur.map(|d| u64::try_from(d.max(0)).unwrap_or(0)),
-                details,
-                tags,
-            })
-        })?;
-
-        let mut results = Vec::new();
-        for r in rows {
-            results.push(r?);
-        }
-        Ok(results)
     }
 
     /// Queries the most recent system or tool failures.
@@ -356,10 +485,133 @@ impl TimelineStore {
     }
 }
 
+fn parse_timeline_rows(
+    stmt: &mut rusqlite::Statement<'_>,
+    params: &[&dyn ToSql],
+) -> Result<Vec<TimelineEntry>> {
+    let rows = stmt.query_map(params_from_iter(params.iter().copied()), |row| {
+        let id: i64 = row.get(0)?;
+        let ts: i64 = row.get(1)?;
+        let iso_ts: String = row.get(2)?;
+        let event_type: String = row.get(3)?;
+        let source: String = row.get(4)?;
+        let action: String = row.get(5)?;
+        let status: String = row.get(6)?;
+        let dur: Option<i64> = row.get(7)?;
+        let details_raw: String = row.get(8)?;
+        let tags_raw: String = row.get(9)?;
+
+        let details = serde_json::from_str(&details_raw).unwrap_or(Value::String(details_raw));
+        let tags = tags_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+
+        Ok(TimelineEntry {
+            id: Some(id),
+            timestamp: u64::try_from(ts.max(0)).unwrap_or(0),
+            iso_timestamp: iso_ts,
+            event_type,
+            source,
+            action,
+            status,
+            duration_ms: dur.map(|d| u64::try_from(d.max(0)).unwrap_or(0)),
+            details,
+            tags,
+        })
+    })?;
+
+    let mut results = Vec::new();
+    for r in rows {
+        results.push(r?);
+    }
+    Ok(results)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn test_fts5_support() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE timeline_events (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 action TEXT NOT NULL,
+                 tags TEXT NOT NULL,
+                 details TEXT NOT NULL
+             );
+
+             CREATE VIRTUAL TABLE timeline_events_fts USING fts5(
+                 action,
+                 tags,
+                 details,
+                 content='timeline_events',
+                 content_rowid='id',
+                 tokenize='porter unicode61'
+             );
+
+             CREATE TRIGGER timeline_events_ai AFTER INSERT ON timeline_events BEGIN
+                 INSERT INTO timeline_events_fts(rowid, action, tags, details)
+                 VALUES (new.id, new.action, new.tags, new.details);
+             END;
+
+             INSERT INTO timeline_events (action, tags, details)
+             VALUES ('compile_code', 'cargo,build', 'compilation failed with exit code 101');
+
+             INSERT INTO timeline_events (action, tags, details)
+             VALUES ('network_connect', 'wifi,wlan0', 'interface wlan0 deauthenticated');",
+        )?;
+
+        // Test Porter stemming: 'failing' matches 'failed'
+        let mut stmt = conn.prepare(
+            "SELECT rowid FROM timeline_events_fts WHERE timeline_events_fts MATCH 'failing'",
+        )?;
+        let mut rows = stmt.query([])?;
+        let first_id: i64 = rows
+            .next()?
+            .ok_or_else(|| SensorError::InvalidRequest("Missing expected row".to_string()))?
+            .get(0)?;
+        assert_eq!(first_id, 1);
+
+        // Test phrase / OR query
+        let query = "\"build failure\" OR (\"build\" AND \"failure\") OR \"exit code 101\"";
+        let mut stmt = conn.prepare(
+            "SELECT rowid, bm25(timeline_events_fts, 5.0, 2.0, 1.0) AS rank
+             FROM timeline_events_fts
+             WHERE timeline_events_fts MATCH ?
+             ORDER BY rank ASC",
+        )?;
+        let mut rows = stmt.query([query])?;
+        let second_id: i64 = rows
+            .next()?
+            .ok_or_else(|| SensorError::InvalidRequest("Missing expected row".to_string()))?
+            .get(0)?;
+        assert_eq!(second_id, 1); // Row 1 matches exit code 101!
+        drop(rows);
+
+        // Test JOIN with timeline_events and BM25 ranking
+        let join_sql = "SELECT e.id, e.action, e.tags, e.details
+             FROM timeline_events_fts
+             JOIN timeline_events e ON e.id = timeline_events_fts.rowid
+             WHERE timeline_events_fts MATCH ?
+             ORDER BY bm25(timeline_events_fts, 5.0, 2.0, 1.0) ASC, e.id DESC
+             LIMIT 10";
+        let mut stmt = conn.prepare(join_sql)?;
+        let mut rows = stmt.query(["\"exit code 101\""])?;
+        let matched_id: i64 = rows
+            .next()?
+            .ok_or_else(|| SensorError::InvalidRequest("Missing expected row".to_string()))?
+            .get(0)?;
+        assert_eq!(matched_id, 1);
+        drop(rows);
+
+        Ok(())
+    }
 
     #[test]
     fn test_iso_timestamp_formatting() {

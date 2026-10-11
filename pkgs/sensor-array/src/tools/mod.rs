@@ -463,6 +463,7 @@ impl ToolRegistry {
             action: args.get("action").and_then(Value::as_str).map(String::from),
             status: args.get("status").and_then(Value::as_str).map(String::from),
             search: args.get("search").and_then(Value::as_str).map(String::from),
+            semantic: args.get("semantic").and_then(Value::as_bool),
             limit: args
                 .get("limit")
                 .and_then(Value::as_u64)
@@ -848,7 +849,11 @@ fn timeline_tools() -> Vec<Tool> {
                     },
                     "search": {
                         "type": "string",
-                        "description": "Substring search within event details, arguments, or error logs"
+                        "description": "Semantic intent or full-text search across event action, tags, and details (e.g. 'build failure', 'network disconnect')"
+                    },
+                    "semantic": {
+                        "type": "boolean",
+                        "description": "Enable semantic intent expansion and BM25 relevance ranking (default: true)"
                     },
                     "limit": {
                         "type": "integer",
