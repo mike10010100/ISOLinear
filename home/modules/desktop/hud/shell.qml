@@ -15,6 +15,9 @@ ShellRoot {
     property string thoughtText: ""
     property string responseText: ""
     property var toolEvents: []
+    property var actionCards: []
+    property string pendingAction: ""
+    property string pendingTarget: ""
 
     // Telemetry state
     property string telNetState: "nominal"
@@ -134,16 +137,70 @@ ShellRoot {
         }
     }
 
+    // --- Action Card Execution Process --------------------------------------
+    Process {
+        id: applyProc
+        command: ["isolinear-agent", "apply", "--action", root.pendingAction, "--target", root.pendingTarget]
+        running: false
+
+        stdout: SplitParser {
+            onRead: message => {
+                try {
+                    var evt = JSON.parse(message);
+                    root.handleAgentEvent(evt);
+                } catch (e) {
+                    // Non-JSON chunk
+                }
+            }
+        }
+
+        onExited: (exitCode, exitStatus) => {
+            if (root.agentState === "executing" || root.agentState === "thinking") {
+                root.agentState = "done";
+            }
+        }
+    }
+
+    function executeCardAction(card: var): void {
+        if (!card || !card.action) return;
+        root.pendingAction = card.action;
+        root.pendingTarget = card.target || "";
+        root.agentState = "executing";
+        applyProc.running = true;
+
+        var list = root.actionCards.slice();
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].title === card.title) {
+                list[i].applied = true;
+            }
+        }
+        root.actionCards = list;
+    }
+
+    function discardCard(card: var): void {
+        if (!card) return;
+        var list = root.actionCards.slice();
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].title === card.title) {
+                list[i].discarded = true;
+            }
+        }
+        root.actionCards = list;
+    }
+
     function runPrompt(p: string): void {
         var trimmed = p.trim();
         if (trimmed.length === 0) return;
-        if (agentProc.running) return;
+        if (agentProc.running || applyProc.running) return;
 
         root.currentPrompt = trimmed;
         root.agentState = "thinking";
         root.thoughtText = "";
         root.responseText = "";
         root.toolEvents = [];
+        root.actionCards = [];
+        root.pendingAction = "";
+        root.pendingTarget = "";
 
         agentProc.running = true;
     }
@@ -179,6 +236,23 @@ ShellRoot {
                     }
                 }
                 root.toolEvents = list;
+                break;
+
+            case "card":
+                var cards = root.actionCards.slice();
+                cards.push({
+                    category: evt.category || "system_proposal",
+                    title: evt.title || "Action Proposal",
+                    summary: evt.summary || "",
+                    diff: evt.diff || "",
+                    status: evt.status || "unverified",
+                    action: evt.action || "",
+                    action_label: evt.action_label || "Apply",
+                    target: evt.target || "",
+                    applied: false,
+                    discarded: false
+                });
+                root.actionCards = cards;
                 break;
 
             case "token":
@@ -399,6 +473,8 @@ ShellRoot {
                                         "Check battery discharge and power",
                                         "Show failed systemd units and logs",
                                         "Query Hyprland windows & workspaces",
+                                        "Enable Ollama LLM service with ROCm",
+                                        "Pull down PR and test in isolated worktree",
                                         "Simulate system update in MicroVM",
                                         "Why did my build fail?",
                                         "Show Universal Memory audit timeline",
@@ -550,6 +626,239 @@ ShellRoot {
                             }
                         }
 
+                        // Interactive Action & Diff Cards (PRD Scenarios A & B)
+                        Repeater {
+                            model: root.actionCards
+
+                            Rectangle {
+                                id: cardItem
+                                visible: !modelData.discarded
+                                Layout.fillWidth: true
+                                implicitHeight: cardCol.implicitHeight + 20
+                                radius: 8
+                                color: "#0d0f18"
+                                border.color: modelData.applied ? "#2ea043" : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b")
+                                border.width: 1.5
+
+                                ColumnLayout {
+                                    id: cardCol
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    spacing: 8
+
+                                    // Card Header
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        Rectangle {
+                                            width: 8
+                                            height: 8
+                                            radius: 4
+                                            color: modelData.applied ? "#2ea043" : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b")
+                                        }
+
+                                        Text {
+                                            text: modelData.category === "diff_inspector" ? "◆ EPHEMERAL WORKTREE // PATCH DIFF" : "◆ PROPOSED SYSTEM MODIFICATION"
+                                            font.family: "JetBrains Mono"
+                                            font.pixelSize: 10
+                                            font.bold: true
+                                            color: modelData.category === "diff_inspector" ? "#a371f7" : "#00e5ff"
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+
+                                        // Target Pill
+                                        Rectangle {
+                                            visible: modelData.target && modelData.target.length > 0
+                                            height: 20
+                                            width: targetText.implicitWidth + 12
+                                            radius: 4
+                                            color: "#161924"
+                                            border.color: "#1f2434"
+
+                                            Text {
+                                                id: targetText
+                                                anchors.centerIn: parent
+                                                text: modelData.target
+                                                font.family: "JetBrains Mono"
+                                                font.pixelSize: 9
+                                                color: "#8b949e"
+                                            }
+                                        }
+
+                                        // Status Pill
+                                        Rectangle {
+                                            height: 20
+                                            width: statusText.implicitWidth + 12
+                                            radius: 4
+                                            color: modelData.applied ? "#122a1b" : (modelData.status === "passed" || modelData.status === "verified" ? "#0e2b33" : "#2a1215")
+                                            border.color: modelData.applied ? "#2ea043" : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b")
+
+                                            Text {
+                                                id: statusText
+                                                anchors.centerIn: parent
+                                                text: modelData.applied ? "✓ APPLIED" : modelData.status.toUpperCase()
+                                                font.family: "JetBrains Mono"
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                                color: modelData.applied ? "#2ea043" : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b")
+                                            }
+                                        }
+                                    }
+
+                                    // Title
+                                    Text {
+                                        text: modelData.title
+                                        font.family: "JetBrains Mono"
+                                        font.pixelSize: 13
+                                        font.bold: true
+                                        color: "#e6edf3"
+                                    }
+
+                                    // Summary
+                                    Text {
+                                        text: modelData.summary
+                                        font.family: "Inter"
+                                        font.pixelSize: 12
+                                        color: "#8b949e"
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    // Diff / Code Inspector Viewport
+                                    Rectangle {
+                                        visible: modelData.diff && modelData.diff.length > 0
+                                        Layout.fillWidth: true
+                                        implicitHeight: diffBoxCol.implicitHeight + 16
+                                        radius: 6
+                                        color: "#06070a"
+                                        border.color: "#1c2132"
+                                        clip: true
+
+                                        ColumnLayout {
+                                            id: diffBoxCol
+                                            anchors.fill: parent
+                                            anchors.margins: 8
+                                            spacing: 2
+
+                                            Text {
+                                                text: "DIFF VIEWPORT // UNIFIED"
+                                                font.family: "JetBrains Mono"
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                                color: "#484f58"
+                                            }
+
+                                            Repeater {
+                                                model: modelData.diff ? modelData.diff.split("\n") : []
+
+                                                Rectangle {
+                                                    Layout.fillWidth: true
+                                                    implicitHeight: diffLine.implicitHeight + 2
+                                                    color: modelData.indexOf("+") === 0 && modelData.indexOf("+++") !== 0 ? "#0d2616" :
+                                                           (modelData.indexOf("-") === 0 && modelData.indexOf("---") !== 0 ? "#281014" : "transparent")
+
+                                                    Text {
+                                                        id: diffLine
+                                                        anchors.left: parent.left
+                                                        anchors.right: parent.right
+                                                        anchors.leftMargin: 4
+                                                        text: modelData
+                                                        font.family: "JetBrains Mono"
+                                                        font.pixelSize: 11
+                                                        color: modelData.indexOf("+") === 0 && modelData.indexOf("+++") !== 0 ? "#3fb950" :
+                                                               (modelData.indexOf("-") === 0 && modelData.indexOf("---") !== 0 ? "#ff7b72" :
+                                                               (modelData.indexOf("@@") === 0 ? "#a371f7" :
+                                                               (modelData.indexOf("---") === 0 || modelData.indexOf("+++") === 0 ? "#79c0ff" : "#8b949e")))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Action Buttons Row (Interactive Confirmation)
+                                    RowLayout {
+                                        visible: !modelData.applied && modelData.action && modelData.action.length > 0
+                                        Layout.fillWidth: true
+                                        spacing: 10
+
+                                        Rectangle {
+                                            height: 32
+                                            width: applyBtnText.implicitWidth + 24
+                                            radius: 6
+                                            color: applyBtnMouse.containsMouse ? "#38efff" : "#00e5ff"
+
+                                            Text {
+                                                id: applyBtnText
+                                                anchors.centerIn: parent
+                                                text: modelData.action_label || "Apply"
+                                                font.family: "JetBrains Mono"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                                color: "#0a0b10"
+                                            }
+
+                                            MouseArea {
+                                                id: applyBtnMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    root.executeCardAction(modelData);
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            height: 32
+                                            width: discardBtnText.implicitWidth + 24
+                                            radius: 6
+                                            color: discardBtnMouse.containsMouse ? "#26151a" : "#161922"
+                                            border.color: discardBtnMouse.containsMouse ? "#ff4b4b" : "#1c2132"
+
+                                            Text {
+                                                id: discardBtnText
+                                                anchors.centerIn: parent
+                                                text: "Discard"
+                                                font.family: "JetBrains Mono"
+                                                font.pixelSize: 11
+                                                color: discardBtnMouse.containsMouse ? "#ff7b72" : "#8b949e"
+                                            }
+
+                                            MouseArea {
+                                                id: discardBtnMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    root.discardCard(modelData);
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Applied Confirmation Banner
+                                    Rectangle {
+                                        visible: modelData.applied
+                                        Layout.fillWidth: true
+                                        height: 30
+                                        radius: 4
+                                        color: "#122a1b"
+                                        border.color: "#2ea043"
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "✓ Action executed: modification applied live with host inviolability intact."
+                                            font.family: "JetBrains Mono"
+                                            font.pixelSize: 11
+                                            color: "#3fb950"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // Agent Response Output
                         Rectangle {
                             visible: root.responseText.length > 0
@@ -624,6 +933,13 @@ ShellRoot {
                             Keys.onReturnPressed: {
                                 if (inputField.text.trim().length > 0) {
                                     root.runPrompt(inputField.text);
+                                } else {
+                                    for (var i = 0; i < root.actionCards.length; i++) {
+                                        if (!root.actionCards[i].applied && !root.actionCards[i].discarded && root.actionCards[i].action) {
+                                            root.executeCardAction(root.actionCards[i]);
+                                            break;
+                                        }
+                                    }
                                 }
                             }
 
@@ -655,6 +971,13 @@ ShellRoot {
                                 onClicked: {
                                     if (inputField.text.trim().length > 0) {
                                         root.runPrompt(inputField.text);
+                                    } else {
+                                        for (var i = 0; i < root.actionCards.length; i++) {
+                                            if (!root.actionCards[i].applied && !root.actionCards[i].discarded && root.actionCards[i].action) {
+                                                root.executeCardAction(root.actionCards[i]);
+                                                break;
+                                            }
+                                        }
                                     }
                                 }
                             }
