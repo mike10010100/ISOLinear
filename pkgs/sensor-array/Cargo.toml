@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 isolinear-core = { path = "../isolinear-core" }
+holodeck = { path = "../holodeck" }
 tokio.workspace = true
 tokio-util.workspace = true
 zbus.workspace = true

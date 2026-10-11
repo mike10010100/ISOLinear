@@ -95,7 +95,10 @@ fn test_symlink_traversal_to_etc_and_sensitive_dirs_rejected() {
     ];
 
     for target in targets {
-        let link_name = format!("link_to_{}", target.trim_start_matches('/').replace('/', "_"));
+        let link_name = format!(
+            "link_to_{}",
+            target.trim_start_matches('/').replace('/', "_")
+        );
         let link_path = temp.path().join(&link_name);
         let _ = std::os::unix::fs::symlink(target, &link_path);
 

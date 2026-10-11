@@ -53,8 +53,8 @@ impl From<isolinear_core::IsolinearError> for HolodeckError {
             isolinear_core::IsolinearError::SecurityViolation(s) => Self::SecurityViolation(s),
             isolinear_core::IsolinearError::Io(e) => Self::Io(e),
             isolinear_core::IsolinearError::Serialization(e) => Self::Json(e),
-            isolinear_core::IsolinearError::InvalidConfig(s) => Self::InvalidConfig(s),
-            isolinear_core::IsolinearError::NotFound(s) => Self::InvalidConfig(s),
+            isolinear_core::IsolinearError::InvalidConfig(s)
+            | isolinear_core::IsolinearError::NotFound(s) => Self::InvalidConfig(s),
         }
     }
 }

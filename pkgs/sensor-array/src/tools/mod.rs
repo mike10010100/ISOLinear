@@ -247,8 +247,13 @@ impl ToolRegistry {
     }
 
     async fn handle_audio_set_volume(&self, args: Value) -> Result<CallToolResult> {
+        let player = args.get("player").and_then(Value::as_str);
         if let Some(vol) = args.get("volume").and_then(Value::as_f64) {
-            self.media.set_volume(vol).await?;
+            if let Some(p) = player {
+                self.media.set_player_volume(Some(p), vol).await?;
+            } else {
+                self.media.set_volume(vol).await?;
+            }
         }
         if let Some(mute) = args.get("mute").and_then(Value::as_bool) {
             self.media.set_mute(mute).await?;
@@ -324,25 +329,21 @@ impl ToolRegistry {
             let arg_str = v.as_str().ok_or_else(|| {
                 SensorError::InvalidRequest(format!("Command argument must be a string, got: {v}"))
             })?;
-            command_args.push(arg_str);
+            command_args.push(arg_str.to_string());
         }
 
-        let holodeck_bin = find_holodeck_bin();
-        let mut cmd = tokio::process::Command::new(&holodeck_bin);
-        cmd.arg("run");
-        cmd.arg("--json");
+        let workspace = if let Some(ws) = args.get("workspace").and_then(Value::as_str) {
+            Some(validate_workspace_path_str(ws)?)
+        } else {
+            None
+        };
 
-        if let Some(ws) = args.get("workspace").and_then(Value::as_str) {
-            let canonical = validate_workspace_path_str(ws)?;
-            cmd.arg("--workspace").arg(canonical);
-        }
+        let network = args
+            .get("network")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
-        if let Some(net) = args.get("network").and_then(Value::as_bool) {
-            if net {
-                cmd.arg("--network");
-            }
-        }
-
+        let mut env = std::collections::HashMap::new();
         if let Some(env_obj) = args.get("env").and_then(Value::as_object) {
             for (k, v) in env_obj {
                 if !is_valid_env_key(k) {
@@ -351,44 +352,40 @@ impl ToolRegistry {
                     )));
                 }
                 if let Some(val_str) = v.as_str() {
-                    cmd.arg("--env").arg(format!("{k}={val_str}"));
+                    env.insert(k.clone(), val_str.to_string());
                 }
             }
         }
 
-        cmd.arg("--");
-        for arg in command_args {
-            cmd.arg(arg);
-        }
-
-        let timeout_duration = std::time::Duration::from_secs(120);
-        let output = match tokio::time::timeout(timeout_duration, cmd.output()).await {
-            Ok(Ok(out)) => out,
-            Ok(Err(e)) => {
-                return Err(SensorError::ServiceUnavailable(format!(
-                    "Failed to execute holodeck binary ({}): {e}",
-                    holodeck_bin.display()
-                )));
-            }
-            Err(_) => {
-                return Ok(CallToolResult::error(
-                    "Holodeck execution timed out after 120 seconds".to_string(),
-                ));
-            }
+        let sandbox_cfg = holodeck::SandboxConfig {
+            workspace,
+            network,
+            env,
+            ro_binds: Vec::new(),
+            rw_binds: Vec::new(),
+            command: command_args,
+            timeout_secs: 120,
         };
 
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-        if !output.status.success() {
-            let err_msg = if stdout.is_empty() { stderr } else { stdout };
-            return Ok(CallToolResult::error(format!(
-                "Holodeck execution failed (exit code {}): {err_msg}",
-                output.status.code().unwrap_or(-1)
-            )));
+        match holodeck::run_sandbox(sandbox_cfg).await {
+            Ok(output) => {
+                if output.exit_code != 0 {
+                    let err_msg = if output.stdout.is_empty() {
+                        output.stderr
+                    } else {
+                        output.stdout
+                    };
+                    return Ok(CallToolResult::error(format!(
+                        "Holodeck execution failed (exit code {}): {err_msg}",
+                        output.exit_code
+                    )));
+                }
+                Ok(CallToolResult::success(output.stdout))
+            }
+            Err(e) => Ok(CallToolResult::error(format!(
+                "Holodeck execution failed: {e}"
+            ))),
         }
-
-        Ok(CallToolResult::success(stdout))
     }
 
     async fn handle_holodeck_test_vm(&self, args: Value) -> Result<CallToolResult> {
@@ -402,42 +399,24 @@ impl ToolRegistry {
             .and_then(Value::as_u64)
             .unwrap_or(60);
 
-        let holodeck_bin = find_holodeck_bin();
-        let mut cmd = tokio::process::Command::new(&holodeck_bin);
-        cmd.arg("test-vm");
-        cmd.arg("--flake").arg(flake_ref);
-        cmd.arg("--timeout").arg(timeout_secs.to_string());
-        cmd.arg("--json");
-
-        let total_timeout = std::time::Duration::from_secs(timeout_secs.saturating_add(300));
-        let output = match tokio::time::timeout(total_timeout, cmd.output()).await {
-            Ok(Ok(out)) => out,
-            Ok(Err(e)) => {
-                return Err(SensorError::ServiceUnavailable(format!(
-                    "Failed to execute holodeck binary ({}): {e}",
-                    holodeck_bin.display()
-                )));
-            }
-            Err(_) => {
-                return Ok(CallToolResult::error(format!(
-                    "Holodeck test-vm timed out after {} seconds",
-                    total_timeout.as_secs()
-                )));
-            }
+        let vm_cfg = holodeck::VmTestConfig {
+            flake_ref: flake_ref.to_string(),
+            timeout_secs,
         };
 
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-        if !output.status.success() {
-            let err_msg = if stdout.is_empty() { stderr } else { stdout };
-            return Ok(CallToolResult::error(format!(
-                "Holodeck test-vm failed (exit code {}): {err_msg}",
-                output.status.code().unwrap_or(-1)
-            )));
+        match holodeck::simulate_vm(vm_cfg).await {
+            Ok(test_result) => {
+                let json_str = serde_json::to_string_pretty(&test_result)?;
+                if test_result.passed {
+                    Ok(CallToolResult::success(json_str))
+                } else {
+                    Ok(CallToolResult::error(json_str))
+                }
+            }
+            Err(e) => Ok(CallToolResult::error(format!(
+                "Holodeck test-vm failed: {e}"
+            ))),
         }
-
-        Ok(CallToolResult::success(stdout))
     }
 
     async fn handle_timeline_query(&self, args: Value) -> Result<CallToolResult> {
@@ -533,25 +512,6 @@ fn is_valid_env_key(key: &str) -> bool {
 fn validate_workspace_path_str(ws: &str) -> Result<std::path::PathBuf> {
     isolinear_core::path::validate_workspace_path(std::path::Path::new(ws))
         .map_err(|e| SensorError::InvalidRequest(e.to_string()))
-}
-
-fn find_holodeck_bin() -> std::path::PathBuf {
-    if let Ok(path) = std::env::var("HOLODECK_BIN") {
-        return std::path::PathBuf::from(path);
-    }
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("holodeck");
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
-    }
-    let fallback = std::path::PathBuf::from("/run/current-system/sw/bin/holodeck");
-    if fallback.exists() {
-        return fallback;
-    }
-    std::path::PathBuf::from("holodeck")
 }
 
 fn systemd_tools() -> Vec<Tool> {
@@ -687,7 +647,7 @@ fn audio_tools() -> Vec<Tool> {
         },
         Tool {
             name: "audio_set_volume".to_string(),
-            description: "Set volume level (0.0 to 1.5) or mute state for the default PipeWire audio sink."
+            description: "Set volume level (0.0 to 1.5) or mute state for the default PipeWire audio sink, or adjust player volume directly over D-Bus."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -699,6 +659,10 @@ fn audio_tools() -> Vec<Tool> {
                     "mute": {
                         "type": "boolean",
                         "description": "Whether to mute (true) or unmute (false) the audio output"
+                    },
+                    "player": {
+                        "type": "string",
+                        "description": "Optional MPRIS player name (e.g. 'spotify', 'firefox') to adjust player volume directly over D-Bus instead of global sink volume"
                     }
                 }
             }),

@@ -3,6 +3,7 @@
 use crate::error::{Result, SensorError};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use zbus::zvariant::OwnedObjectPath;
 use zbus::Connection;
 
@@ -198,7 +199,119 @@ impl SystemdClient {
         Ok(job_path.as_str().to_string())
     }
 
+    /// Queries systemd via D-Bus for unit execution diagnostics and failure details.
+    /// Provides pure D-Bus telemetry when journalctl is unavailable or logs are restricted.
+    pub async fn get_unit_diagnostics(
+        &self,
+        scope: SystemdScope,
+        name: &str,
+    ) -> Result<Vec<String>> {
+        let conn = self.get_conn(scope)?;
+
+        let reply = conn
+            .call_method(
+                Some("org.freedesktop.systemd1"),
+                "/org/freedesktop/systemd1",
+                Some("org.freedesktop.systemd1.Manager"),
+                "GetUnit",
+                &(name),
+            )
+            .await?;
+
+        let (unit_path,): (OwnedObjectPath,) = reply.body().deserialize()?;
+
+        // Query org.freedesktop.systemd1.Unit properties
+        let prop_reply = conn
+            .call_method(
+                Some("org.freedesktop.systemd1"),
+                unit_path.as_str(),
+                Some("org.freedesktop.DBus.Properties"),
+                "GetAll",
+                &("org.freedesktop.systemd1.Unit"),
+            )
+            .await?;
+
+        let (unit_props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
+            prop_reply.body().deserialize()?;
+
+        let mut lines = Vec::new();
+        let active_state = unit_props
+            .get("ActiveState")
+            .and_then(|v| <&str>::try_from(v).ok())
+            .unwrap_or("unknown");
+        let sub_state = unit_props
+            .get("SubState")
+            .and_then(|v| <&str>::try_from(v).ok())
+            .unwrap_or("unknown");
+        let load_state = unit_props
+            .get("LoadState")
+            .and_then(|v| <&str>::try_from(v).ok())
+            .unwrap_or("unknown");
+        let description = unit_props
+            .get("Description")
+            .and_then(|v| <&str>::try_from(v).ok())
+            .unwrap_or("");
+
+        lines.push(format!(
+            "[systemd D-Bus] Unit '{name}' ({description}): ActiveState={active_state}, SubState={sub_state}, LoadState={load_state}"
+        ));
+
+        // Query org.freedesktop.systemd1.Service properties if it's a service
+        if name.ends_with(".service") {
+            let svc_reply = conn
+                .call_method(
+                    Some("org.freedesktop.systemd1"),
+                    unit_path.as_str(),
+                    Some("org.freedesktop.DBus.Properties"),
+                    "GetAll",
+                    &("org.freedesktop.systemd1.Service"),
+                )
+                .await;
+
+            if let Ok(reply) = svc_reply {
+                if let Ok((svc_props,)) = reply
+                    .body()
+                    .deserialize::<(HashMap<String, zbus::zvariant::OwnedValue>,)>()
+                {
+                    let result = svc_props
+                        .get("Result")
+                        .and_then(|v| <&str>::try_from(v).ok())
+                        .unwrap_or("unknown");
+                    let clean_result = svc_props
+                        .get("CleanResult")
+                        .and_then(|v| <&str>::try_from(v).ok())
+                        .unwrap_or("unknown");
+                    let main_pid = svc_props
+                        .get("ExecMainPID")
+                        .and_then(|v| u32::try_from(v).ok())
+                        .unwrap_or(0);
+                    let exit_code = svc_props
+                        .get("ExecMainCode")
+                        .and_then(|v| i32::try_from(v).ok())
+                        .unwrap_or(0);
+                    let exit_status = svc_props
+                        .get("ExecMainStatus")
+                        .and_then(|v| i32::try_from(v).ok())
+                        .unwrap_or(0);
+
+                    lines.push(format!(
+                        "[systemd D-Bus] Execution Result: {result}, CleanResult: {clean_result}, MainPID: {main_pid}"
+                    ));
+                    if exit_code != 0 || exit_status != 0 {
+                        lines.push(format!(
+                            "[systemd D-Bus] Process Exit: Code={exit_code}, Status={exit_status}"
+                        ));
+                    }
+                }
+            }
+        }
+
+        Ok(lines)
+    }
+
     /// Retrieves recent journal logs for a designated unit.
+    /// Prefers `journalctl` if available; seamlessly falls back to native D-Bus
+    /// unit execution diagnostics if `journalctl` is absent or encounters permission errors.
     pub async fn get_unit_logs(
         &self,
         scope: SystemdScope,
@@ -213,32 +326,65 @@ impl SystemdClient {
 
         let clamped_lines = lines.clamp(1, 500);
 
-        let mut cmd = tokio::process::Command::new("journalctl");
-        cmd.arg("--no-pager");
-        cmd.arg("-n").arg(clamped_lines.to_string());
+        if let Some(journalctl_bin) = find_journalctl_bin() {
+            let mut cmd = tokio::process::Command::new(journalctl_bin);
+            cmd.arg("--no-pager");
+            cmd.arg("-n").arg(clamped_lines.to_string());
 
-        if scope == SystemdScope::User {
-            cmd.arg("--user");
+            if scope == SystemdScope::User {
+                cmd.arg("--user");
+            }
+            cmd.arg("-u").arg(name);
+
+            if let Ok(output) = cmd.output().await {
+                if output.status.success() {
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    let log_lines: Vec<String> = stdout.lines().map(ToString::to_string).collect();
+                    if !log_lines.is_empty() {
+                        return Ok(log_lines);
+                    }
+                }
+            }
         }
-        cmd.arg("-u").arg(name);
 
-        let output = cmd.output().await.map_err(|e| {
-            SensorError::ServiceUnavailable(format!("Failed to execute journalctl: {e}"))
-        })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(SensorError::ServiceUnavailable(format!(
-                "journalctl failed (exit code {}): {stderr}",
-                output.status.code().unwrap_or(-1)
-            )));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let log_lines = stdout.lines().map(ToString::to_string).collect();
-
-        Ok(log_lines)
+        // Native D-Bus diagnostic telemetry fallback
+        self.get_unit_diagnostics(scope, name).await
     }
+}
+
+/// Discovers the path to the `journalctl` binary on the host system.
+#[must_use]
+pub fn find_journalctl_bin() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("JOURNALCTL_BIN") {
+        let trimmed = path.trim();
+        if trimmed == "disabled" || trimmed == "none" || trimmed.is_empty() {
+            return None;
+        }
+        let p = PathBuf::from(trimmed);
+        if p.is_file() {
+            return Some(p);
+        }
+        return None;
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("journalctl");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    for fallback in [
+        "/run/current-system/sw/bin/journalctl",
+        "/usr/bin/journalctl",
+        "/bin/journalctl",
+    ] {
+        let p = PathBuf::from(fallback);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
 }
 
 fn is_valid_unit_name(name: &str) -> bool {

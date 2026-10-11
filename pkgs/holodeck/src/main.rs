@@ -153,10 +153,10 @@ async fn main() -> Result<()> {
             }
 
             let network = args.network || profile_network;
-            let timeout_secs = if args.timeout != 120 {
-                args.timeout
-            } else {
+            let timeout_secs = if args.timeout == 120 {
                 profile_timeout
+            } else {
+                args.timeout
             };
 
             let config = SandboxConfig {

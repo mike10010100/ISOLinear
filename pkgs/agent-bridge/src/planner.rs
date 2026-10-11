@@ -938,7 +938,10 @@ impl AgentOrchestrator {
             ("workspace 2", "Switching to dedicated workspace 2"),
             ("exec kitty -e nvim", "Launching code editor in terminal"),
             ("exec kitty", "Launching secondary terminal for server logs"),
-            ("exec xdg-open http://localhost:3000", "Launching local web preview"),
+            (
+                "exec xdg-open http://localhost:3000",
+                "Launching local web preview",
+            ),
         ];
 
         let mut all_succeeded = true;
@@ -1360,7 +1363,10 @@ mod tests {
                 || p_lower.contains("setup workspace")
                 || p_lower.contains("organize workspace")
                 || p_lower.contains("layout workspace");
-            assert!(matches, "Prompt '{p}' should match layout synthesis heuristic");
+            assert!(
+                matches,
+                "Prompt '{p}' should match layout synthesis heuristic"
+            );
         }
     }
 }

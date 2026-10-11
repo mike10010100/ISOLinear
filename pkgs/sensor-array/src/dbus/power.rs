@@ -133,7 +133,8 @@ impl PowerClient {
             )
             .await?;
 
-        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) = reply.body().deserialize()?;
+        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
+            reply.body().deserialize()?;
 
         let type_code = props
             .get("Type")

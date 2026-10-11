@@ -33,7 +33,8 @@ fn test_nixos_generated_profile_schema_deserialization_bug() {
     }"#;
 
     let mut temp = NamedTempFile::new().expect("Failed to create tempfile");
-    temp.write_all(nixos_json.as_bytes()).expect("Failed to write json");
+    temp.write_all(nixos_json.as_bytes())
+        .expect("Failed to write json");
 
     let dev_profile_res = load_profile_from_file(temp.path(), "dev");
     assert!(
@@ -81,7 +82,8 @@ fn test_nonexistent_profile_in_existing_file() {
             "allowed_directories": ["/tmp"]
         }
     }"#;
-    temp.write_all(content.as_bytes()).expect("Failed to write json");
+    temp.write_all(content.as_bytes())
+        .expect("Failed to write json");
 
     let res = load_profile_from_file(temp.path(), "ghost_profile");
     assert!(res.is_err(), "Non-existent profile must return Err");
@@ -115,7 +117,8 @@ fn test_load_profile_missing_file() {
 #[test]
 fn test_load_profile_corrupted_json() {
     let mut temp = NamedTempFile::new().expect("Failed to create tempfile");
-    temp.write_all(b"{ not valid json").expect("Failed to write json");
+    temp.write_all(b"{ not valid json")
+        .expect("Failed to write json");
 
     let res = load_profile_from_file(temp.path(), "dev");
     assert!(res.is_err(), "Corrupted json must return Err");
@@ -145,7 +148,13 @@ fn test_cli_execution_with_profile_flags() {
 
     // 2. holodeck run with non-existent profile fails gracefully with non-zero exit code
     let output = Command::new(bin_path)
-        .args(["run", "--profile", "nonexistent_profile_xyz", "--", "/bin/true"])
+        .args([
+            "run",
+            "--profile",
+            "nonexistent_profile_xyz",
+            "--",
+            "/bin/true",
+        ])
         .output()
         .expect("Failed to execute holodeck run --profile");
     assert!(
@@ -164,24 +173,32 @@ fn test_holodeck_error_source_preservation() {
     // 1. std::io::Error preservation via #[from]
     let io_err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "bwrap access denied");
     let holo_err = HolodeckError::from(io_err);
-    assert_eq!(
-        holo_err.to_string(),
-        "I/O error: bwrap access denied"
-    );
-    let source = holo_err.source().expect("HolodeckError::Io must preserve source");
-    let downcasted = source.downcast_ref::<std::io::Error>().expect("Must downcast to io::Error");
+    assert_eq!(holo_err.to_string(), "I/O error: bwrap access denied");
+    let source = holo_err
+        .source()
+        .expect("HolodeckError::Io must preserve source");
+    let downcasted = source
+        .downcast_ref::<std::io::Error>()
+        .expect("Must downcast to io::Error");
     assert_eq!(downcasted.kind(), std::io::ErrorKind::PermissionDenied);
 
     // 2. serde_json::Error preservation via #[from]
     let json_res: Result<ProfileConfig, serde_json::Error> = serde_json::from_str("{ bad json");
     let json_err = json_res.unwrap_err();
     let holo_err = HolodeckError::from(json_err);
-    assert!(holo_err.to_string().starts_with("JSON serialization error:"));
-    let source = holo_err.source().expect("HolodeckError::Json must preserve source");
+    assert!(holo_err
+        .to_string()
+        .starts_with("JSON serialization error:"));
+    let source = holo_err
+        .source()
+        .expect("HolodeckError::Json must preserve source");
     assert!(source.is::<serde_json::Error>());
 
     // 3. Conversion from IsolinearError::Io preserves io::Error source
-    let iso_io = IsolinearError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "file not found"));
+    let iso_io = IsolinearError::Io(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "file not found",
+    ));
     let holo_from_iso = HolodeckError::from(iso_io);
     assert_eq!(holo_from_iso.to_string(), "I/O error: file not found");
     assert!(holo_from_iso.source().is_some());

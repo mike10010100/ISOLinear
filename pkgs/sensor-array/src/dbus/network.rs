@@ -239,7 +239,8 @@ impl NetworkClient {
             )
             .await?;
 
-        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) = reply.body().deserialize()?;
+        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
+            reply.body().deserialize()?;
 
         let interface = props
             .get("Interface")
@@ -326,7 +327,8 @@ impl NetworkClient {
             )
             .await?;
 
-        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) = reply.body().deserialize()?;
+        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
+            reply.body().deserialize()?;
 
         let gateway = props
             .get("Gateway")

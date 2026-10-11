@@ -54,6 +54,15 @@ impl MediaClient {
         let (sink_volume, sink_muted) = Self::query_wpctl_volume().await;
         let media_players = self.query_mpris_players().await?;
 
+        // Resilient native D-Bus fallback: if WirePlumber/wpctl is not installed or
+        // unavailable, report volume from active session MPRIS players.
+        let (sink_volume, sink_muted) = if sink_volume.is_some() {
+            (sink_volume, sink_muted)
+        } else {
+            let player_vol = media_players.iter().find_map(|p| p.volume);
+            (player_vol, sink_muted.or(Some(false)))
+        };
+
         Ok(AudioStatus {
             sink_volume,
             sink_muted,
@@ -62,42 +71,107 @@ impl MediaClient {
     }
 
     /// Adjusts the volume of the default audio sink (0.0 to 1.5).
+    /// If `WirePlumber` (`wpctl`) is available, sets hardware sink volume.
+    /// Otherwise, gracefully falls back to adjusting the active MPRIS player volume via native D-Bus.
     pub async fn set_volume(&self, volume: f64) -> Result<()> {
         let clamped = volume.clamp(0.0, 1.5);
-        let vol_str = format!("{clamped:.2}");
 
-        let output = tokio::process::Command::new("wpctl")
-            .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &vol_str])
-            .output()
-            .await
-            .map_err(|e| SensorError::ServiceUnavailable(format!("Failed to run wpctl: {e}")))?;
+        if let Some(wpctl_bin) = find_wpctl_bin() {
+            let vol_str = format!("{clamped:.2}");
+            let output = tokio::process::Command::new(wpctl_bin)
+                .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &vol_str])
+                .output()
+                .await
+                .map_err(|e| {
+                    SensorError::ServiceUnavailable(format!("Failed to run wpctl: {e}"))
+                })?;
 
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            return Err(SensorError::ServiceUnavailable(format!(
-                "wpctl set-volume failed: {err}"
-            )));
+            if !output.status.success() {
+                let err = String::from_utf8_lossy(&output.stderr);
+                return Err(SensorError::ServiceUnavailable(format!(
+                    "wpctl set-volume failed: {err}"
+                )));
+            }
+            return Ok(());
         }
 
-        Ok(())
+        // Native D-Bus fallback: set active MPRIS player volume
+        if self.session_conn.is_some() {
+            return self.set_player_volume(None, clamped.min(1.0)).await;
+        }
+
+        Err(SensorError::ServiceUnavailable(
+            "Neither WirePlumber (wpctl) nor active MPRIS media session is available to adjust volume".to_string(),
+        ))
     }
 
     /// Sets or clears the mute state of the default audio sink.
+    /// If `WirePlumber` (`wpctl`) is available, toggles hardware sink mute.
+    /// Otherwise, gracefully falls back to pausing the active MPRIS player via native D-Bus.
     pub async fn set_mute(&self, mute: bool) -> Result<()> {
-        let mute_arg = if mute { "1" } else { "0" };
+        if let Some(wpctl_bin) = find_wpctl_bin() {
+            let mute_arg = if mute { "1" } else { "0" };
+            let output = tokio::process::Command::new(wpctl_bin)
+                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", mute_arg])
+                .output()
+                .await
+                .map_err(|e| {
+                    SensorError::ServiceUnavailable(format!("Failed to run wpctl: {e}"))
+                })?;
 
-        let output = tokio::process::Command::new("wpctl")
-            .args(["set-mute", "@DEFAULT_AUDIO_SINK@", mute_arg])
-            .output()
-            .await
-            .map_err(|e| SensorError::ServiceUnavailable(format!("Failed to run wpctl: {e}")))?;
-
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            return Err(SensorError::ServiceUnavailable(format!(
-                "wpctl set-mute failed: {err}"
-            )));
+            if !output.status.success() {
+                let err = String::from_utf8_lossy(&output.stderr);
+                return Err(SensorError::ServiceUnavailable(format!(
+                    "wpctl set-mute failed: {err}"
+                )));
+            }
+            return Ok(());
         }
+
+        // Native D-Bus fallback: pause active media player if muting
+        if mute && self.session_conn.is_some() {
+            return self.dispatch_mpris(None, "pause").await;
+        }
+
+        Err(SensorError::ServiceUnavailable(
+            "WirePlumber (wpctl) is not available to toggle hardware mute state".to_string(),
+        ))
+    }
+
+    /// Sets the volume of an active MPRIS media player directly via D-Bus properties.
+    pub async fn set_player_volume(&self, player: Option<&str>, volume: f64) -> Result<()> {
+        let conn = self.session_conn.as_ref().ok_or_else(|| {
+            SensorError::ServiceUnavailable(
+                "Session D-Bus is not available for MPRIS control".to_string(),
+            )
+        })?;
+
+        let clamped = volume.clamp(0.0, 1.0);
+        let target_bus_name = if let Some(p) = player {
+            if p.starts_with("org.mpris.MediaPlayer2.") {
+                p.to_string()
+            } else {
+                format!("org.mpris.MediaPlayer2.{p}")
+            }
+        } else {
+            let active = self.list_mpris_names(conn).await?;
+            active.into_iter().next().ok_or_else(|| {
+                SensorError::ServiceUnavailable("No active MPRIS media players found".to_string())
+            })?
+        };
+
+        conn.call_method(
+            Some(target_bus_name.as_str()),
+            "/org/mpris/MediaPlayer2",
+            Some("org.freedesktop.DBus.Properties"),
+            "Set",
+            &(
+                "org.mpris.MediaPlayer2.Player",
+                "Volume",
+                zbus::zvariant::Value::from(clamped),
+            ),
+        )
+        .await?;
 
         Ok(())
     }
@@ -150,7 +224,11 @@ impl MediaClient {
     }
 
     async fn query_wpctl_volume() -> (Option<f64>, Option<bool>) {
-        let output = tokio::process::Command::new("wpctl")
+        let Some(wpctl_bin) = find_wpctl_bin() else {
+            return (None, None);
+        };
+
+        let output = tokio::process::Command::new(wpctl_bin)
             .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
             .output()
             .await;
@@ -164,14 +242,7 @@ impl MediaClient {
         }
 
         let text = String::from_utf8_lossy(&out.stdout);
-        // Format: "Volume: 0.75" or "Volume: 0.75 [MUTED]"
-        let is_muted = text.contains("[MUTED]");
-        let volume = text
-            .split_whitespace()
-            .nth(1)
-            .and_then(|v| v.parse::<f64>().ok());
-
-        (volume, Some(is_muted))
+        parse_wpctl_volume(&text)
     }
 
     async fn query_mpris_players(&self) -> Result<Vec<MediaPlayerInfo>> {
@@ -289,6 +360,66 @@ impl MediaClient {
     }
 }
 
+/// Discovers the path to the `wpctl` `WirePlumber` CLI tool.
+#[must_use]
+pub fn find_wpctl_bin() -> Option<std::path::PathBuf> {
+    if let Ok(path) = std::env::var("WPCTL_BIN") {
+        let trimmed = path.trim();
+        if trimmed == "disabled" || trimmed == "none" || trimmed.is_empty() {
+            return None;
+        }
+        let p = std::path::PathBuf::from(trimmed);
+        if p.is_file() {
+            return Some(p);
+        }
+        return None;
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("wpctl");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    for fallback in [
+        "/run/current-system/sw/bin/wpctl",
+        "/usr/bin/wpctl",
+        "/usr/local/bin/wpctl",
+    ] {
+        let p = std::path::PathBuf::from(fallback);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Parses the output of `wpctl get-volume @DEFAULT_AUDIO_SINK@`.
+/// Handles outputs such as "Volume: 0.75", "Volume: 0.75 [MUTED]", "Volume: 1.00", or percentages.
+#[must_use]
+pub fn parse_wpctl_volume(output: &str) -> (Option<f64>, Option<bool>) {
+    let trimmed = output.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+
+    let is_muted = trimmed.contains("[MUTED]");
+    let cleaned = trimmed.replace("[MUTED]", "");
+
+    let vol_str = cleaned
+        .find("Volume:")
+        .map_or(cleaned.as_str(), |idx| &cleaned[idx + "Volume:".len()..]);
+
+    let val_token = vol_str.split_whitespace().next().unwrap_or("").trim();
+    let volume = val_token.strip_suffix('%').map_or_else(
+        || val_token.parse::<f64>().ok().map(|v| v.clamp(0.0, 1.5)),
+        |pct| pct.parse::<f64>().ok().map(|v| (v / 100.0).clamp(0.0, 1.5)),
+    );
+
+    (volume, Some(is_muted))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,5 +445,37 @@ mod tests {
         assert!(none_album.is_none());
 
         Ok(())
+    }
+
+    #[test]
+    fn test_parse_wpctl_volume() {
+        // Normal volume
+        let (vol, muted) = parse_wpctl_volume("Volume: 0.75");
+        assert_eq!(vol, Some(0.75));
+        assert_eq!(muted, Some(false));
+
+        // Muted volume
+        let (vol, muted) = parse_wpctl_volume("Volume: 0.85 [MUTED]");
+        assert_eq!(vol, Some(0.85));
+        assert_eq!(muted, Some(true));
+
+        // Volume over 1.0 (PipeWire boost up to 1.5)
+        let (vol, muted) = parse_wpctl_volume("Volume: 1.25");
+        assert_eq!(vol, Some(1.25));
+        assert_eq!(muted, Some(false));
+
+        // Percentage format
+        let (vol, muted) = parse_wpctl_volume("Volume: 50% [MUTED]");
+        assert_eq!(vol, Some(0.50));
+        assert_eq!(muted, Some(true));
+
+        // Empty and corrupted formats
+        let (vol, muted) = parse_wpctl_volume("");
+        assert_eq!(vol, None);
+        assert_eq!(muted, None);
+
+        let (vol, muted) = parse_wpctl_volume("Device busy");
+        assert_eq!(vol, None);
+        assert_eq!(muted, Some(false));
     }
 }

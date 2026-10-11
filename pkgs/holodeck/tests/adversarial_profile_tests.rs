@@ -26,7 +26,10 @@ fn test_profile_defaults_when_empty_object() {
 
     assert_eq!(prof.timeout_secs, 120, "Default timeout must be 120");
     assert!(!prof.network, "Default network must be false");
-    assert!(prof.allowed_directories.is_empty(), "Default allowed directories must be empty");
+    assert!(
+        prof.allowed_directories.is_empty(),
+        "Default allowed directories must be empty"
+    );
 }
 
 #[test]
@@ -158,7 +161,13 @@ fn test_cli_execution_with_invalid_profile_name() {
     let bin_path = env!("CARGO_BIN_EXE_holodeck");
 
     let output = Command::new(bin_path)
-        .args(["run", "--profile", "nonexistent_profile_adversarial_test", "--", "/bin/true"])
+        .args([
+            "run",
+            "--profile",
+            "nonexistent_profile_adversarial_test",
+            "--",
+            "/bin/true",
+        ])
         .output()
         .expect("Failed to execute holodeck run");
 

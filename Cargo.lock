@@ -1489,6 +1489,7 @@ name = "sensor-array"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "holodeck",
  "isolinear-core",
  "rusqlite",
  "serde",

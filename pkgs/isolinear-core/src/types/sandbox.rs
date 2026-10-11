@@ -1,14 +1,18 @@
+use crate::error::{IsolinearError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use crate::error::{IsolinearError, Result};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileConfig {
     #[serde(default)]
     pub network: bool,
-    #[serde(default = "default_profile_timeout", alias = "timeout_secs", alias = "timeoutSecs")]
+    #[serde(
+        default = "default_profile_timeout",
+        alias = "timeout_secs",
+        alias = "timeoutSecs"
+    )]
     pub timeout_secs: u64,
     #[serde(default, alias = "allowed_directories", alias = "allowedDirectories")]
     pub allowed_directories: Vec<String>,
@@ -60,8 +64,8 @@ pub fn load_profile(name: &str) -> Result<ProfileConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::NamedTempFile;
     use std::io::Write;
+    use tempfile::NamedTempFile;
 
     #[test]
     fn test_load_profile_from_file() {

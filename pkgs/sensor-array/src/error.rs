@@ -55,11 +55,11 @@ pub enum SensorError {
 impl From<isolinear_core::IsolinearError> for SensorError {
     fn from(err: isolinear_core::IsolinearError) -> Self {
         match err {
-            isolinear_core::IsolinearError::SecurityViolation(s) => Self::InvalidRequest(s),
             isolinear_core::IsolinearError::Io(e) => Self::Io(e),
             isolinear_core::IsolinearError::Serialization(e) => Self::Serialization(e),
-            isolinear_core::IsolinearError::InvalidConfig(s) => Self::InvalidRequest(s),
-            isolinear_core::IsolinearError::NotFound(s) => Self::InvalidRequest(s),
+            isolinear_core::IsolinearError::SecurityViolation(s)
+            | isolinear_core::IsolinearError::InvalidConfig(s)
+            | isolinear_core::IsolinearError::NotFound(s) => Self::InvalidRequest(s),
         }
     }
 }

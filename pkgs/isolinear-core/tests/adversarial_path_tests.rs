@@ -406,7 +406,9 @@ fn test_adversarial_temp_path_and_error_classification() {
     ];
 
     for target in forbidden_targets {
-        let link = temp.path().join(format!("link_to_{}", target.replace('/', "_")));
+        let link = temp
+            .path()
+            .join(format!("link_to_{}", target.replace('/', "_")));
         let _ = std::os::unix::fs::symlink(target, &link);
         let res = validate_workspace_path(&link);
         assert!(
@@ -415,4 +417,3 @@ fn test_adversarial_temp_path_and_error_classification() {
         );
     }
 }
-

@@ -65,7 +65,9 @@ fn path_to_steps(p: &Path) -> Vec<ResolvedStep> {
 
 fn is_filesystem_loop(e: &std::io::Error) -> bool {
     e.raw_os_error() == Some(40)
-        || e.to_string().to_lowercase().contains("too many levels of symbolic links")
+        || e.to_string()
+            .to_lowercase()
+            .contains("too many levels of symbolic links")
         || e.to_string().to_lowercase().contains("loop")
 }
 
@@ -152,7 +154,9 @@ pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
 
                         let target = std::fs::read_link(&next).map_err(|e| {
                             if is_filesystem_loop(&e) {
-                                IsolinearError::SecurityViolation("Symlink loop detected".to_string())
+                                IsolinearError::SecurityViolation(
+                                    "Symlink loop detected".to_string(),
+                                )
                             } else {
                                 IsolinearError::SecurityViolation(format!(
                                     "Failed to read symlink '{}': {e}",
@@ -186,8 +190,8 @@ pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
                         }
 
                         // Check if symlink target exists or is another symlink
-                        let target_exists = full_target.exists()
-                            || std::fs::symlink_metadata(&full_target).is_ok();
+                        let target_exists =
+                            full_target.exists() || std::fs::symlink_metadata(&full_target).is_ok();
                         if !target_exists {
                             return Err(IsolinearError::SecurityViolation(format!(
                                 "Workspace path contains dangling symlink '{}'; access denied",
@@ -328,14 +332,22 @@ mod tests {
     fn test_empty_path_rejected() {
         let res = validate_workspace_path(Path::new(""));
         assert!(res.is_err());
-        assert!(matches!(res.unwrap_err(), IsolinearError::SecurityViolation(_)));
+        assert!(matches!(
+            res.unwrap_err(),
+            IsolinearError::SecurityViolation(_)
+        ));
     }
 
     #[test]
     fn test_forbidden_system_roots_rejected() {
-        for forbidden in ["/", "/root", "/boot", "/etc", "/sys", "/proc", "/dev", "/run", "/persist"] {
+        for forbidden in [
+            "/", "/root", "/boot", "/etc", "/sys", "/proc", "/dev", "/run", "/persist",
+        ] {
             let res = validate_workspace_path(Path::new(forbidden));
-            assert!(res.is_err(), "Expected forbidden path {forbidden} to be rejected");
+            assert!(
+                res.is_err(),
+                "Expected forbidden path {forbidden} to be rejected"
+            );
         }
     }
 
@@ -368,7 +380,11 @@ mod tests {
         let dot_tmp_dir = temp.path().join(".tmp-sandbox-1234");
         std::fs::create_dir_all(&dot_tmp_dir).unwrap();
         let res = validate_workspace_path(&dot_tmp_dir);
-        assert!(res.is_ok(), "Expected .tmp prefix in tmpfs to be allowed: {:?}", res.err());
+        assert!(
+            res.is_ok(),
+            "Expected .tmp prefix in tmpfs to be allowed: {:?}",
+            res.err()
+        );
     }
 
     #[test]

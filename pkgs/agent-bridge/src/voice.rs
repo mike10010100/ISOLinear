@@ -33,6 +33,7 @@ impl Default for VoiceConfig {
 }
 
 /// Resolves the whisper model path from config, environment, or system locations.
+#[must_use]
 pub fn resolve_model_path(config: &VoiceConfig) -> Option<PathBuf> {
     if let Some(ref p) = config.model_path {
         if p.exists() {
@@ -198,6 +199,6 @@ mod tests {
         };
         std::env::remove_var("ISOLINEAR_WHISPER_MODEL");
         let resolved = resolve_model_path(&config);
-        assert!(resolved.is_none() || resolved.unwrap().exists());
+        assert!(resolved.as_ref().is_none_or(|p| p.exists()));
     }
 }

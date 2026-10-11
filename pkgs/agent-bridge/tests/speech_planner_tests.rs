@@ -53,8 +53,8 @@ fn test_whisper_model_path_resolution_hierarchy() {
         ..Default::default()
     };
     let resolved_none = resolve_model_path(&config_empty);
-    if resolved_none.is_some() {
-        assert!(resolved_none.unwrap().exists());
+    if let Some(ref path) = resolved_none {
+        assert!(path.exists());
     }
 
     // Clean up
@@ -101,11 +101,26 @@ fn test_planner_layout_intent_discrepancy_with_worker_claims() {
     //
     // Let's test whether these claimed keywords actually trigger workspace layout synthesis:
     let claimed_prompts = [
-        ("workspace layout", "inverted word order: triggers hyprland window query instead!"),
-        ("dev setup", "claimed keyword 'dev setup': falls through to general query!"),
-        ("ide layout", "claimed keyword 'ide': falls through to general query!"),
-        ("split screen layout", "claimed keyword 'split': falls through to general query!"),
-        ("grid layout", "claimed keyword 'grid': falls through to general query!"),
+        (
+            "workspace layout",
+            "inverted word order: triggers hyprland window query instead!",
+        ),
+        (
+            "dev setup",
+            "claimed keyword 'dev setup': falls through to general query!",
+        ),
+        (
+            "ide layout",
+            "claimed keyword 'ide': falls through to general query!",
+        ),
+        (
+            "split screen layout",
+            "claimed keyword 'split': falls through to general query!",
+        ),
+        (
+            "grid layout",
+            "claimed keyword 'grid': falls through to general query!",
+        ),
     ];
 
     for (prompt, reason) in claimed_prompts {
@@ -144,8 +159,8 @@ fn test_planner_layout_dispatch_commands_validity() {
         let trimmed = cmd.trim();
         let is_valid = if let Some(ws_arg) = trimmed.strip_prefix("workspace ") {
             ws_arg.trim().parse::<i64>().is_ok()
-        } else if trimmed.starts_with("exec ") {
-            !trimmed["exec ".len()..].trim().is_empty()
+        } else if let Some(exec_arg) = trimmed.strip_prefix("exec ") {
+            !exec_arg.trim().is_empty()
         } else {
             false
         };
@@ -163,8 +178,12 @@ fn test_agent_error_source_preservation() {
     let io_err = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "socket unreachable");
     let agent_err = AgentError::from(io_err);
     assert_eq!(agent_err.to_string(), "I/O error: socket unreachable");
-    let source = agent_err.source().expect("AgentError::Io must preserve source");
-    let downcasted = source.downcast_ref::<std::io::Error>().expect("Must downcast to io::Error");
+    let source = agent_err
+        .source()
+        .expect("AgentError::Io must preserve source");
+    let downcasted = source
+        .downcast_ref::<std::io::Error>()
+        .expect("Must downcast to io::Error");
     assert_eq!(downcasted.kind(), std::io::ErrorKind::ConnectionRefused);
 
     // 2. serde_json::Error preservation via #[from]

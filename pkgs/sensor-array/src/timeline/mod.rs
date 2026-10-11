@@ -225,10 +225,9 @@ impl TimelineStore {
 
     /// Records an event into the timeline and returns the newly generated record ID.
     pub fn record_event(&self, entry: &TimelineEntry) -> Result<i64> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| SensorError::ServiceUnavailable(format!("Failed to acquire database lock: {e}")))?;
+        let conn = self.conn.lock().map_err(|e| {
+            SensorError::ServiceUnavailable(format!("Failed to acquire database lock: {e}"))
+        })?;
 
         let details_str = serde_json::to_string(&entry.details)?;
         let tags_str = entry.tags.join(",");
@@ -258,10 +257,9 @@ impl TimelineStore {
     /// Queries events matching the specified filter criteria ordered newest first.
     #[allow(clippy::significant_drop_tightening)]
     pub fn query_events(&self, filter: &TimelineFilter) -> Result<Vec<TimelineEntry>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| SensorError::ServiceUnavailable(format!("Failed to acquire database lock: {e}")))?;
+        let conn = self.conn.lock().map_err(|e| {
+            SensorError::ServiceUnavailable(format!("Failed to acquire database lock: {e}"))
+        })?;
 
         let mut sql = String::from(
             "SELECT id, timestamp, iso_timestamp, event_type, source, action, status, duration_ms, details, tags
