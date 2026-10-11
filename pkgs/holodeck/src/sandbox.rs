@@ -13,12 +13,17 @@ use tempfile::TempDir;
 use tokio::process::Command;
 use tracing::{debug, info};
 
+use crate::worktree::{EphemeralWorktree, GitWorktreeConfig};
+
 /// Configuration parameters for launching an ephemeral sandbox.
 #[derive(Debug, Clone)]
 pub struct SandboxConfig {
-    /// Host directory mounted read-write as `/workspace`. If `None`, an ephemeral
-    /// directory is created and deleted automatically upon exit.
+    /// Host directory mounted read-write as `/workspace`. If `None` and `worktree` is `None`,
+    /// an ephemeral directory is created and deleted automatically upon exit.
     pub workspace: Option<PathBuf>,
+    /// Ephemeral Git worktree configuration. When set, an isolated throwaway
+    /// worktree is created from this repository and mounted as `/workspace`.
+    pub worktree: Option<GitWorktreeConfig>,
     /// Whether to enable outbound network connectivity (default: false, offline).
     pub network: bool,
     /// Additional environment variables explicitly exposed to the sandbox.
@@ -37,6 +42,7 @@ impl Default for SandboxConfig {
     fn default() -> Self {
         Self {
             workspace: None,
+            worktree: None,
             network: false,
             env: HashMap::new(),
             ro_binds: Vec::new(),
@@ -58,6 +64,9 @@ pub struct SandboxOutput {
     pub stderr: String,
     /// Execution duration in milliseconds.
     pub duration_ms: u64,
+    /// Git diff of changes made inside the ephemeral worktree, if enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_diff: Option<String>,
 }
 
 /// Discovers the path to the `bwrap` binary.
@@ -249,8 +258,31 @@ fn configure_bwrap_cmd(
 
 /// Runs a command inside a hermetic Bubblewrap container.
 pub async fn run_sandbox(config: SandboxConfig) -> Result<SandboxOutput> {
-    let bwrap = discover_bwrap()?;
-    let (workspace_path, _temp_guard) = prepare_workspace(config.workspace.clone())?;
+    if config.workspace.is_some() && config.worktree.is_some() {
+        return Err(HolodeckError::InvalidConfig(
+            "Cannot specify both 'workspace' and 'worktree' options".to_string(),
+        ));
+    }
+
+    let (workspace_path, _temp_guard, worktree_guard) = if let Some(ref wt_cfg) = config.worktree {
+        let wt = EphemeralWorktree::create(wt_cfg).await?;
+        let p = wt.path().to_path_buf();
+        (p, None, Some(wt))
+    } else {
+        let (p, guard) = prepare_workspace(config.workspace.clone())?;
+        (p, guard, None)
+    };
+
+    let bwrap = match discover_bwrap() {
+        Ok(b) => b,
+        Err(e) => {
+            if let Some(mut wt) = worktree_guard {
+                let _ = wt.cleanup().await;
+            }
+            return Err(e);
+        }
+    };
+
     let etc_dir = prepare_etc_dir()?;
 
     info!(
@@ -277,16 +309,28 @@ pub async fn run_sandbox(config: SandboxConfig) -> Result<SandboxOutput> {
     let output = match wait_res {
         Ok(Ok(out)) => out,
         Ok(Err(e)) => {
+            if let Some(mut wt) = worktree_guard {
+                let _ = wt.cleanup().await;
+            }
             return Err(HolodeckError::SandboxExecution(format!(
                 "Failed to wait for sandbox process: {e}"
             )));
         }
         Err(_) => {
+            if let Some(mut wt) = worktree_guard {
+                let _ = wt.cleanup().await;
+            }
             return Err(HolodeckError::Timeout(format!(
                 "Sandbox execution timed out after {} seconds",
                 config.timeout_secs
             )));
         }
+    };
+
+    let worktree_diff = if let Some(mut wt) = worktree_guard {
+        wt.cleanup().await.ok().flatten()
+    } else {
+        None
     };
 
     let elapsed = Instant::now().saturating_duration_since(start_instant);
@@ -301,5 +345,6 @@ pub async fn run_sandbox(config: SandboxConfig) -> Result<SandboxOutput> {
         stdout,
         stderr,
         duration_ms,
+        worktree_diff,
     })
 }

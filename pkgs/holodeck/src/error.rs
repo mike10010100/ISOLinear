@@ -45,6 +45,10 @@ pub enum HolodeckError {
     /// Security policy violation, such as forbidden host path access.
     #[error("Security policy violation: {0}")]
     SecurityViolation(String),
+
+    /// Git worktree operation failed.
+    #[error("Git worktree error: {0}")]
+    Worktree(String),
 }
 
 impl From<isolinear_core::IsolinearError> for HolodeckError {

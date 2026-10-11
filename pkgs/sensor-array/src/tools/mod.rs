@@ -338,6 +338,30 @@ impl ToolRegistry {
             None
         };
 
+        let worktree = if let Some(repo_str) = args.get("worktree_repo").and_then(Value::as_str) {
+            if workspace.is_some() {
+                return Err(SensorError::InvalidRequest(
+                    "Cannot specify both 'workspace' and 'worktree_repo'".to_string(),
+                ));
+            }
+            let repo_path = validate_workspace_path_str(repo_str)?;
+            let commit_ish = args
+                .get("worktree_ref")
+                .and_then(Value::as_str)
+                .map(String::from);
+            let capture_diff = args
+                .get("capture_diff")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            Some(holodeck::worktree::GitWorktreeConfig {
+                repo_path,
+                commit_ish,
+                capture_diff,
+            })
+        } else {
+            None
+        };
+
         let network = args
             .get("network")
             .and_then(Value::as_bool)
@@ -359,6 +383,7 @@ impl ToolRegistry {
 
         let sandbox_cfg = holodeck::SandboxConfig {
             workspace,
+            worktree,
             network,
             env,
             ro_binds: Vec::new(),
@@ -380,7 +405,12 @@ impl ToolRegistry {
                         output.exit_code
                     )));
                 }
-                Ok(CallToolResult::success(output.stdout))
+                if output.worktree_diff.is_some() {
+                    let json_str = serde_json::to_string_pretty(&output)?;
+                    Ok(CallToolResult::success(json_str))
+                } else {
+                    Ok(CallToolResult::success(output.stdout))
+                }
             }
             Err(e) => Ok(CallToolResult::error(format!(
                 "Holodeck execution failed: {e}"
@@ -746,6 +776,18 @@ fn holodeck_tools() -> Vec<Tool> {
                     "workspace": {
                         "type": "string",
                         "description": "Optional host directory path to mount as /workspace"
+                    },
+                    "worktree_repo": {
+                        "type": "string",
+                        "description": "Optional host Git repository path. When provided, holodeck provisions a throwaway Git worktree for /workspace and cleans it up upon exit."
+                    },
+                    "worktree_ref": {
+                        "type": "string",
+                        "description": "Optional git commit, branch, or tag to checkout in the ephemeral worktree (default: 'HEAD')"
+                    },
+                    "capture_diff": {
+                        "type": "boolean",
+                        "description": "Whether to capture git diff of changes made in the worktree before cleanup (default: true)"
                     },
                     "network": {
                         "type": "boolean",

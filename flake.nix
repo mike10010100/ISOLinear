@@ -137,6 +137,8 @@
               clippy
               rustfmt
               pkg-config
+              bubblewrap
+              git
             ];
             shellHook = ''
               echo "ISOLinear dev shell — system: ${system}"

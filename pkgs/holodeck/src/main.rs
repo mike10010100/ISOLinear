@@ -53,8 +53,21 @@ pub struct RunArgs {
 
     /// Host directory mounted read-write as `/workspace`. If omitted, an ephemeral
     /// directory is allocated on tmpfs and deleted on exit.
-    #[arg(short, long, value_name = "DIR")]
+    #[arg(short, long, value_name = "DIR", conflicts_with = "worktree")]
     pub workspace: Option<PathBuf>,
+
+    /// Host Git repository from which to allocate a throwaway, isolated Git worktree
+    /// as the `/workspace`. Automatically cleaned up upon exit.
+    #[arg(long, value_name = "REPO_DIR", conflicts_with = "workspace")]
+    pub worktree: Option<PathBuf>,
+
+    /// Git commit, branch, or tag to checkout for the ephemeral worktree (default: "HEAD").
+    #[arg(long, value_name = "REF", requires = "worktree")]
+    pub worktree_ref: Option<String>,
+
+    /// Capture and emit git diff of changes made inside the ephemeral worktree.
+    #[arg(long, requires = "worktree")]
+    pub worktree_diff: bool,
 
     /// Grant outbound network connectivity (disabled by default for zero data exfiltration).
     #[arg(short, long)]
@@ -159,8 +172,19 @@ async fn main() -> Result<()> {
                 args.timeout
             };
 
+            let worktree_cfg = if let Some(repo_path) = args.worktree {
+                Some(holodeck::worktree::GitWorktreeConfig {
+                    repo_path,
+                    commit_ish: args.worktree_ref,
+                    capture_diff: args.worktree_diff || args.json,
+                })
+            } else {
+                None
+            };
+
             let config = SandboxConfig {
                 workspace: args.workspace,
+                worktree: worktree_cfg,
                 network,
                 env: env_map,
                 ro_binds: Vec::new(),
@@ -176,6 +200,10 @@ async fn main() -> Result<()> {
             } else {
                 safe_print(&output.stdout);
                 safe_eprint(&output.stderr);
+                if let Some(ref diff) = output.worktree_diff {
+                    safe_println("\n--- Ephemeral Worktree Diff ---");
+                    safe_println(diff);
+                }
             }
 
             std::process::exit(output.exit_code);

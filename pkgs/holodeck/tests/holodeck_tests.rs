@@ -9,6 +9,7 @@ use std::path::PathBuf;
 fn test_sandbox_config_defaults() {
     let config = SandboxConfig::default();
     assert!(config.workspace.is_none());
+    assert!(config.worktree.is_none());
     assert!(!config.network);
     assert_eq!(config.command, vec!["/bin/sh"]);
     assert!(config.env.is_empty());
@@ -22,6 +23,7 @@ fn test_sandbox_config_custom() {
 
     let config = SandboxConfig {
         workspace: Some(PathBuf::from("/tmp/test-ws")),
+        worktree: None,
         network: true,
         env,
         ro_binds: vec![(PathBuf::from("/etc/hosts"), PathBuf::from("/etc/hosts"))],

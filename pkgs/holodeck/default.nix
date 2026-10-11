@@ -2,6 +2,7 @@
   lib,
   rustPlatform,
   bubblewrap,
+  git,
   makeWrapper,
 }:
 
@@ -20,9 +21,13 @@ rustPlatform.buildRustPackage {
     makeWrapper
   ];
 
+  nativeCheckInputs = [
+    git
+  ];
+
   postInstall = ''
     wrapProgram $out/bin/holodeck \
-      --prefix PATH : ${lib.makeBinPath [ bubblewrap ]}
+      --prefix PATH : ${lib.makeBinPath [ bubblewrap git ]}
   '';
 
   meta = with lib; {

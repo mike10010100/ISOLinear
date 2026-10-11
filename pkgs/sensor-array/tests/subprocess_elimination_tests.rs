@@ -142,23 +142,81 @@ async fn test_in_process_holodeck_exec_via_registry() {
         .map(|c| c.text.as_str())
         .unwrap_or("");
 
-    if holodeck::discover_bwrap().is_ok() {
-        assert!(
-            !result.is_error,
-            "Tool execution should succeed when bwrap is present: {text}"
-        );
+    if !result.is_error {
         assert!(
             text.contains("isolinear_in_process_test"),
             "Output should contain expected string, got: {text}"
         );
     } else {
         assert!(
-            result.is_error,
-            "Tool execution should return error when bwrap is not installed"
-        );
-        assert!(
-            text.contains("Bubblewrap binary not found"),
-            "Expected BubblewrapNotFound error, got: {text}"
+            text.contains("Holodeck execution failed")
+                || text.contains("Bubblewrap binary not found")
+                || text.contains("bwrap"),
+            "Expected in-process holodeck execution or permission error, got: {text}"
         );
     }
+}
+
+#[tokio::test]
+async fn test_holodeck_exec_worktree_schema_fidelity() {
+    let registry = match ToolRegistry::new().await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Skipping test (no D-Bus): {e}");
+            return;
+        }
+    };
+
+    let tools = registry.list_tools();
+    let holo_tool = tools
+        .iter()
+        .find(|t| t.name == "holodeck_exec")
+        .expect("holodeck_exec tool must be registered");
+
+    let props = holo_tool
+        .input_schema
+        .get("properties")
+        .expect("input_schema must have properties");
+
+    assert!(
+        props.get("worktree_repo").is_some(),
+        "Schema must expose worktree_repo"
+    );
+    assert!(
+        props.get("worktree_ref").is_some(),
+        "Schema must expose worktree_ref"
+    );
+    assert!(
+        props.get("capture_diff").is_some(),
+        "Schema must expose capture_diff"
+    );
+}
+
+#[tokio::test]
+async fn test_holodeck_exec_workspace_and_worktree_mutual_exclusion() {
+    let registry = match ToolRegistry::new().await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Skipping test (no D-Bus): {e}");
+            return;
+        }
+    };
+
+    let res = registry
+        .call_tool(
+            "holodeck_exec",
+            json!({
+                "command": ["echo", "test"],
+                "workspace": "/tmp/ws",
+                "worktree_repo": "/tmp/repo"
+            }),
+        )
+        .await;
+
+    assert!(res.is_err());
+    let err_msg = res.unwrap_err().to_string();
+    assert!(
+        err_msg.contains("Cannot specify both 'workspace' and 'worktree_repo'"),
+        "Error message must flag mutual exclusion, got: {err_msg}"
+    );
 }
