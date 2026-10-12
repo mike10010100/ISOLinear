@@ -12,6 +12,10 @@
   pkgs,
   ...
 }:
+let
+  userName = config.isolinear.user.name or "iso";
+  userDesc = config.isolinear.user.description or "ISOLinear Operator";
+in
 {
   imports = [
     ./impermanence.nix
@@ -104,37 +108,37 @@
   # To avoid first-boot lockouts if /persist/secrets/iso-password.hash was not
   # provisioned during installation, the activation script below generates a secure
   # random initial password if the file does not already exist.
-  system.activationScripts.iso-password-bootstrap = {
+  system.activationScripts."${userName}-password-bootstrap" = {
     deps = [ "specialfs" ];
     text = ''
-      if [ ! -f /persist/secrets/iso-password.hash ]; then
+      if [ ! -f /persist/secrets/${userName}-password.hash ]; then
         mkdir -p /persist/secrets
         chmod 700 /persist/secrets
         RANDOM_PW=$(head -c 16 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 16)
-        ${pkgs.openssl}/bin/openssl passwd -6 "$RANDOM_PW" > /persist/secrets/iso-password.hash
-        chmod 600 /persist/secrets/iso-password.hash
-        echo "$RANDOM_PW" > /persist/secrets/iso-initial-password.txt
-        chmod 600 /persist/secrets/iso-initial-password.txt
+        ${pkgs.openssl}/bin/openssl passwd -6 "$RANDOM_PW" > /persist/secrets/${userName}-password.hash
+        chmod 600 /persist/secrets/${userName}-password.hash
+        echo "$RANDOM_PW" > /persist/secrets/${userName}-initial-password.txt
+        chmod 600 /persist/secrets/${userName}-initial-password.txt
         echo "=================================================================" >&2
         echo "GENERATED INITIAL OPERATOR PASSWORD: $RANDOM_PW" >&2
-        echo "Stored in /persist/secrets/iso-initial-password.txt (mode 0600)" >&2
+        echo "Stored in /persist/secrets/${userName}-initial-password.txt (mode 0600)" >&2
         echo "=================================================================" >&2
       fi
     '';
   };
-  system.activationScripts.users.deps = [ "iso-password-bootstrap" ];
+  system.activationScripts.users.deps = [ "${userName}-password-bootstrap" ];
 
   users.mutableUsers = false;
-  users.users.iso = {
+  users.users.${userName} = {
     isNormalUser = true;
-    description = "ISOLinear operator";
+    description = userDesc;
     extraGroups = [
       "wheel"
       "networkmanager"
       "audio"
       "video"
     ];
-    hashedPasswordFile = "/persist/secrets/iso-password.hash";
+    hashedPasswordFile = "/persist/secrets/${userName}-password.hash";
   };
   security.sudo.wheelNeedsPassword = true;
 

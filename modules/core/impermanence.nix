@@ -16,6 +16,7 @@
 let
   luksMapper = config.isolinear.storage.luksMapperName or "cryptroot";
   btrfsDevice = "/dev/disk/by-label/ISOLinear";
+  userName = config.isolinear.user.name or "iso";
 in
 {
   boot.initrd.systemd.services.erase-root = {
@@ -99,7 +100,7 @@ in
     ];
 
     # --- Durable operator state --------------------------------------------
-    users.iso = {
+    users.${userName} = {
       directories = [
         "Documents"
         "Downloads"

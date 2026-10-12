@@ -6,16 +6,25 @@
 {
   config,
   lib,
+  osConfig ? null,
   pkgs,
   ...
 }:
+let
+  userName = if osConfig != null then (osConfig.isolinear.user.name or "iso") else "iso";
+  userDesc =
+    if osConfig != null then
+      (osConfig.isolinear.user.description or "ISOLinear Operator")
+    else
+      "ISOLinear Operator";
+in
 {
   imports = [
     ./desktop
   ];
 
-  home.username = "iso";
-  home.homeDirectory = "/home/iso";
+  home.username = userName;
+  home.homeDirectory = "/home/${userName}";
 
   home.packages = with pkgs; [
     jq
@@ -32,8 +41,8 @@
     enable = true;
     settings = {
       user = {
-        name = "ISOLinear Operator";
-        email = "iso@isolinear.local";
+        name = userDesc;
+        email = "${userName}@isolinear.local";
       };
       init.defaultBranch = "main";
       pull.rebase = true;

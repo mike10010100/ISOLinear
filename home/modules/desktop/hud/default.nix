@@ -10,7 +10,7 @@
   ...
 }:
 let
-  agentBridge = pkgs.callPackage ../../../../pkgs/agent-bridge { };
+  agentBridge = pkgs.agent-bridge or (pkgs.callPackage ../../../../pkgs/agent-bridge { });
 in
 {
   # Install Quickshell and the agent bridge into user profile

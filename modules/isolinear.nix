@@ -108,7 +108,7 @@ in
           modelPath = lib.mkOption {
             type = lib.types.nullOr lib.types.path;
             default = null;
-            description = "Path to default GGML model weights for whisper-cli.";
+            description = "Path to default GGML model weights for whisper-cli. Defaults to ggml-base.en.bin when speech is enabled.";
           };
           recordDurationSecs = lib.mkOption {
             type = lib.types.int;
@@ -156,25 +156,42 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable {
-    environment.etc."holodeck/profiles.json" = lib.mkIf (cfg.programs.holodeck.profiles != { }) {
-      text = builtins.toJSON cfg.programs.holodeck.profiles;
-      mode = "0644";
-    };
+  config = lib.mkIf cfg.enable (
+    let
+      speechCfg = cfg.services.agent-bridge.speech;
+      defaultModel = pkgs.fetchurl {
+        name = "ggml-base.en.bin";
+        url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin";
+        hash = "sha256-oDd5yG3zMjB19eeWyyzlAp8A7Ihp7uP9+4l6/jbG0AI=";
+      };
+      effectiveModel =
+        if speechCfg.modelPath != null then
+          speechCfg.modelPath
+        else if speechCfg.enable then
+          defaultModel
+        else
+          null;
+    in
+    {
+      environment.etc."holodeck/profiles.json" = lib.mkIf (cfg.programs.holodeck.profiles != { }) {
+        text = builtins.toJSON cfg.programs.holodeck.profiles;
+        mode = "0644";
+      };
 
-    environment.sessionVariables = lib.mkIf (cfg.services.agent-bridge.speech.modelPath != null) {
-      ISOLINEAR_WHISPER_MODEL = toString cfg.services.agent-bridge.speech.modelPath;
-    };
+      environment.sessionVariables = lib.mkIf (effectiveModel != null) {
+        ISOLINEAR_WHISPER_MODEL = toString effectiveModel;
+      };
 
-    environment.etc."isolinear/models/ggml-base.en.bin" = lib.mkIf (cfg.services.agent-bridge.speech.modelPath != null) {
-      source = cfg.services.agent-bridge.speech.modelPath;
-    };
+      environment.etc."isolinear/models/ggml-base.en.bin" = lib.mkIf (effectiveModel != null) {
+        source = effectiveModel;
+      };
 
-    environment.systemPackages = [
-      cfg.programs.holodeck.package
-      cfg.services.sensor-array.package
-      cfg.services.agent-bridge.package
-    ]
-    ++ lib.optional cfg.services.agent-bridge.speech.enable cfg.services.agent-bridge.speech.package;
-  };
+      environment.systemPackages = [
+        cfg.programs.holodeck.package
+        cfg.services.sensor-array.package
+        cfg.services.agent-bridge.package
+      ]
+      ++ lib.optional speechCfg.enable speechCfg.package;
+    }
+  );
 }

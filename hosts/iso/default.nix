@@ -16,9 +16,13 @@
   inputs,
   ...
 }:
+let
+  userName = config.isolinear.user.name or "iso";
+in
 {
   imports = [
     "${modulesPath}/installer/cd-dvd/installation-cd-minimal.nix"
+    ../../modules/isolinear.nix
   ];
 
   # Make the ISOLinear flake and disko reachable from the live environment so
@@ -36,14 +40,14 @@
   # the trust boundary is physical access to the installer (and root SSH for
   # nixos-anywhere). This is deliberately NOT the durable-password pattern
   # used by the workstation (hashedPasswordFile on /persist).
-  users.users.iso = {
+  users.users.${userName} = {
     isNormalUser = true;
     extraGroups = [ "wheel" ];
     initialPassword = "isolinear";
   };
 
   # Auto-login the defined operator user (upstream defaults to `nixos`).
-  services.getty.autologinUser = lib.mkForce "iso";
+  services.getty.autologinUser = lib.mkForce userName;
 
   services.openssh.settings.PermitRootLogin = lib.mkForce "prohibit-password";
 

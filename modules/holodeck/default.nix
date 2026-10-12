@@ -7,7 +7,7 @@
 
 let
   cfg = config.programs.holodeck;
-  holodeckPkg = pkgs.callPackage ../../pkgs/holodeck { };
+  holodeckPkg = pkgs.holodeck or (pkgs.callPackage ../../pkgs/holodeck { });
 in
 {
   options.programs.holodeck = {

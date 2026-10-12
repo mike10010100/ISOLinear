@@ -84,7 +84,10 @@
         iso = nixpkgs.lib.nixosSystem {
           system = "x86_64-linux";
           specialArgs = { inherit inputs self; };
-          modules = [ ./hosts/iso ];
+          modules = [
+            { nixpkgs.overlays = [ self.overlays.default ]; }
+            ./hosts/iso
+          ];
         };
       };
 
@@ -108,13 +111,15 @@
       packages = forAllSystems (
         system:
         let
-          pkgs = nixpkgs.legacyPackages.${system};
+          pkgs = nixpkgs.legacyPackages.${system}.extend self.overlays.default;
         in
         (nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          isolinear-core = pkgs.callPackage ./pkgs/isolinear-core { };
-          sensor-array = pkgs.callPackage ./pkgs/sensor-array { };
-          holodeck = pkgs.callPackage ./pkgs/holodeck { };
-          agent-bridge = pkgs.callPackage ./pkgs/agent-bridge { };
+          inherit (pkgs)
+            isolinear-core
+            sensor-array
+            holodeck
+            agent-bridge
+            ;
         })
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           iso = self.nixosConfigurations.iso.config.system.build.isoImage;

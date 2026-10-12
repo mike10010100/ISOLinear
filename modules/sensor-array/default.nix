@@ -7,7 +7,7 @@
 
 let
   cfg = config.services.sensor-array;
-  sensorArrayPkg = pkgs.callPackage ../../pkgs/sensor-array { };
+  sensorArrayPkg = pkgs.sensor-array or (pkgs.callPackage ../../pkgs/sensor-array { });
 in
 {
   options.services.sensor-array = {
