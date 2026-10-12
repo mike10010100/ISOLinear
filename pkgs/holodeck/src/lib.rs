@@ -27,5 +27,5 @@ pub mod worktree;
 
 pub use error::{HolodeckError, Result};
 pub use sandbox::{discover_bwrap, run_sandbox, SandboxConfig, SandboxOutput};
-pub use simulation::{simulate_vm, VmTestConfig, VmTestResult};
+pub use simulation::{build_microvm, discover_nix, simulate_vm, VmTestConfig, VmTestResult};
 pub use worktree::{EphemeralWorktree, GitWorktreeConfig};

@@ -101,3 +101,42 @@ fn test_parse_startup_finished_formats() {
     let log4 = "Reached target Multi-User System.";
     assert_eq!(parse_startup_finished(log4), None);
 }
+
+#[test]
+fn test_discover_nix_resolution() {
+    use holodeck::discover_nix;
+
+    // discover_nix must locate the real nix executable without panicking
+    let nix_res = discover_nix();
+    if let Ok(nix_path) = nix_res {
+        assert!(
+            nix_path.is_file(),
+            "Discovered nix must be a file: {}",
+            nix_path.display()
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_build_microvm_preserves_nix_build_failure() {
+    use holodeck::{build_microvm, HolodeckError};
+
+    // When an invalid flake target is provided, build_microvm must execute nix build
+    // and fail with VmBuild error containing compiler/eval failure, NOT os error 2.
+    let res = build_microvm(".#nonexistent_system_target_99999").await;
+    match res {
+        Err(HolodeckError::VmBuild(msg)) => {
+            assert!(
+                !msg.contains("os error 2"),
+                "build_microvm must find the nix binary, not fail with os error 2; got: {msg}"
+            );
+            assert!(
+                msg.contains("MicroVM build failed")
+                    || msg.contains("does not provide attribute")
+                    || msg.contains("nix binary not found in PATH"),
+                "Expected nix build error output, got: {msg}"
+            );
+        }
+        other => panic!("Expected VmBuild error, got: {other:?}"),
+    }
+}

@@ -95,3 +95,48 @@ fn test_voice_adversarial_model_path_resolution() {
     }
     let _ = fs::remove_file(&valid_model);
 }
+
+#[tokio::test]
+async fn test_cli_binary_exit_codes_when_daemon_down() {
+    let bin_path = env!("CARGO_BIN_EXE_isolinear-agent");
+    let dead_socket = "/tmp/isolinear_test_dead_socket_99999.sock";
+
+    // 1. isolinear-agent tools must exit with status 1 when daemon is down
+    let out = tokio::process::Command::new(bin_path)
+        .arg("tools")
+        .env("SENSOR_ARRAY_SOCKET", dead_socket)
+        .output()
+        .await
+        .expect("execute isolinear-agent tools");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "isolinear-agent tools must exit with code 1 when daemon is down"
+    );
+
+    // 2. isolinear-agent ping must exit with status 1 when daemon is down
+    let out = tokio::process::Command::new(bin_path)
+        .arg("ping")
+        .env("SENSOR_ARRAY_SOCKET", dead_socket)
+        .output()
+        .await
+        .expect("execute isolinear-agent ping");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "isolinear-agent ping must exit with code 1 when daemon is down"
+    );
+
+    // 3. isolinear-agent timeline must exit with status 1 when daemon is down
+    let out = tokio::process::Command::new(bin_path)
+        .arg("timeline")
+        .env("SENSOR_ARRAY_SOCKET", dead_socket)
+        .output()
+        .await
+        .expect("execute isolinear-agent timeline");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "isolinear-agent timeline must exit with code 1 when daemon is down"
+    );
+}

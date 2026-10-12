@@ -73,6 +73,42 @@ fn validate_flake_ref(flake_ref: &str) -> Result<()> {
     Ok(())
 }
 
+/// Discovers the path to the `nix` binary across system PATH and Nix profile locations.
+pub fn discover_nix() -> Result<PathBuf> {
+    // Check system PATH first
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("nix");
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    // Check standard Nix installation paths
+    for standard in [
+        "/run/current-system/sw/bin/nix",
+        "/nix/var/nix/profiles/default/bin/nix",
+    ] {
+        let candidate = PathBuf::from(standard);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+
+    // Check user profile
+    if let Ok(home) = std::env::var("HOME") {
+        let user_candidate = PathBuf::from(home).join(".nix-profile/bin/nix");
+        if user_candidate.is_file() {
+            return Ok(user_candidate);
+        }
+    }
+
+    Err(HolodeckError::VmBuild(
+        "nix binary not found in PATH or standard profiles (/run/current-system/sw/bin, /nix/var/nix/profiles/default/bin)".to_string(),
+    ))
+}
+
 /// Builds the NixOS `MicroVM` package and returns the path to the runner script.
 pub async fn build_microvm(flake_ref: &str) -> Result<PathBuf> {
     validate_flake_ref(flake_ref)?;
@@ -90,9 +126,45 @@ pub async fn build_microvm(flake_ref: &str) -> Result<PathBuf> {
         format!("{flake_ref}.config.system.build.vm")
     };
 
-    let mut cmd = Command::new("nix");
+    let nix_bin = discover_nix()?;
+    let mut cmd = Command::new(&nix_bin);
+
+    let mut path_dirs = Vec::new();
+    if let Some(parent) = nix_bin.parent() {
+        path_dirs.push(parent.to_path_buf());
+    }
+    path_dirs.push(PathBuf::from("/run/current-system/sw/bin"));
+    path_dirs.push(PathBuf::from("/nix/var/nix/profiles/default/bin"));
+    path_dirs.push(PathBuf::from("/bin"));
+    path_dirs.push(PathBuf::from("/usr/bin"));
+    if let Ok(existing_path) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&existing_path) {
+            if !path_dirs.contains(&dir) {
+                path_dirs.push(dir);
+            }
+        }
+    }
+    let combined_path = std::env::join_paths(&path_dirs).unwrap_or_default();
+
     cmd.env_clear();
-    cmd.env("PATH", "/run/current-system/sw/bin:/bin:/usr/bin");
+    cmd.env("PATH", combined_path);
+
+    for key in [
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "NIX_REMOTE",
+        "NIX_SSL_CERT_FILE",
+        "SSL_CERT_FILE",
+        "NIX_CONFIG",
+        "NIX_PATH",
+        "TMPDIR",
+    ] {
+        if let Ok(val) = std::env::var(key) {
+            cmd.env(key, val);
+        }
+    }
+
     cmd.args([
         "build",
         &vm_attr,

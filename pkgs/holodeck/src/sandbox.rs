@@ -93,6 +93,19 @@ pub fn discover_bwrap() -> Result<PathBuf> {
         return Ok(fallback);
     }
 
+    // Check standard Nix profiles
+    let default_profile = PathBuf::from("/nix/var/nix/profiles/default/bin/bwrap");
+    if default_profile.is_file() {
+        return Ok(default_profile);
+    }
+
+    if let Ok(home) = std::env::var("HOME") {
+        let candidate = PathBuf::from(home).join(".nix-profile/bin/bwrap");
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+
     Err(HolodeckError::BubblewrapNotFound(
         "bwrap binary not found in /run/wrappers/bin or system PATH".to_string(),
     ))

@@ -164,6 +164,7 @@ async fn main() -> Result<()> {
             }
             Err(e) => {
                 safe_eprintln(&format!("Failed to query telemetry: {e}"));
+                std::process::exit(1);
             }
         },
         Commands::Tools => match mcp.list_tools().await {
@@ -173,6 +174,7 @@ async fn main() -> Result<()> {
             }
             Err(e) => {
                 safe_eprintln(&format!("Failed to list tools: {e}"));
+                std::process::exit(1);
             }
         },
         Commands::Ping => {
@@ -191,6 +193,7 @@ async fn main() -> Result<()> {
             };
             if let Err(e) = agent_bridge::trigger_voice_command(&config).await {
                 safe_eprintln(&format!("Voice command failed: {e}"));
+                std::process::exit(1);
             }
         }
         Commands::Timeline {
@@ -276,6 +279,7 @@ async fn main() -> Result<()> {
                 }
                 Err(e) => {
                     safe_eprintln(&format!("Failed to query timeline: {e}"));
+                    std::process::exit(1);
                 }
             }
         }

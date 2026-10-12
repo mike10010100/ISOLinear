@@ -3,6 +3,7 @@
   rustPlatform,
   bubblewrap,
   git,
+  nix,
   makeWrapper,
 }:
 
@@ -23,11 +24,12 @@ rustPlatform.buildRustPackage {
 
   nativeCheckInputs = [
     git
+    nix
   ];
 
   postInstall = ''
     wrapProgram $out/bin/holodeck \
-      --prefix PATH : ${lib.makeBinPath [ bubblewrap git ]}
+      --prefix PATH : ${lib.makeBinPath [ bubblewrap git nix ]}
   '';
 
   meta = with lib; {
