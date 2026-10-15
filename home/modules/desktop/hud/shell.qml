@@ -477,6 +477,7 @@ ShellRoot {
             right: true
         }
         implicitHeight: 36
+        exclusiveZone: 36
         color: "transparent"
 
         WlrLayershell.layer: WlrLayer.Top

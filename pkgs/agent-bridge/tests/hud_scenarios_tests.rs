@@ -167,3 +167,11 @@ async fn test_microvm_simulation_execution() {
         );
     }
 }
+
+#[test]
+fn test_voice_config_duration_env_override() {
+    std::env::set_var("ISOLINEAR_VOICE_DURATION_SECS", "8");
+    let cfg = agent_bridge::VoiceConfig::default();
+    assert_eq!(cfg.max_record_seconds, 8);
+    std::env::remove_var("ISOLINEAR_VOICE_DURATION_SECS");
+}

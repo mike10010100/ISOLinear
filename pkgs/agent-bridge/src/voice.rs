@@ -23,9 +23,14 @@ pub struct VoiceConfig {
 
 impl Default for VoiceConfig {
     fn default() -> Self {
+        let max_record_seconds = std::env::var("ISOLINEAR_VOICE_DURATION_SECS")
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&d| d > 0 && d <= 60)
+            .unwrap_or(5);
         Self {
             wake_word: "computer".to_string(),
-            max_record_seconds: 5,
+            max_record_seconds,
             temp_audio_path: default_temp_audio_path(),
             model_path: None,
         }

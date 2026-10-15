@@ -15,6 +15,8 @@
 }:
 let
   luksMapper = config.isolinear.storage.luksMapperName or "cryptroot";
+  persistPath = config.isolinear.storage.persistPath or "/persist";
+  retentionDays = toString (config.isolinear.storage.retentionDays or 14);
   btrfsDevice = "/dev/disk/by-label/ISOLinear";
   userName = config.isolinear.user.name or "iso";
 in
@@ -58,11 +60,11 @@ in
         btrfs subvolume delete "$1"
       }
 
-      # Keep two weeks of pre-wipe roots for crash forensics, then reclaim them.
+      # Keep configured days of pre-wipe roots for crash forensics, then reclaim them.
       # -mindepth 1 ensures the search root itself (/btrfs_tmp/old_roots) is not
       # evaluated, preventing btrfs subvolume delete from failing on a regular directory.
       if [ -d /btrfs_tmp/old_roots ]; then
-        for i in $(find /btrfs_tmp/old_roots/ -mindepth 1 -maxdepth 1 -mtime +14); do
+        for i in $(find /btrfs_tmp/old_roots/ -mindepth 1 -maxdepth 1 -mtime +${retentionDays}); do
           delete_subvolume_recursively "$i"
         done
       fi
@@ -78,15 +80,28 @@ in
     ];
   };
 
+  # Ensure durable Universal Memory directory is owned by the operator user
+  systemd.tmpfiles.rules = [
+    "d ${persistPath}/var/lib/isolinear 0750 ${userName} users -"
+    "z ${persistPath}/var/lib/isolinear 0750 ${userName} users -"
+    "d /var/lib/isolinear 0750 ${userName} users -"
+    "z /var/lib/isolinear 0750 ${userName} users -"
+  ];
+
   # --- Durable system state ------------------------------------------------
-  environment.persistence."/persist" = {
+  environment.persistence.${persistPath} = {
     hideMounts = true;
     directories = [
       "/var/lib/nixos"
       "/var/lib/bluetooth"
       "/var/lib/NetworkManager"
       "/var/lib/systemd/coredump"
-      "/var/lib/isolinear"
+      {
+        directory = "/var/lib/isolinear";
+        user = userName;
+        group = "users";
+        mode = "0750";
+      }
       "/var/log"
       "/etc/NetworkManager/system-connections"
       "/etc/nixos"

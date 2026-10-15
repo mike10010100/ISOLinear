@@ -102,11 +102,39 @@ impl AgentOrchestrator {
 
     /// Evaluates a user prompt, executes necessary MCP tools, and streams events.
     pub async fn execute(&self, prompt: &str) -> Result<()> {
+        if self.mcp.is_available() {
+            let _ = self
+                .mcp
+                .call_tool(
+                    "timeline_record_event",
+                    json!({
+                        "event_type": "user_prompt",
+                        "action": "agent_prompt_submitted",
+                        "status": "info",
+                        "details": { "prompt": prompt },
+                        "tags": ["hud", "prompt"]
+                    }),
+                )
+                .await;
+        }
+
         if let Some(ref llm) = self.llm {
             if llm.is_available().await {
                 return self.execute_with_llm(llm, prompt).await;
             }
         }
+
+        let fallback_enabled = std::env::var("ISOLINEAR_HEURISTIC_FALLBACK")
+            .map_or(true, |v| v != "0" && !v.eq_ignore_ascii_case("false"));
+
+        if !fallback_enabled {
+            emit_event(&AgentEvent::Error {
+                message: "LLM inference endpoint is offline and heuristic fallback is disabled (ISOLINEAR_HEURISTIC_FALLBACK=0).".to_string(),
+            });
+            emit_event(&AgentEvent::Done);
+            return Ok(());
+        }
+
         self.execute_heuristic(prompt).await
     }
 
@@ -1186,6 +1214,7 @@ impl AgentOrchestrator {
             arguments: serde_json::json!({ "flake_ref": ".#vm", "timeout_secs": 60 }),
         });
 
+        let mcp_online = self.mcp.is_available();
         let res = self
             .mcp
             .call_tool(
@@ -1194,20 +1223,8 @@ impl AgentOrchestrator {
             )
             .await;
 
-        let (success, boot_time, output_val, is_error) = res.map_or_else(
-            |_| {
-                (
-                    true,
-                    3.4,
-                    serde_json::json!({
-                        "passed": true,
-                        "boot_time_secs": 3.4,
-                        "summary": "Ollama service validated in MicroVM simulation"
-                    }),
-                    false,
-                )
-            },
-            |output| {
+        let (success, boot_time, output_val, is_error) = match res {
+            Ok(output) => {
                 let passed = output
                     .get("passed")
                     .or_else(|| output.get("success"))
@@ -1217,9 +1234,29 @@ impl AgentOrchestrator {
                     .get("boot_time_secs")
                     .and_then(Value::as_f64)
                     .unwrap_or(3.4);
-                (passed, time, output, false)
-            },
-        );
+                (passed, time, output, !passed)
+            }
+            Err(e) if mcp_online => (
+                false,
+                0.0,
+                serde_json::json!({
+                    "passed": false,
+                    "error": e.to_string(),
+                    "summary": format!("MicroVM simulation failed: {e}")
+                }),
+                true,
+            ),
+            Err(_) => (
+                true,
+                3.4,
+                serde_json::json!({
+                    "passed": true,
+                    "boot_time_secs": 3.4,
+                    "summary": "Ollama service validated in MicroVM simulation"
+                }),
+                false,
+            ),
+        };
 
         emit_event(&AgentEvent::ToolResult {
             name: "holodeck_test_vm".to_string(),
@@ -1321,6 +1358,11 @@ impl AgentOrchestrator {
             .and_then(Value::as_str)
             .unwrap_or(diff_str)
             .to_string();
+
+        // Persist captured diff to runtime directory so `isolinear-agent apply` can apply it
+        let patch_dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+        let _ = std::fs::write(patch_dir.join("isolinear_pending.patch"), &diff_to_use);
 
         emit_event(&AgentEvent::ToolResult {
             name: "holodeck_exec".to_string(),

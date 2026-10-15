@@ -9,6 +9,11 @@ let
   cfg = config.isolinear;
 in
 {
+  imports = [
+    ./sensor-array
+    ./holodeck
+  ];
+
   options.isolinear = {
     enable = lib.mkEnableOption "ISOLinear Agentic Operating System";
 
@@ -159,6 +164,7 @@ in
   config = lib.mkIf cfg.enable (
     let
       speechCfg = cfg.services.agent-bridge.speech;
+      llmCfg = cfg.services.agent-bridge.llm;
       defaultModel = pkgs.fetchurl {
         name = "ggml-base.en.bin";
         url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin";
@@ -173,12 +179,30 @@ in
           null;
     in
     {
+      services.sensor-array = {
+        enable = lib.mkDefault cfg.services.sensor-array.enable;
+        package = lib.mkDefault cfg.services.sensor-array.package;
+        socketPath = lib.mkDefault cfg.services.sensor-array.socketPath;
+        logLevel = lib.mkDefault cfg.services.sensor-array.logLevel;
+      };
+
+      programs.holodeck = {
+        enable = lib.mkDefault cfg.programs.holodeck.enable;
+        package = lib.mkDefault cfg.programs.holodeck.package;
+      };
+
       environment.etc."holodeck/profiles.json" = lib.mkIf (cfg.programs.holodeck.profiles != { }) {
         text = builtins.toJSON cfg.programs.holodeck.profiles;
         mode = "0644";
       };
 
-      environment.sessionVariables = lib.mkIf (effectiveModel != null) {
+      environment.sessionVariables = {
+        ISOLINEAR_LLM_URL = llmCfg.endpoint;
+        ISOLINEAR_LLM_MODEL = llmCfg.model;
+        ISOLINEAR_HEURISTIC_FALLBACK = if llmCfg.heuristicFallback then "1" else "0";
+        ISOLINEAR_VOICE_DURATION_SECS = toString speechCfg.recordDurationSecs;
+      }
+      // lib.optionalAttrs (effectiveModel != null) {
         ISOLINEAR_WHISPER_MODEL = toString effectiveModel;
       };
 

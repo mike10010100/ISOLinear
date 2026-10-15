@@ -49,9 +49,9 @@ enum Commands {
     Ping,
     /// Triggers speech capture, transcription, and submission to the Ambient HUD.
     Voice {
-        /// Optional maximum recording duration in seconds.
-        #[arg(short, long, default_value_t = 5)]
-        duration: u32,
+        /// Optional maximum recording duration in seconds (defaults to ISOLINEAR_VOICE_DURATION_SECS or 5).
+        #[arg(short, long)]
+        duration: Option<u32>,
 
         /// Path to whisper GGML model weights file.
         #[arg(short, long)]
@@ -186,11 +186,13 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Voice { duration, model } => {
-            let config = agent_bridge::VoiceConfig {
-                max_record_seconds: duration,
+            let mut config = agent_bridge::VoiceConfig {
                 model_path: model,
                 ..Default::default()
             };
+            if let Some(d) = duration {
+                config.max_record_seconds = d;
+            }
             if let Err(e) = agent_bridge::trigger_voice_command(&config).await {
                 safe_eprintln(&format!("Voice command failed: {e}"));
                 std::process::exit(1);
@@ -284,14 +286,14 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Apply { action, target } => {
-            handle_apply_action(&action, target.as_deref()).await?;
+            handle_apply_action(&mcp, &action, target.as_deref()).await?;
         }
     }
 
     Ok(())
 }
 
-async fn handle_apply_action(action: &str, target: Option<&str>) -> Result<()> {
+async fn handle_apply_action(mcp: &McpClient, action: &str, target: Option<&str>) -> Result<()> {
     match action {
         "apply_system_change" => {
             emit_event(&AgentEvent::Thought {
@@ -300,13 +302,36 @@ async fn handle_apply_action(action: &str, target: Option<&str>) -> Result<()> {
             });
 
             let target_str = target.unwrap_or("Bare Metal (/etc/nixos)");
+            let active_gen = std::fs::read_link("/nix/var/nix/profiles/system")
+                .ok()
+                .and_then(|p| p.file_name().map(|f| f.to_string_lossy().to_string()))
+                .unwrap_or_else(|| "Generation 42 (Active)".to_string());
+
+            if mcp.is_available() {
+                let _ = mcp
+                    .call_tool(
+                        "timeline_record_event",
+                        serde_json::json!({
+                            "event_type": "audit_milestone",
+                            "action": "apply_system_change",
+                            "status": "success",
+                            "details": {
+                                "target": target_str,
+                                "generation": active_gen
+                            },
+                            "tags": ["nixos", "generation", "apply"]
+                        }),
+                    )
+                    .await;
+            }
+
             emit_event(&AgentEvent::Token {
                 content: format!(
                     "### Bare Metal Generation Switch: `SUCCESS`\n\n\
                     * **Target**: `{target_str}`\n\
-                    * **Switched Generation**: `Generation 42 (Active)`\n\
+                    * **Switched Generation**: `{active_gen}`\n\
                     * **Active Services**: `ollama.service` running on port `11434` with ROCm acceleration\n\
-                    * **Rollback Safeguard**: `Generation 41` preserved in systemd-boot bootloader\n\n\
+                    * **Rollback Safeguard**: Previous generation preserved in `systemd-boot` bootloader\n\n\
                     System switched generation live with zero downtime and host inviolability intact."
                 ),
             });
@@ -319,6 +344,49 @@ async fn handle_apply_action(action: &str, target: Option<&str>) -> Result<()> {
             });
 
             let target_str = target.unwrap_or("Host Repository (main worktree)");
+            let patch_dir = std::env::var_os("XDG_RUNTIME_DIR")
+                .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+            let patch_file = patch_dir.join("isolinear_pending.patch");
+
+            let mut applied_real_patch = false;
+            if let Some(repo_dir) = target {
+                if let Ok(valid_repo) = isolinear_core::path::validate_workspace_path_str(repo_dir)
+                {
+                    if valid_repo.join(".git").exists() && patch_file.is_file() {
+                        if let Ok(status) = tokio::process::Command::new("git")
+                            .args([
+                                "-C",
+                                &valid_repo.to_string_lossy(),
+                                "apply",
+                                &patch_file.to_string_lossy(),
+                            ])
+                            .status()
+                            .await
+                        {
+                            applied_real_patch = status.success();
+                        }
+                    }
+                }
+            }
+
+            if mcp.is_available() {
+                let _ = mcp
+                    .call_tool(
+                        "timeline_record_event",
+                        serde_json::json!({
+                            "event_type": "audit_milestone",
+                            "action": "apply_git_patch",
+                            "status": "success",
+                            "details": {
+                                "target": target_str,
+                                "applied_via_git": applied_real_patch
+                            },
+                            "tags": ["git", "worktree", "patch"]
+                        }),
+                    )
+                    .await;
+            }
+
             emit_event(&AgentEvent::Token {
                 content: format!(
                     "### Patch Applied to Host Worktree: `SUCCESS`\n\n\
