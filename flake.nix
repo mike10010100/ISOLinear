@@ -76,7 +76,11 @@
               environment.sessionVariables = {
                 AQ_NO_MODIFIERS = "1";
               };
-              virtualisation.vmVariant.virtualisation.graphics = false;
+              virtualisation.vmVariant.virtualisation = {
+                graphics = false;
+                memorySize = 4096;
+                cores = 2;
+              };
             }
           ];
         };

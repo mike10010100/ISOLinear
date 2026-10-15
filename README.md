@@ -108,9 +108,17 @@ nix run "github:nix-community/disko/725ea35e410ad83be4931d1bff7e090eacaf3563" --
 mkdir -p /mnt/persist/secrets && chmod 700 /mnt/persist/secrets
 nix shell nixpkgs#mkpasswd -c mkpasswd > /mnt/persist/secrets/iso-password.hash
 
-# Install onto the mounted target
+# Install onto the mounted target (bare metal / NVMe):
 nixos-install --flake .#workstation --no-root-passwd
+
+# Alternatively, for virtual machines (QEMU / KVM with virtio /dev/vda):
+# nixos-install --flake .#vm --no-root-passwd
 ```
+
+> **VM Display & Boot Notes**:
+> - **LUKS Password Prompt**: On boot, the disk encryption prompt (`cryptroot`) is directed to the primary graphical console (`tty0`) as well as the serial console (`ttyS0`). Enter your passphrase (default for demo/test installs: `isolinear`).
+> - **VirtIO-GPU & Wayland**: In virtualized environments (QEMU, KVM, virt-manager, Proxmox), `simpledrm` is blacklisted so `virtio_gpu` claims `/dev/dri/card0`, and `AQ_NO_MODIFIERS=1` is exported to prevent buffer allocation crashes under Hyprland / Aquamarine.
+
 
 ### The Sensor Array (MCP Telemetry Daemon)
 

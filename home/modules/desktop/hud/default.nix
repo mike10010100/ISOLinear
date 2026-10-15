@@ -45,6 +45,7 @@ in
         "PATH=${
           lib.makeBinPath [
             agentBridge
+            pkgs.kitty
             pkgs.quickshell
             pkgs.coreutils
           ]

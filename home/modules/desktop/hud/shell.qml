@@ -60,10 +60,12 @@ ShellRoot {
     }
 
     // --- Periodic Telemetry Poller ------------------------------------------
+    property string clockTime: Qt.formatDateTime(new Date(), "HH:mm:ss UTC")
+
     Process {
         id: telemetryProc
         command: ["isolinear-agent", "telemetry"]
-        running: false
+        running: true
 
         stdout: StdioCollector {
             onStreamFinished: {
@@ -94,11 +96,37 @@ ShellRoot {
         }
     }
 
+    Process {
+        id: termProc
+        command: ["kitty"]
+        running: false
+    }
+
+    Process {
+        id: wsProc
+        property int targetWs: 1
+        command: ["isolinear-agent", "run", "--prompt", "switch to workspace " + targetWs]
+        running: false
+    }
+
     Timer {
         interval: 5000
-        running: root.hudOpen
+        running: true
         repeat: true
-        onTriggered: telemetryProc.running = true
+        onTriggered: {
+            if (!telemetryProc.running) {
+                telemetryProc.running = true;
+            }
+        }
+    }
+
+    Timer {
+        interval: 1000
+        running: true
+        repeat: true
+        onTriggered: {
+            root.clockTime = Qt.formatDateTime(new Date(), "HH:mm:ss UTC");
+        }
     }
 
     // --- Agent Execution Process --------------------------------------------
@@ -270,6 +298,410 @@ ShellRoot {
         }
     }
 
+    // --- Diegetic Desktop Backdrop Layer ------------------------------------
+    PanelWindow {
+        id: backdropWindow
+        anchors {
+            top: true
+            bottom: true
+            left: true
+            right: true
+        }
+        color: "#06070a"
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.layer: WlrLayer.Background
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+        // Subtle Isolinear architectural grid & telemetry watermark
+        Canvas {
+            anchors.fill: parent
+            onPaint: {
+                var ctx = getContext("2d");
+                ctx.reset();
+
+                // Radial ambient glow
+                var grad = ctx.createRadialGradient(
+                    width * 0.5, height * 0.45, 40,
+                    width * 0.5, height * 0.45, Math.max(width, height) * 0.65
+                );
+                grad.addColorStop(0, "rgba(0, 229, 255, 0.055)");
+                grad.addColorStop(0.45, "rgba(0, 180, 216, 0.02)");
+                grad.addColorStop(1, "rgba(6, 7, 10, 0.0)");
+                ctx.fillStyle = grad;
+                ctx.fillRect(0, 0, width, height);
+
+                // Subtle 48px coordinate grid
+                ctx.strokeStyle = "rgba(28, 33, 50, 0.45)";
+                ctx.lineWidth = 1;
+                var step = 48;
+                for (var x = step; x < width; x += step) {
+                    ctx.beginPath();
+                    ctx.moveTo(x, 0);
+                    ctx.lineTo(x, height);
+                    ctx.stroke();
+                }
+                for (var y = step; y < height; y += step) {
+                    ctx.beginPath();
+                    ctx.moveTo(0, y);
+                    ctx.lineTo(width, y);
+                    ctx.stroke();
+                }
+
+                // Accent crosshairs at major intersections
+                ctx.strokeStyle = "rgba(0, 229, 255, 0.14)";
+                var major = step * 4;
+                for (var mx = major; mx < width; mx += major) {
+                    for (var my = major; my < height; my += major) {
+                        ctx.beginPath();
+                        ctx.moveTo(mx - 5, my);
+                        ctx.lineTo(mx + 5, my);
+                        ctx.moveTo(mx, my - 5);
+                        ctx.lineTo(mx, my + 5);
+                        ctx.stroke();
+                    }
+                }
+            }
+        }
+
+        // Center-bottom subtle interactive quick-action dock on empty desktop
+        ColumnLayout {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 36
+            spacing: 10
+
+            RowLayout {
+                Layout.alignment: Qt.AlignHCenter
+                spacing: 12
+
+                Rectangle {
+                    height: 36
+                    implicitWidth: summonRow.implicitWidth + 28
+                    Layout.preferredWidth: implicitWidth
+                    radius: 8
+                    color: summonMouse.containsMouse ? "#162030" : "#0d111a"
+                    border.color: summonMouse.containsMouse ? "#00e5ff" : "#1c2132"
+                    border.width: 1
+
+                    RowLayout {
+                        id: summonRow
+                        anchors.centerIn: parent
+                        spacing: 8
+
+                        Rectangle {
+                            width: 7
+                            height: 7
+                            radius: 3.5
+                            color: "#00e5ff"
+                        }
+
+                        Text {
+                            text: "OPEN AMBIENT HUD"
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 11
+                            font.bold: true
+                            color: summonMouse.containsMouse ? "#00e5ff" : "#e6edf3"
+                        }
+
+                        Text {
+                            text: "[SUPER + SPACE]"
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 10
+                            color: "#484f58"
+                        }
+                    }
+
+                    MouseArea {
+                        id: summonMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.hudOpen = true;
+                            telemetryProc.running = true;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 36
+                    implicitWidth: termDockRow.implicitWidth + 28
+                    Layout.preferredWidth: implicitWidth
+                    radius: 8
+                    color: termDockMouse.containsMouse ? "#162030" : "#0d111a"
+                    border.color: termDockMouse.containsMouse ? "#00b4d8" : "#1c2132"
+                    border.width: 1
+
+                    RowLayout {
+                        id: termDockRow
+                        anchors.centerIn: parent
+                        spacing: 8
+
+                        Text {
+                            text: ">_ LAUNCH TERMINAL"
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 11
+                            font.bold: true
+                            color: termDockMouse.containsMouse ? "#00e5ff" : "#e6edf3"
+                        }
+
+                        Text {
+                            text: "[SUPER + ENTER]"
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 10
+                            color: "#484f58"
+                        }
+                    }
+
+                    MouseArea {
+                        id: termDockMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            termProc.running = false;
+                            termProc.running = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Persistent Top Status Bar ------------------------------------------
+    PanelWindow {
+        id: topBarWindow
+        anchors {
+            top: true
+            left: true
+            right: true
+        }
+        implicitHeight: 36
+        color: "transparent"
+
+        WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+        Rectangle {
+            anchors.fill: parent
+            color: "#e60a0b10"
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: "#1c2132"
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                spacing: 10
+
+                // Left: Brand & Clickable HUD Toggle Pill
+                Rectangle {
+                    height: 24
+                    implicitWidth: hudTriggerRow.implicitWidth + 20
+                    Layout.preferredWidth: implicitWidth
+                    radius: 5
+                    color: root.hudOpen ? "#0e2b33" : (hudTriggerMouse.containsMouse ? "#1e2438" : "#12151f")
+                    border.color: root.hudOpen || hudTriggerMouse.containsMouse ? "#00e5ff" : "#1c2132"
+                    border.width: 1
+
+                    RowLayout {
+                        id: hudTriggerRow
+                        anchors.centerIn: parent
+                        spacing: 8
+
+                        Rectangle {
+                            width: 7
+                            height: 7
+                            radius: 3.5
+                            color: root.agentState === "error" ? "#ff4b4b" : (root.agentState === "thinking" ? "#a371f7" : "#00e5ff")
+                        }
+
+                        Text {
+                            text: "ISOLINEAR // HUD"
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 11
+                            font.bold: true
+                            color: "#00e5ff"
+                        }
+                    }
+
+                    MouseArea {
+                        id: hudTriggerMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.hudOpen = !root.hudOpen;
+                            if (root.hudOpen) {
+                                telemetryProc.running = true;
+                            }
+                        }
+                    }
+                }
+
+                // Quick Terminal Button
+                Rectangle {
+                    height: 24
+                    implicitWidth: termBtnRow.implicitWidth + 18
+                    Layout.preferredWidth: implicitWidth
+                    radius: 5
+                    color: termBtnMouse.containsMouse ? "#1e2438" : "#12151f"
+                    border.color: termBtnMouse.containsMouse ? "#00b4d8" : "#1c2132"
+                    border.width: 1
+
+                    RowLayout {
+                        id: termBtnRow
+                        anchors.centerIn: parent
+                        spacing: 6
+
+                        Text {
+                            text: ">_ Terminal"
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 10
+                            font.bold: true
+                            color: termBtnMouse.containsMouse ? "#00e5ff" : "#e6edf3"
+                        }
+                    }
+
+                    MouseArea {
+                        id: termBtnMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            termProc.running = false;
+                            termProc.running = true;
+                        }
+                    }
+                }
+
+                // Workspaces 1..5 Switcher
+                RowLayout {
+                    spacing: 4
+                    Repeater {
+                        model: [1, 2, 3, 4, 5]
+                        Rectangle {
+                            height: 22
+                            width: 24
+                            radius: 4
+                            color: root.telWorkspace === modelData ? "#0e2b33" : (wsMouse.containsMouse ? "#1e2438" : "#12151f")
+                            border.color: root.telWorkspace === modelData ? "#00e5ff" : "#1c2132"
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: modelData
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 10
+                                font.bold: root.telWorkspace === modelData
+                                color: root.telWorkspace === modelData ? "#00e5ff" : "#8b949e"
+                            }
+
+                            MouseArea {
+                                id: wsMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    root.telWorkspace = modelData;
+                                    wsProc.targetWs = modelData;
+                                    wsProc.running = false;
+                                    wsProc.running = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                // Center: Agent status indicator
+                Text {
+                    text: root.agentState === "idle" ? "SENSOR ARRAY // NOMINAL" : ("AGENT // " + root.agentState.toUpperCase())
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: 10
+                    color: root.agentState === "error" ? "#ff4b4b" : (root.agentState === "thinking" ? "#a371f7" : "#8b949e")
+                }
+
+                Item { Layout.fillWidth: true }
+
+                // Right: Live Telemetry Pills
+                Rectangle {
+                    height: 22
+                    implicitWidth: topIpText.implicitWidth + 16
+                    Layout.preferredWidth: implicitWidth
+                    radius: 4
+                    color: "#12151f"
+                    border.color: "#1c2132"
+                    Text {
+                        id: topIpText
+                        anchors.centerIn: parent
+                        text: root.telNetIface + ": " + root.telNetIp
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 10
+                        color: "#00b4d8"
+                    }
+                }
+
+                Rectangle {
+                    height: 22
+                    implicitWidth: topPwrText.implicitWidth + 16
+                    Layout.preferredWidth: implicitWidth
+                    radius: 4
+                    color: "#12151f"
+                    border.color: "#1c2132"
+                    Text {
+                        id: topPwrText
+                        anchors.centerIn: parent
+                        text: root.telAcOnline ? "AC Line" : (Math.round(root.telBattery) + "%")
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 10
+                        color: root.telAcOnline ? "#2ea043" : "#f5a623"
+                    }
+                }
+
+                Rectangle {
+                    height: 22
+                    implicitWidth: topVolText.implicitWidth + 16
+                    Layout.preferredWidth: implicitWidth
+                    radius: 4
+                    color: "#12151f"
+                    border.color: "#1c2132"
+                    Text {
+                        id: topVolText
+                        anchors.centerIn: parent
+                        text: root.telAudioMuted ? "MUTED" : ("Vol: " + Math.round(root.telAudioVol * 100) + "%")
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 10
+                        color: root.telAudioMuted ? "#ff4b4b" : "#8b949e"
+                    }
+                }
+
+                Rectangle {
+                    height: 22
+                    implicitWidth: clockText.implicitWidth + 16
+                    Layout.preferredWidth: implicitWidth
+                    radius: 4
+                    color: "#12151f"
+                    border.color: "#1c2132"
+                    Text {
+                        id: clockText
+                        anchors.centerIn: parent
+                        text: root.clockTime
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 10
+                        color: "#e6edf3"
+                    }
+                }
+            }
+        }
+    }
+
     // --- Overlay Layer Window -----------------------------------------------
     PanelWindow {
         id: overlayWindow
@@ -346,7 +778,8 @@ ShellRoot {
                     // Telemetry Pill: Workspace
                     Rectangle {
                         height: 22
-                        width: wsText.width + 16
+                        implicitWidth: wsText.implicitWidth + 16
+                        Layout.preferredWidth: implicitWidth
                         radius: 4
                         color: "#12151f"
                         border.color: "#1c2132"
@@ -363,7 +796,8 @@ ShellRoot {
                     // Telemetry Pill: Network IP
                     Rectangle {
                         height: 22
-                        width: ipText.width + 16
+                        implicitWidth: ipText.implicitWidth + 16
+                        Layout.preferredWidth: implicitWidth
                         radius: 4
                         color: "#12151f"
                         border.color: "#1c2132"
@@ -380,7 +814,8 @@ ShellRoot {
                     // Telemetry Pill: Power
                     Rectangle {
                         height: 22
-                        width: pwrText.width + 16
+                        implicitWidth: pwrText.implicitWidth + 16
+                        Layout.preferredWidth: implicitWidth
                         radius: 4
                         color: "#12151f"
                         border.color: "#1c2132"
@@ -397,7 +832,8 @@ ShellRoot {
                     // Telemetry Pill: Audio
                     Rectangle {
                         height: 22
-                        width: volText.width + 16
+                        implicitWidth: volText.implicitWidth + 16
+                        Layout.preferredWidth: implicitWidth
                         radius: 4
                         color: "#12151f"
                         border.color: "#1c2132"
@@ -483,7 +919,7 @@ ShellRoot {
 
                                     Rectangle {
                                         height: 28
-                                        width: chipText.width + 20
+                                        width: chipText.implicitWidth + 20
                                         radius: 14
                                         color: chipMouse.containsMouse ? "#1e2438" : "#12151f"
                                         border.color: chipMouse.containsMouse ? "#00e5ff" : "#1c2132"

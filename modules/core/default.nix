@@ -25,6 +25,7 @@ in
   # --- Bootloader & generational timeline (the "Linearity" pillar) ----------
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
+  boot.loader.timeout = lib.mkDefault 5;
   # Keep a safe history of immutable generations without exhausting the 2GB ESP.
   boot.loader.systemd-boot.configurationLimit = 10;
 
@@ -36,12 +37,20 @@ in
   boot.zfs.forceImportRoot = false;
 
   # Mirror the console to the serial port so headless agents (and CI/QEMU)
-  # can drive the machine. systemd automatically spawns a getty on every
-  # console listed on the kernel command line, so the second `console=`
-  # below is what produces serial-getty@ttyS0 — no explicit unit needed.
+  # can drive the machine while ensuring the primary active console (/dev/console)
+  # remains tty0 (the physical/virtual display). In the Linux kernel, the LAST
+  # console= argument becomes /dev/console and receives interactive initrd
+  # prompts (such as the LUKS passphrase). Listing tty0 last ensures the prompt
+  # is visible on the screen, while ttyS0 still receives kernel logs and spawns
+  # serial-getty@ttyS0.
+  #
+  # Additionally, blacklist simpledrm initcall so virtio_gpu in virtualized
+  # environments (QEMU / KVM with OVMF) claims /dev/dri/card0 instead of being
+  # displaced by simpledrm, preventing black screens under Wayland/KMS.
   boot.kernelParams = [
-    "console=tty0"
     "console=ttyS0,115200"
+    "console=tty0"
+    "initcall_blacklist=simpledrm_platform_driver_init"
   ];
 
   # --- Nix daemon ----------------------------------------------------------
