@@ -224,5 +224,42 @@ async fn test_cli_transactional_git_patch_apply_and_session_subcommands(
         "Expected 'Computer, engage' to apply staged unified diff cleanly, got:\n{after_engage}"
     );
 
+    // 9. Exercise `isolinear-agent triage` and `apply --action restart_systemd_unit`
+    let triage_out = tokio::process::Command::new(bin_path)
+        .arg("triage")
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(triage_out.status.success());
+    let triage_stdout = String::from_utf8_lossy(&triage_out.stdout);
+    assert!(
+        triage_stdout.contains("ALL SYSTEMS NOMINAL"),
+        "Expected nominal status report when no failures are active, got:\n{triage_stdout}"
+    );
+
+    let restart_apply_out = tokio::process::Command::new(bin_path)
+        .args([
+            "apply",
+            "--action",
+            "restart_systemd_unit",
+            "--target",
+            "postgresql.service",
+        ])
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(restart_apply_out.status.success());
+    let restart_stdout = String::from_utf8_lossy(&restart_apply_out.stdout);
+    assert!(
+        restart_stdout.contains("Yellow Alert Cleared"),
+        "Expected Yellow Alert Cleared confirmation, got:\n{restart_stdout}"
+    );
+
     Ok(())
 }

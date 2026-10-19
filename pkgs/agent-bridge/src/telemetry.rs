@@ -1,11 +1,14 @@
-//! High-speed telemetry collector for the Ambient HUD header bar.
+//! High-speed telemetry collector and Proactive "Yellow Alert" detector for the Ambient HUD header bar.
 
 use crate::error::Result;
 use crate::mcp_client::McpClient;
+use crate::proposal::{now_epoch_secs, PendingProposal, ProposalStore};
+use crate::session::SessionStore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 
-/// Compact summary of system status for the HUD top bar.
+/// Compact summary of system status and alert posture for the HUD top bar.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HudTelemetry {
     /// Active network connectivity state ("full", "limited", "none", etc.).
@@ -24,9 +27,86 @@ pub struct HudTelemetry {
     pub audio_muted: Option<bool>,
     /// Active Hyprland workspace ID.
     pub active_workspace: Option<i64>,
+    /// Ambient ship alert posture ("nominal" | "yellow").
+    pub alert_level: String,
+    /// Currently failed systemd units requiring operator attention.
+    pub failed_units: Vec<String>,
+    /// Human-readable alert banner text when `alert_level != "nominal"`.
+    pub alert_summary: Option<String>,
 }
 
-/// Gathers compact telemetry for the HUD bar via MCP.
+/// Evaluates timeline events (newest-first) and live unit states to determine
+/// which systemd units are currently in an unresolved failed state.
+#[must_use]
+pub fn resolve_active_failed_units(
+    timeline_events: &[Value],
+    live_units: &[Value],
+) -> (Vec<String>, Option<String>, Option<String>) {
+    let mut active_failed = Vec::new();
+    let mut resolved_units = HashSet::new();
+    let mut primary_hypothesis = None;
+    let mut primary_logs = None;
+
+    // 1. Inspect live systemd units first
+    for u in live_units {
+        if u.get("active_state").and_then(Value::as_str) == Some("failed") {
+            if let Some(name) = u.get("name").and_then(Value::as_str) {
+                if !active_failed.contains(&name.to_string()) {
+                    active_failed.push(name.to_string());
+                }
+            }
+        }
+    }
+
+    // 2. Inspect recent timeline events (returned newest-first by `timeline_query`)
+    for ev in timeline_events {
+        let ev_type = ev.get("event_type").and_then(Value::as_str).unwrap_or("");
+        let action = ev.get("action").and_then(Value::as_str).unwrap_or("");
+        let details = ev.get("details");
+
+        let unit_opt = details
+            .and_then(|d| d.get("unit").or_else(|| d.get("target")))
+            .and_then(Value::as_str)
+            .or_else(|| action.strip_prefix("systemd_unit_failed:"))
+            .or_else(|| action.strip_prefix("systemd_unit_recovered:"))
+            .or_else(|| action.strip_prefix("restart_systemd_unit:"));
+
+        let Some(unit_name) = unit_opt else {
+            continue;
+        };
+
+        if ev_type == "service_recovery"
+            || action.starts_with("systemd_unit_recovered:")
+            || action == "restart_systemd_unit"
+            || action.starts_with("restart_systemd_unit:")
+        {
+            resolved_units.insert(unit_name.to_string());
+        } else if (ev_type == "service_failure" || action.starts_with("systemd_unit_failed:"))
+            && !resolved_units.contains(unit_name)
+        {
+            if !active_failed.contains(&unit_name.to_string()) {
+                active_failed.push(unit_name.to_string());
+            }
+            if primary_hypothesis.is_none() {
+                primary_hypothesis = details
+                    .and_then(|d| d.get("hypothesis"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+            }
+            if primary_logs.is_none() {
+                primary_logs = details
+                    .and_then(|d| d.get("output"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+            }
+        }
+    }
+
+    (active_failed, primary_hypothesis, primary_logs)
+}
+
+/// Gathers compact telemetry and Yellow Alert status for the HUD bar via MCP.
+#[allow(clippy::too_many_lines)]
 pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
     let mut network_state = "unknown".to_string();
     let mut interface = None;
@@ -42,18 +122,18 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
         .call_tool("network_get_status", serde_json::json!({}))
         .await
     {
-        if let Some(state) = net.get("state").and_then(|s| s.as_str()) {
+        if let Some(state) = net.get("state").and_then(Value::as_str) {
             network_state = state.to_string();
         }
-        if let Some(devices) = net.get("devices").and_then(|d| d.as_array()) {
+        if let Some(devices) = net.get("devices").and_then(Value::as_array) {
             for dev in devices {
-                if dev.get("state").and_then(|s| s.as_str()) == Some("activated") {
+                if dev.get("state").and_then(Value::as_str) == Some("activated") {
                     interface = dev
                         .get("interface")
-                        .and_then(|i| i.as_str())
+                        .and_then(Value::as_str)
                         .map(ToString::to_string);
-                    if let Some(ips) = dev.get("ip4_addresses").and_then(|a| a.as_array()) {
-                        if let Some(first_ip) = ips.first().and_then(|ip| ip.as_str()) {
+                    if let Some(ips) = dev.get("ip4_addresses").and_then(Value::as_array) {
+                        if let Some(first_ip) = ips.first().and_then(Value::as_str) {
                             ip_address = Some(first_ip.to_string());
                             break;
                         }
@@ -72,9 +152,9 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
             .get("on_battery")
             .and_then(Value::as_bool)
             .map(|on_bat| !on_bat);
-        if let Some(devices) = power.get("devices").and_then(|d| d.as_array()) {
+        if let Some(devices) = power.get("devices").and_then(Value::as_array) {
             for dev in devices {
-                if dev.get("device_type").and_then(|t| t.as_str()) == Some("battery") {
+                if dev.get("device_type").and_then(Value::as_str) == Some("battery") {
                     battery_percentage = dev.get("percentage").and_then(Value::as_f64);
                     break;
                 }
@@ -97,7 +177,6 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
         .await
     {
         if let Some(arr) = ws_list.as_array() {
-            // Find active/focused workspace; fallback to first workspace if not identified
             let active = arr
                 .iter()
                 .find(|w| w.get("is_active").and_then(Value::as_bool).unwrap_or(false))
@@ -106,6 +185,77 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
             if let Some(ws) = active {
                 active_workspace = ws.get("id").and_then(Value::as_i64);
             }
+        }
+    }
+
+    // 5. Query Yellow Alert posture from live systemd units + Universal Memory timeline
+    let live_units = mcp
+        .call_tool("systemd_list_units", serde_json::json!({ "scope": "user" }))
+        .await
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+
+    let timeline_events = mcp
+        .call_tool("timeline_query", serde_json::json!({ "limit": 20 }))
+        .await
+        .ok()
+        .and_then(|v| {
+            v.as_array().cloned().or_else(|| {
+                v.as_str()
+                    .and_then(|s| serde_json::from_str::<Vec<Value>>(s).ok())
+            })
+        })
+        .unwrap_or_default();
+
+    let (failed_units, hypothesis, log_excerpt) =
+        resolve_active_failed_units(&timeline_events, &live_units);
+
+    let (alert_level, alert_summary) = failed_units.first().map_or_else(
+        || ("nominal".to_string(), None),
+        |primary_unit| {
+            let summary_banner = format!(
+                "YELLOW ALERT // {} FAILED — CLICK TO TRIAGE",
+                failed_units.join(", ")
+            );
+            let hyp = hypothesis.unwrap_or_else(|| {
+                format!(
+                    "Systemd unit '{primary_unit}' terminated abnormally and entered failed state."
+                )
+            });
+            let logs = log_excerpt.unwrap_or_else(|| {
+                format!("[systemd D-Bus] Unit {primary_unit}: ActiveState=failed, SubState=failed")
+            });
+
+            // Pre-stage a Yellow Alert remediation proposal in ProposalStore so the HUD or
+            // conversational "Computer, engage" can immediately execute recovery.
+            let prop = PendingProposal {
+                id: format!("prop-yellow-alert-{primary_unit}"),
+                category: "yellow_alert".to_string(),
+                title: format!("Yellow Alert Diagnostic: {primary_unit}"),
+                summary: hyp,
+                diff: logs,
+                status: "verified".to_string(),
+                action: "restart_systemd_unit".to_string(),
+                action_label: format!("Restart {primary_unit} & Clear Alert"),
+                target: primary_unit.clone(),
+                created_at: now_epoch_secs(),
+            };
+            let _ = ProposalStore::new().save(&prop);
+
+            ("yellow".to_string(), Some(summary_banner))
+        },
+    );
+
+    // Keep SessionStore aware of active failed unit if no unit was previously focused
+    if let Some(primary_unit) = failed_units.first() {
+        let session_store = SessionStore::new();
+        let mut state = session_store.load();
+        if state.last_unit.is_none() {
+            state.last_unit = Some(primary_unit.clone());
+            state.last_proposal_id = Some(format!("prop-yellow-alert-{primary_unit}"));
+            state.last_action = Some("restart_systemd_unit".to_string());
+            let _ = session_store.save(&mut state);
         }
     }
 
@@ -118,5 +268,52 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
         audio_volume,
         audio_muted,
         active_workspace,
+        alert_level,
+        failed_units,
+        alert_summary,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_resolve_active_failed_units_tracks_failures_and_recoveries() {
+        // Timeline events are ordered newest-first
+        let events = vec![
+            json!({
+                "event_type": "service_recovery",
+                "action": "systemd_unit_recovered:redis.service",
+                "details": { "unit": "redis.service" }
+            }),
+            json!({
+                "event_type": "service_failure",
+                "action": "systemd_unit_failed:redis.service",
+                "details": {
+                    "unit": "redis.service",
+                    "hypothesis": "Redis OOM",
+                    "output": "redisoom"
+                }
+            }),
+            json!({
+                "event_type": "service_failure",
+                "action": "systemd_unit_failed:postgresql.service",
+                "details": {
+                    "unit": "postgresql.service",
+                    "hypothesis": "Socket bind conflict in 'postgresql.service'",
+                    "output": "FATAL: could not bind IPv4 address 127.0.0.1:5432"
+                }
+            }),
+        ];
+
+        let (failed, hyp, logs) = resolve_active_failed_units(&events, &[]);
+        assert_eq!(failed, vec!["postgresql.service".to_string()]);
+        assert_eq!(
+            hyp.as_deref(),
+            Some("Socket bind conflict in 'postgresql.service'")
+        );
+        assert!(logs.unwrap_or_default().contains("5432"));
+    }
 }
