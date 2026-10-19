@@ -464,4 +464,21 @@ async fn test_mcp_real_interface_timeline_query_and_record() {
         props.get("search").is_some(),
         "timeline_query schema must expose 'search' parameter"
     );
+
+    let holodeck_tool = tools
+        .iter()
+        .find(|t| t.name == "holodeck_exec")
+        .expect("holodeck_exec must be registered");
+    let hd_props = holodeck_tool
+        .input_schema
+        .get("properties")
+        .expect("holodeck_exec schema properties");
+    assert!(
+        hd_props.get("profile").is_some(),
+        "holodeck_exec schema must expose 'profile' parameter"
+    );
+    assert!(
+        hd_props.get("timeout_secs").is_some(),
+        "holodeck_exec schema must expose 'timeout_secs' parameter"
+    );
 }

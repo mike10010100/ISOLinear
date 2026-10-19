@@ -18,6 +18,24 @@ in
       default = sensorArrayPkg;
       description = "The sensor-array package to run.";
     };
+
+    socketPath = lib.mkOption {
+      type = lib.types.str;
+      default = "%t/sensor-array.sock";
+      description = "Unix domain socket path for ambient MCP JSON-RPC.";
+    };
+
+    logLevel = lib.mkOption {
+      type = lib.types.enum [
+        "trace"
+        "debug"
+        "info"
+        "warn"
+        "error"
+      ];
+      default = "info";
+      description = "Daemon tracing log verbosity.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -31,17 +49,22 @@ in
       after = [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
 
+      environment = {
+        RUST_LOG = cfg.logLevel;
+      };
+
       path = [
         config.programs.holodeck.package
         config.nix.package
         pkgs.bubblewrap
         pkgs.coreutils
+        pkgs.git
         pkgs.systemd
         pkgs.wireplumber
       ];
 
       serviceConfig = {
-        ExecStart = "${cfg.package}/bin/sensor-array --socket %t/sensor-array.sock";
+        ExecStart = "${cfg.package}/bin/sensor-array --socket ${cfg.socketPath}";
         WorkingDirectory = "%h";
         Restart = "on-failure";
         RestartSec = "3s";

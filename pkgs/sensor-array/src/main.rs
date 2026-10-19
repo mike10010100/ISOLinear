@@ -56,7 +56,7 @@ async fn main() -> Result<()> {
     info!("Initializing ISOLinear Sensor Array daemon");
 
     let registry = Arc::new(ToolRegistry::new().await?);
-    let server = Arc::new(McpServer::new(registry));
+    let server = Arc::new(McpServer::new(Arc::clone(&registry)));
     let cancel = CancellationToken::new();
 
     let cancel_sig = cancel.clone();
@@ -96,6 +96,8 @@ async fn main() -> Result<()> {
     });
 
     if let Some(socket_path) = args.socket {
+        let _watcher =
+            sensor_array::spawn_systemd_failure_watcher(Arc::clone(&registry), cancel.clone());
         run_socket(server, socket_path, cancel).await?;
     } else {
         run_stdio(server, cancel).await?;

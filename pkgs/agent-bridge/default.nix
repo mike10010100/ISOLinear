@@ -2,11 +2,12 @@
   lib,
   rustPlatform,
   pkg-config,
+  git,
 }:
 
 rustPlatform.buildRustPackage {
   pname = "agent-bridge";
-  version = "0.1.0";
+  version = "0.2.0";
 
   src = lib.cleanSource ../..;
   buildAndTestSubdir = "pkgs/agent-bridge";
@@ -17,6 +18,10 @@ rustPlatform.buildRustPackage {
 
   nativeBuildInputs = [
     pkg-config
+  ];
+
+  nativeCheckInputs = [
+    git
   ];
 
   meta = with lib; {

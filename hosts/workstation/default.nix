@@ -64,6 +64,7 @@
     "virtio_pci"
     "virtio_scsi"
     "virtio_net"
+    "virtio_gpu"
   ];
 
   # QEMU / KVM virtualization specialisation.
@@ -78,5 +79,10 @@
     environment.sessionVariables = {
       AQ_NO_MODIFIERS = "1";
     };
+  };
+
+  virtualisation.vmVariant.virtualisation = {
+    memorySize = 4096;
+    cores = 2;
   };
 }

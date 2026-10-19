@@ -1,0 +1,146 @@
+name: CI & Release
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version-bump-check:
+    name: Enforce Semantic Version Bump & CHANGELOG on PRs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    if: github.event_name == 'pull_request'
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify Semantic Version Bump & CHANGELOG Entry
+        run: |
+          chmod +x ./scripts/check_version_bump.sh
+          ./scripts/check_version_bump.sh
+
+  quality-gate:
+    name: Rust Quality Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install System Test Dependencies (bubblewrap, pkg-config)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap pkg-config
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Enable Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: 1. Enforce Code Formatting
+        run: cargo fmt --all -- --check
+
+      - name: 2. Enforce Strict Clippy Lints
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: 3. Run Full Test Suite
+        run: cargo test --all-targets
+
+  nix-flake-gate:
+    name: Nix Flake & Hermetic Package Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v30
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: 1. Flake Evaluation & Packaging Check
+        run: nix flake check
+
+      - name: 2. Hermetic Package Builds
+        run: |
+          nix build \
+            .#packages.x86_64-linux.isolinear-core \
+            .#packages.x86_64-linux.holodeck \
+            .#packages.x86_64-linux.sensor-array \
+            .#packages.x86_64-linux.agent-bridge \
+            --no-link
+
+  release:
+    name: Auto-Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: [quality-gate, nix-flake-gate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      checks: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Extract Current Version
+        id: pkg_info
+        run: |
+          VERSION=$(grep -m1 '^[[:space:]]*version[[:space:]]*=' Cargo.toml | awk -F'"' '{print $2}')
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Detected version: ${VERSION}"
+
+      - name: Check if Version Already Released on GitHub
+        id: check_released
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="v${{ steps.pkg_info.outputs.version }}"
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+            echo "Version ${{ steps.pkg_info.outputs.version }} is already released on GitHub."
+          else
+            echo "released=false" >> "$GITHUB_OUTPUT"
+            echo "Version ${{ steps.pkg_info.outputs.version }} is NOT released on GitHub yet."
+          fi
+
+      - name: Create or Update GitHub Release Tag
+        if: steps.check_released.outputs.released == 'false'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: "v${{ steps.pkg_info.outputs.version }}"
+        run: |
+          echo "Creating GitHub Release ${TAG_NAME}..."
+          if [ -f CHANGELOG.md ]; then
+            gh release create "${TAG_NAME}" \
+              --target "${GITHUB_SHA}" \
+              --title "${TAG_NAME} - Production Release" \
+              --notes-file CHANGELOG.md
+          else
+            gh release create "${TAG_NAME}" \
+              --target "${GITHUB_SHA}" \
+              --title "${TAG_NAME} - Production Release" \
+              --generate-notes
+          fi

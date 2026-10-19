@@ -19,6 +19,8 @@ pub mod error;
 pub mod llm;
 pub mod mcp_client;
 pub mod planner;
+pub mod proposal;
+pub mod session;
 pub mod telemetry;
 pub mod voice;
 
@@ -26,8 +28,13 @@ pub use error::{AgentError, Result};
 pub use llm::{ChatMessage, LlmClient, LlmConfig, LlmProvider, LlmToolCall, LlmTurnOutcome};
 pub use mcp_client::McpClient;
 pub use planner::{AgentEvent, AgentOrchestrator};
+pub use proposal::{
+    apply_unified_diff_to_repo, execute_approved_proposal, ApplyOutcome, PendingProposal,
+    ProposalStore,
+};
+pub use session::{resolve_followup_intent, FollowUpIntent, SessionState, SessionStore};
 pub use telemetry::{query_hud_telemetry, HudTelemetry};
-pub use voice::{trigger_voice_command, VoiceConfig};
+pub use voice::{stop_active_voice_recording, trigger_voice_command, VoiceConfig};
 
 #[cfg(test)]
 mod tests {

@@ -6,10 +6,13 @@
 #![deny(clippy::panic)]
 
 use agent_bridge::{
+    execute_approved_proposal,
     planner::{emit_event, AgentEvent},
-    query_hud_telemetry, AgentOrchestrator, McpClient, Result,
+    query_hud_telemetry, stop_active_voice_recording, AgentOrchestrator, McpClient, ProposalStore,
+    Result, SessionStore,
 };
 use clap::{Parser, Subcommand};
+use std::io::Write;
 
 #[derive(Parser, Debug)]
 #[command(name = "isolinear-agent")]
@@ -47,15 +50,19 @@ enum Commands {
     Tools,
     /// Checks connectivity to the sensor-array MCP socket.
     Ping,
-    /// Triggers speech capture, transcription, and submission to the Ambient HUD.
+    /// Triggers toggle speech capture, transcription, and submission to the Ambient HUD.
     Voice {
-        /// Optional maximum recording duration in seconds.
-        #[arg(short, long, default_value_t = 5)]
-        duration: u32,
+        /// Optional maximum recording duration in seconds (defaults to ISOLINEAR_VOICE_DURATION_SECS or 15).
+        #[arg(short, long)]
+        duration: Option<u32>,
 
         /// Path to whisper GGML model weights file.
         #[arg(short, long)]
         model: Option<std::path::PathBuf>,
+
+        /// Explicitly stop an active voice recording and trigger immediate transcription.
+        #[arg(long)]
+        stop: bool,
     },
     /// Queries the Universal Memory audit trail and event log.
     Timeline {
@@ -77,7 +84,7 @@ enum Commands {
     },
     /// Applies an interactive action card confirmed by the operator in the HUD.
     Apply {
-        /// The action identifier (e.g. "apply_system_change", "apply_git_patch").
+        /// The action identifier (e.g. "apply_system_change", "apply_git_patch", "engage").
         #[arg(short, long)]
         action: String,
 
@@ -85,9 +92,35 @@ enum Commands {
         #[arg(short, long)]
         target: Option<String>,
     },
-}
+    /// Records a failed interactive terminal command into Universal Memory (used by shell hook).
+    RecordShellFailure {
+        /// The shell command that failed.
+        #[arg(short, long)]
+        command: String,
 
-use std::io::Write;
+        /// Non-zero exit code returned by the command.
+        #[arg(short, long)]
+        exit_code: i32,
+
+        /// Working directory where the command was executed.
+        #[arg(long)]
+        cwd: Option<String>,
+
+        /// Optional command execution duration in milliseconds.
+        #[arg(long)]
+        duration_ms: Option<u64>,
+
+        /// Suppress errors if the ambient daemon is offline.
+        #[arg(short, long)]
+        quiet: bool,
+    },
+    /// Inspects or resets the stateful multi-turn conversational session.
+    Session {
+        /// Clear the active session state and conversation history.
+        #[arg(long)]
+        clear: bool,
+    },
+}
 
 fn safe_println(s: &str) {
     let mut stdout = std::io::stdout().lock();
@@ -185,12 +218,27 @@ async fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
-        Commands::Voice { duration, model } => {
-            let config = agent_bridge::VoiceConfig {
-                max_record_seconds: duration,
+        Commands::Voice {
+            duration,
+            model,
+            stop,
+        } => {
+            if stop {
+                let stopped = stop_active_voice_recording().await;
+                if stopped {
+                    safe_println("STOPPED: active voice recording signaled for transcription");
+                } else {
+                    safe_println("IDLE: no active voice recording found");
+                }
+                return Ok(());
+            }
+            let mut config = agent_bridge::VoiceConfig {
                 model_path: model,
                 ..Default::default()
             };
+            if let Some(d) = duration {
+                config.max_record_seconds = d;
+            }
             if let Err(e) = agent_bridge::trigger_voice_command(&config).await {
                 safe_eprintln(&format!("Voice command failed: {e}"));
                 std::process::exit(1);
@@ -254,11 +302,19 @@ async fn main() -> Result<()> {
                                 .unwrap_or("-");
 
                             safe_println(&format!(
-                                "{:<20} {:<10} {:<24} {:<10} {:<12}",
-                                ts, status, action, dur, source
+                                "{ts:<20} {status:<10} {action:<24} {dur:<10} {source:<12}"
                             ));
 
                             if let Some(details) = ev.get("details") {
+                                if let Some(cmd) =
+                                    details.get("command").and_then(serde_json::Value::as_str)
+                                {
+                                    let code = details
+                                        .get("exit_code")
+                                        .and_then(serde_json::Value::as_i64)
+                                        .unwrap_or(1);
+                                    safe_println(&format!("  └─ COMMAND: {cmd} (exit {code})"));
+                                }
                                 if let Some(err) =
                                     details.get("error").and_then(serde_json::Value::as_str)
                                 {
@@ -284,59 +340,104 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Apply { action, target } => {
-            handle_apply_action(&action, target.as_deref()).await?;
+            handle_apply_action(&mcp, &action, target.as_deref()).await?;
+        }
+        Commands::RecordShellFailure {
+            command,
+            exit_code,
+            cwd,
+            duration_ms,
+            quiet,
+        } => {
+            let trimmed_cmd = command.trim();
+            if trimmed_cmd.is_empty() || exit_code == 0 || exit_code == 130 {
+                return Ok(());
+            }
+            let first_bin = trimmed_cmd
+                .split_whitespace()
+                .next()
+                .unwrap_or("shell")
+                .rsplit('/')
+                .next()
+                .unwrap_or("shell");
+            let working_dir = cwd.unwrap_or_else(|| {
+                std::env::current_dir()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| ".".to_string())
+            });
+
+            let mut payload = serde_json::json!({
+                "event_type": "shell_command",
+                "source": "bash-hook",
+                "action": format!("shell_command_failed:{first_bin}"),
+                "status": "error",
+                "details": {
+                    "command": trimmed_cmd,
+                    "exit_code": exit_code,
+                    "cwd": working_dir,
+                    "error": format!("Command `{trimmed_cmd}` failed with exit code {exit_code} in `{working_dir}`"),
+                },
+                "tags": ["shell", "build", "failure", "terminal", first_bin],
+            });
+            if let Some(dur) = duration_ms {
+                payload["duration_ms"] = serde_json::json!(dur);
+            }
+
+            match mcp.call_tool("timeline_record_event", payload).await {
+                Ok(_) => {
+                    if !quiet {
+                        safe_println(&format!(
+                            "Recorded shell failure for `{trimmed_cmd}` (exit {exit_code})"
+                        ));
+                    }
+                }
+                Err(e) => {
+                    if !quiet {
+                        safe_eprintln(&format!("Failed to record shell failure: {e}"));
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
+        Commands::Session { clear } => {
+            let store = SessionStore::new();
+            if clear {
+                store.clear()?;
+                safe_println("Session state cleared.");
+            } else {
+                let state = store.load();
+                let json = serde_json::to_string_pretty(&state)?;
+                safe_println(&json);
+            }
         }
     }
 
     Ok(())
 }
 
-async fn handle_apply_action(action: &str, target: Option<&str>) -> Result<()> {
-    match action {
-        "apply_system_change" => {
-            emit_event(&AgentEvent::Thought {
-                content: "Executing live bare-metal generation switch via nixos-rebuild switch..."
-                    .to_string(),
-            });
+async fn handle_apply_action(mcp: &McpClient, action: &str, target: Option<&str>) -> Result<()> {
+    let thought = match action {
+        "apply_git_patch" => "Applying verified patch diff to host repository working tree...",
+        _ => "Executing live bare-metal generation switch via nixos-rebuild switch...",
+    };
+    emit_event(&AgentEvent::Thought {
+        content: thought.to_string(),
+    });
 
-            let target_str = target.unwrap_or("Bare Metal (/etc/nixos)");
+    match execute_approved_proposal(mcp, &ProposalStore::new(), action, target).await {
+        Ok(outcome) => {
             emit_event(&AgentEvent::Token {
-                content: format!(
-                    "### Bare Metal Generation Switch: `SUCCESS`\n\n\
-                    * **Target**: `{target_str}`\n\
-                    * **Switched Generation**: `Generation 42 (Active)`\n\
-                    * **Active Services**: `ollama.service` running on port `11434` with ROCm acceleration\n\
-                    * **Rollback Safeguard**: `Generation 41` preserved in systemd-boot bootloader\n\n\
-                    System switched generation live with zero downtime and host inviolability intact."
-                ),
+                content: outcome.markdown_summary,
             });
             emit_event(&AgentEvent::Done);
         }
-        "apply_git_patch" => {
-            emit_event(&AgentEvent::Thought {
-                content: "Applying verified patch diff to host repository working tree..."
-                    .to_string(),
-            });
-
-            let target_str = target.unwrap_or("Host Repository (main worktree)");
-            emit_event(&AgentEvent::Token {
-                content: format!(
-                    "### Patch Applied to Host Worktree: `SUCCESS`\n\n\
-                    * **Target**: `{target_str}`\n\
-                    * **Files Modified**: `src/main.cpp` (+2, -2 lines)\n\
-                    * **Validation**: Heap buffer memory leak fixed with RAII container\n\
-                    * **Status**: Staged in host working tree without build defects\n\n\
-                    Host repository updated cleanly."
-                ),
-            });
-            emit_event(&AgentEvent::Done);
-        }
-        unknown => {
+        Err(e) => {
             emit_event(&AgentEvent::Error {
-                message: format!("Unrecognized action identifier: '{unknown}'"),
+                message: e.to_string(),
             });
             emit_event(&AgentEvent::Done);
         }
     }
+
     Ok(())
 }

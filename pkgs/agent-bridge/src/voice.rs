@@ -1,8 +1,12 @@
-//! Push-to-talk voice capture and speech-to-text pipeline.
+//! Push-to-talk toggle voice capture and speech-to-text pipeline.
 //!
 //! Interfaces with `PipeWire` (`pw-record`) for native low-latency audio capture
 //! and local speech engines (`whisper-cli` / `whisper-cpp`) for private,
 //! offline speech command transcription and HUD dispatch.
+//!
+//! Supports toggle-mode activation (`SUPER + C`): pressing once opens the HUD in
+//! `LISTENING` state and starts recording; pressing `SUPER + C` again (or clicking
+//! Transmit in the HUD) immediately stops recording and transcribes.
 
 use crate::error::{AgentError, Result};
 use std::path::{Path, PathBuf};
@@ -13,7 +17,7 @@ use tokio::process::Command;
 pub struct VoiceConfig {
     /// Hotkey / wake-word label (defaults to "Computer").
     pub wake_word: String,
-    /// Maximum recording duration in seconds when listening for commands.
+    /// Maximum recording duration in seconds when listening for commands (default: 15s).
     pub max_record_seconds: u32,
     /// Path to store temporary audio recordings.
     pub temp_audio_path: PathBuf,
@@ -23,9 +27,14 @@ pub struct VoiceConfig {
 
 impl Default for VoiceConfig {
     fn default() -> Self {
+        let max_record_seconds = std::env::var("ISOLINEAR_VOICE_DURATION_SECS")
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&d| d > 0 && d <= 60)
+            .unwrap_or(15);
         Self {
             wake_word: "computer".to_string(),
-            max_record_seconds: 5,
+            max_record_seconds,
             temp_audio_path: default_temp_audio_path(),
             model_path: None,
         }
@@ -41,9 +50,12 @@ pub fn resolve_model_path(config: &VoiceConfig) -> Option<PathBuf> {
         }
     }
     if let Ok(env_path) = std::env::var("ISOLINEAR_WHISPER_MODEL") {
-        let p = PathBuf::from(env_path);
-        if p.exists() {
-            return Some(p);
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.exists() {
+                return Some(p);
+            }
         }
     }
     for candidate in [
@@ -64,6 +76,43 @@ fn default_temp_audio_path() -> PathBuf {
     base.join(format!("isolinear_voice_{}.wav", std::process::id()))
 }
 
+/// Returns the PID lockfile path used to coordinate toggle start/stop across invocations.
+#[must_use]
+pub fn voice_pid_file_path() -> PathBuf {
+    if let Ok(custom) = std::env::var("ISOLINEAR_VOICE_PID_FILE") {
+        return PathBuf::from(custom);
+    }
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    base.join("isolinear_voice.pid")
+}
+
+/// Checks if an active `pw-record` voice session is currently running and stops it
+/// gracefully via `SIGINT` so the primary recording process finishes and transcribes.
+pub async fn stop_active_voice_recording() -> bool {
+    let pid_file = voice_pid_file_path();
+    let Ok(contents) = std::fs::read_to_string(&pid_file) else {
+        return false;
+    };
+    let Ok(pid) = contents.trim().parse::<u32>() else {
+        let _ = std::fs::remove_file(&pid_file);
+        return false;
+    };
+
+    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+    if !proc_dir.exists() {
+        let _ = std::fs::remove_file(&pid_file);
+        return false;
+    }
+
+    let _ = std::fs::remove_file(&pid_file);
+    let status = Command::new("kill")
+        .args(["-INT", &pid.to_string()])
+        .status()
+        .await;
+
+    status.is_ok_and(|s| s.success())
+}
+
 /// Probes for an available speech-to-text engine binary without executing stray commands.
 async fn probe_whisper_bin() -> Option<&'static str> {
     for bin in ["whisper-cli", "whisper-cpp"] {
@@ -76,17 +125,33 @@ async fn probe_whisper_bin() -> Option<&'static str> {
     None
 }
 
-/// RAII guard to safely remove temporary audio recording file on drop.
-struct AudioCleanupGuard<'a>(&'a Path);
+/// RAII guard to safely remove a temporary file on drop.
+struct FileCleanupGuard<'a>(&'a Path);
 
-impl Drop for AudioCleanupGuard<'_> {
+impl Drop for FileCleanupGuard<'_> {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.0);
     }
 }
 
-/// Triggers voice capture and dispatches speech command to Quickshell HUD.
+async fn notify_hud_listening(listening: bool) {
+    let arg = if listening { "true" } else { "false" };
+    let _ = Command::new("quickshell")
+        .args(["ipc", "call", "hud", "setListening", arg])
+        .output()
+        .await;
+}
+
+/// Triggers toggle-mode voice capture and dispatches the transcribed speech command to the HUD.
+///
+/// If a voice recording is already active when called, stops the active recording immediately
+/// so the primary session proceeds straight to transcription.
 pub async fn trigger_voice_command(config: &VoiceConfig) -> Result<()> {
+    // Toggle check: if already recording, signal the active recorder to finish and transcribe
+    if stop_active_voice_recording().await {
+        return Ok(());
+    }
+
     // 1. Capture audio via PipeWire pw-record
     let record_status = Command::new("pw-record")
         .args([
@@ -100,15 +165,29 @@ pub async fn trigger_voice_command(config: &VoiceConfig) -> Result<()> {
         ])
         .spawn();
 
+    let pid_file = voice_pid_file_path();
+
     match record_status {
         Ok(mut child) => {
-            // Record for bounded window
-            tokio::time::sleep(tokio::time::Duration::from_secs(u64::from(
-                config.max_record_seconds,
-            )))
-            .await;
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            if let Some(pid) = child.id() {
+                let _ = std::fs::write(&pid_file, pid.to_string());
+            }
+            let _pid_guard = FileCleanupGuard(&pid_file);
+
+            notify_hud_listening(true).await;
+
+            let max_dur = tokio::time::Duration::from_secs(u64::from(config.max_record_seconds));
+            tokio::select! {
+                _ = child.wait() => {
+                    // Stopped early via toggle (SIGINT)
+                }
+                () = tokio::time::sleep(max_dur) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                }
+            }
+
+            notify_hud_listening(false).await;
         }
         Err(e) => {
             return Err(AgentError::Unavailable(format!(
@@ -118,7 +197,7 @@ pub async fn trigger_voice_command(config: &VoiceConfig) -> Result<()> {
     }
 
     // Ensure audio file is cleaned up after transcription
-    let _guard = AudioCleanupGuard(&config.temp_audio_path);
+    let _audio_guard = FileCleanupGuard(&config.temp_audio_path);
 
     // 2. Transcribe via whisper-cli if available
     let whisper_bin = probe_whisper_bin().await;
@@ -200,5 +279,21 @@ mod tests {
         std::env::remove_var("ISOLINEAR_WHISPER_MODEL");
         let resolved = resolve_model_path(&config);
         assert!(resolved.as_ref().is_none_or(|p| p.exists()));
+    }
+
+    #[tokio::test]
+    async fn test_stop_active_voice_recording_cleans_stale_pid_file(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let pid_path = tmp.path().join("stale_voice.pid");
+        std::fs::write(&pid_path, "99999999")?;
+        std::env::set_var("ISOLINEAR_VOICE_PID_FILE", &pid_path);
+
+        let stopped = stop_active_voice_recording().await;
+        assert!(!stopped, "Stale nonexistent PID must return false");
+        assert!(!pid_path.exists(), "Stale PID file must be removed");
+
+        std::env::remove_var("ISOLINEAR_VOICE_PID_FILE");
+        Ok(())
     }
 }

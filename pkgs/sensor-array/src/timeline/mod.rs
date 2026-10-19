@@ -110,10 +110,15 @@ impl TimelineStore {
             return PathBuf::from(path);
         }
 
-        // 1. Try durable /persist path if available and writable
-        let persist_dir = Path::new("/persist/var/lib/isolinear");
-        if persist_dir.is_dir() || std::fs::create_dir_all(persist_dir).is_ok() {
-            return persist_dir.join("timeline.db");
+        // 1. Try durable /persist or /var/lib/isolinear path if available and writable
+        for candidate in ["/persist/var/lib/isolinear", "/var/lib/isolinear"] {
+            let persist_dir = Path::new(candidate);
+            if persist_dir.is_dir() || std::fs::create_dir_all(persist_dir).is_ok() {
+                let db_path = persist_dir.join("timeline.db");
+                if Connection::open(&db_path).is_ok() {
+                    return db_path;
+                }
+            }
         }
 
         // 2. Try user XDG data directory (persisted across boots via impermanence)

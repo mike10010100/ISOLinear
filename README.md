@@ -55,7 +55,8 @@ Most "developer-focused" Linux spins are essentially collections of bash scripts
 
 ## Documentation
 
-* 📖 **[Product Requirements Document (PRD)](./PRD.md)** — Comprehensive architecture, subsystem breakdowns, user scenarios, and technical roadmap.
+* 🛸 **[First-Principles Vision & Architecture (`VISION.md`)](./VISION.md)** — Bottom-up examination of the "Star Trek Computer" paradigm, foundational axioms, 5-layer anatomy, and transactional interaction loops.
+* 📖 **[Product Requirements Document (`PRD.md`)](./PRD.md)** — Comprehensive architecture, subsystem breakdowns, user scenarios, and technical roadmap.
 * 🦀 **[Rust Best Practices Blueprint](https://github.com/mike10010100/rust-best-practices)** — Production-grade stability design patterns, defensive async architecture, and zero-panic resilience standards enforced across all Rust daemon components.
 
 ---
@@ -79,6 +80,7 @@ ISOLinear/
 │   └── holodeck/         # (Phase 4) Bubblewrap & MicroVM sandboxing runners
 ├── home/                 # Home-Manager configurations (shell, git, ...)
 ├── pkgs/                 # Custom packages and overlays
+├── VISION.md             # First-Principles Vision & "Star Trek Computer" Architecture
 └── PRD.md                # Product Requirements Document
 ```
 
@@ -108,9 +110,17 @@ nix run "github:nix-community/disko/725ea35e410ad83be4931d1bff7e090eacaf3563" --
 mkdir -p /mnt/persist/secrets && chmod 700 /mnt/persist/secrets
 nix shell nixpkgs#mkpasswd -c mkpasswd > /mnt/persist/secrets/iso-password.hash
 
-# Install onto the mounted target
+# Install onto the mounted target (bare metal / NVMe):
 nixos-install --flake .#workstation --no-root-passwd
+
+# Alternatively, for virtual machines (QEMU / KVM with virtio /dev/vda):
+# nixos-install --flake .#vm --no-root-passwd
 ```
+
+> **VM Display & Boot Notes**:
+> - **LUKS Password Prompt**: On boot, the disk encryption prompt (`cryptroot`) is directed to the primary graphical console (`tty0`) as well as the serial console (`ttyS0`). Enter your passphrase (default for demo/test installs: `isolinear`).
+> - **VirtIO-GPU & Wayland**: In virtualized environments (QEMU, KVM, virt-manager, Proxmox), `simpledrm` is blacklisted so `virtio_gpu` claims `/dev/dri/card0`, and `AQ_NO_MODIFIERS=1` is exported to prevent buffer allocation crashes under Hyprland / Aquamarine.
+
 
 ### The Sensor Array (MCP Telemetry Daemon)
 

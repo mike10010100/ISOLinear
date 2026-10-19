@@ -50,6 +50,18 @@ impl ToolRegistry {
         self
     }
 
+    /// Returns a reference to the underlying `SystemdClient`.
+    #[must_use]
+    pub const fn systemd(&self) -> &SystemdClient {
+        &self.systemd
+    }
+
+    /// Returns a reference to the underlying `TimelineStore`.
+    #[must_use]
+    pub const fn timeline(&self) -> &Arc<TimelineStore> {
+        &self.timeline
+    }
+
     /// Returns the complete list of registered MCP tools and their schemas.
     #[must_use]
     pub fn list_tools(&self) -> Vec<Tool> {
@@ -310,6 +322,7 @@ impl ToolRegistry {
         )?))
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn handle_holodeck_exec(&self, args: Value) -> Result<CallToolResult> {
         let cmd_values = args
             .get("command")
@@ -362,10 +375,30 @@ impl ToolRegistry {
             None
         };
 
+        let (profile_network, profile_timeout, profile_rw_binds) =
+            if let Some(profile_name) = args.get("profile").and_then(Value::as_str) {
+                let prof = holodeck::sandbox::load_profile(profile_name)
+                    .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+                let mut binds = Vec::with_capacity(prof.allowed_directories.len());
+                for dir in &prof.allowed_directories {
+                    let valid_dir = validate_workspace_path_str(dir)?;
+                    binds.push((valid_dir.clone(), valid_dir));
+                }
+                (prof.network, prof.timeout_secs, binds)
+            } else {
+                (false, 120, Vec::new())
+            };
+
         let network = args
             .get("network")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || profile_network;
+
+        let timeout_secs = args
+            .get("timeout_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(profile_timeout);
 
         let mut env = std::collections::HashMap::new();
         if let Some(env_obj) = args.get("env").and_then(Value::as_object) {
@@ -387,9 +420,9 @@ impl ToolRegistry {
             network,
             env,
             ro_binds: Vec::new(),
-            rw_binds: Vec::new(),
+            rw_binds: profile_rw_binds,
             command: command_args,
-            timeout_secs: 120,
+            timeout_secs,
         };
 
         match holodeck::run_sandbox(sandbox_cfg).await {
@@ -774,6 +807,10 @@ fn holodeck_tools() -> Vec<Tool> {
                         "items": { "type": "string" },
                         "description": "Command and arguments to execute inside the sandbox"
                     },
+                    "profile": {
+                        "type": "string",
+                        "description": "Optional declarative sandbox profile name from /etc/holodeck/profiles.json"
+                    },
                     "workspace": {
                         "type": "string",
                         "description": "Optional host directory path to mount as /workspace"
@@ -793,6 +830,10 @@ fn holodeck_tools() -> Vec<Tool> {
                     "network": {
                         "type": "boolean",
                         "description": "Whether to allow outbound network connectivity (default: false)"
+                    },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "description": "Maximum execution duration in seconds (default: 120 or profile timeout)"
                     },
                     "env": {
                         "type": "object",

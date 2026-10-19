@@ -82,6 +82,12 @@ in
       # --- Monitor layout --------------------------------------------------
       monitor = [
         {
+          output = "Virtual-1";
+          mode = "1920x1080@60";
+          position = "auto";
+          scale = 1;
+        }
+        {
           output = "";
           mode = "preferred";
           position = "auto";
@@ -134,6 +140,12 @@ in
 
         dwindle = {
           preserve_split = true;
+        };
+
+        misc = {
+          disable_hyprland_logo = true;
+          disable_splash_rendering = true;
+          background_color = "rgb(06070a)";
         };
 
         input = {

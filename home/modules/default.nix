@@ -35,6 +35,33 @@ in
     enable = true;
     historySize = 100000;
     historyFileSize = 100000;
+    initExtra = ''
+      # ISOLinear Layer 5: Ambient Shell Failure Telemetry Hook
+      # Automatically records failed interactive terminal commands (exit != 0, excluding 130 SIGINT)
+      # into Universal Memory (`timeline.db`) unless ISOLINEAR_NO_RECORD=1 is set.
+      __isolinear_last_hist_num=""
+      __isolinear_prompt_hook() {
+        local exit_code=$?
+        if [ "$exit_code" -ne 0 ] && [ "$exit_code" -ne 130 ] && [ "''${ISOLINEAR_NO_RECORD:-0}" != "1" ]; then
+          local hist_entry
+          hist_entry=$(HISTTIMEFORMAT="" history 1)
+          local hist_num
+          hist_num=$(printf '%s' "$hist_entry" | awk '{print $1}')
+          if [ -n "$hist_num" ] && [ "$hist_num" != "$__isolinear_last_hist_num" ]; then
+            __isolinear_last_hist_num="$hist_num"
+            local last_cmd
+            last_cmd=$(printf '%s' "$hist_entry" | sed 's/^[[:space:]]*[0-9]*[[:space:]]*//')
+            if [ -n "$last_cmd" ] && command -v isolinear-agent >/dev/null 2>&1; then
+              (isolinear-agent record-shell-failure --command "$last_cmd" --exit-code "$exit_code" --cwd "$PWD" --quiet >/dev/null 2>&1 &)
+            fi
+          fi
+        fi
+        return "$exit_code"
+      }
+      if [[ ";''${PROMPT_COMMAND:-};" != *";__isolinear_prompt_hook;"* ]]; then
+        PROMPT_COMMAND="__isolinear_prompt_hook''${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+      fi
+    '';
   };
 
   programs.git = {
