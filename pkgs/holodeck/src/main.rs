@@ -19,6 +19,7 @@ use clap::{Args, Parser, Subcommand};
 use holodeck::error::Result;
 use holodeck::sandbox::{run_sandbox, SandboxConfig};
 use holodeck::simulation::{simulate_vm, VmTestConfig};
+use holodeck::synth::{run_synthesized_sandbox, SynthConfig};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tracing_subscriber::EnvFilter;
@@ -39,6 +40,9 @@ pub struct Cli {
 enum Commands {
     /// Execute an ephemeral, sandboxed command via Bubblewrap.
     Run(RunArgs),
+
+    /// Synthesize an ephemeral Nix environment (`shell.nix`) and execute inside a Bubblewrap sandbox.
+    Synthesize(SynthesizeArgs),
 
     /// Simulate and validate a NixOS system configuration inside a headless `MicroVM`.
     TestVm(TestVmArgs),
@@ -90,6 +94,44 @@ pub struct RunArgs {
     pub command: Vec<String>,
 }
 
+/// Arguments for `holodeck synthesize`.
+#[derive(Args, Debug)]
+pub struct SynthesizeArgs {
+    /// Nixpkgs package attribute names to provision (comma-separated or repeated `--packages`).
+    #[arg(
+        short,
+        long,
+        value_delimiter = ',',
+        required = true,
+        value_name = "PKG"
+    )]
+    pub packages: Vec<String>,
+
+    /// Optional host workspace directory mounted at `/workspace`.
+    #[arg(short, long, value_name = "DIR")]
+    pub workspace: Option<PathBuf>,
+
+    /// Persist the synthesized `shell.nix` into `--workspace` on the host.
+    #[arg(long, requires = "workspace")]
+    pub save: bool,
+
+    /// Grant outbound network connectivity (disabled by default).
+    #[arg(short, long)]
+    pub network: bool,
+
+    /// Maximum seconds to wait before terminating the sandbox execution (default: 120).
+    #[arg(short, long, default_value_t = 120, value_name = "SECS")]
+    pub timeout: u64,
+
+    /// Emit structured JSON output containing synthesized `shell.nix`, resolved paths, and sandbox output.
+    #[arg(long)]
+    pub json: bool,
+
+    /// Command and arguments to execute inside the synthesized environment.
+    #[arg(trailing_var_arg = true, value_name = "COMMAND")]
+    pub command: Vec<String>,
+}
+
 /// Arguments for `holodeck test-vm`.
 #[derive(Args, Debug)]
 pub struct TestVmArgs {
@@ -133,6 +175,7 @@ fn safe_eprintln(s: &str) {
 }
 
 #[tokio::main]
+#[allow(clippy::too_many_lines)]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -207,6 +250,32 @@ async fn main() -> Result<()> {
             }
 
             std::process::exit(output.exit_code);
+        }
+        Commands::Synthesize(args) => {
+            let config = SynthConfig {
+                packages: args.packages,
+                command: args.command,
+                workspace: args.workspace,
+                persist_shell_nix: args.save,
+                network: args.network,
+                timeout_secs: args.timeout,
+            };
+
+            let result = run_synthesized_sandbox(config).await?;
+
+            if args.json {
+                safe_println(&serde_json::to_string_pretty(&result)?);
+            } else {
+                safe_print(&result.sandbox_output.stdout);
+                safe_eprint(&result.sandbox_output.stderr);
+                safe_println("\n--- Synthesized shell.nix ---");
+                safe_print(&result.shell_nix);
+                if let Some(ref saved) = result.persisted_path {
+                    safe_println(&format!("\nSaved shell.nix to: {saved}"));
+                }
+            }
+
+            std::process::exit(result.sandbox_output.exit_code);
         }
         Commands::TestVm(args) => {
             let config = VmTestConfig {

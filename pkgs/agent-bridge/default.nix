@@ -7,7 +7,7 @@
 
 rustPlatform.buildRustPackage {
   pname = "agent-bridge";
-  version = "0.4.0";
+  version = "0.5.0";
 
   src = lib.cleanSource ../..;
   buildAndTestSubdir = "pkgs/agent-bridge";

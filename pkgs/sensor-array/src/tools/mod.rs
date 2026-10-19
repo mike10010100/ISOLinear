@@ -92,6 +92,7 @@ impl ToolRegistry {
             "hyprland_get_windows" => self.handle_hyprland_windows().await,
             "hyprland_dispatch" => self.handle_hyprland_dispatch(args.clone()).await,
             "holodeck_exec" => self.handle_holodeck_exec(args.clone()).await,
+            "holodeck_synthesize" => self.handle_holodeck_synthesize(args.clone()).await,
             "holodeck_test_vm" => self.handle_holodeck_test_vm(args.clone()).await,
             "timeline_query" => self.handle_timeline_query(args.clone()).await,
             "timeline_record_event" => self.handle_timeline_record(args.clone()).await,
@@ -451,6 +452,89 @@ impl ToolRegistry {
         }
     }
 
+    async fn handle_holodeck_synthesize(&self, args: Value) -> Result<CallToolResult> {
+        let pkg_values = args
+            .get("packages")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing 'packages' array argument".to_string())
+            })?;
+
+        if pkg_values.is_empty() {
+            return Err(SensorError::InvalidRequest(
+                "'packages' array cannot be empty".to_string(),
+            ));
+        }
+
+        let mut packages = Vec::with_capacity(pkg_values.len());
+        for v in pkg_values {
+            let pkg_str = v.as_str().ok_or_else(|| {
+                SensorError::InvalidRequest(format!("Package name must be a string, got: {v}"))
+            })?;
+            let valid_pkg = holodeck::validate_package_name(pkg_str)
+                .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+            if !packages.contains(&valid_pkg) {
+                packages.push(valid_pkg);
+            }
+        }
+
+        let mut command = Vec::new();
+        if let Some(cmd_values) = args.get("command").and_then(Value::as_array) {
+            for v in cmd_values {
+                let arg_str = v.as_str().ok_or_else(|| {
+                    SensorError::InvalidRequest(format!(
+                        "Command argument must be a string, got: {v}"
+                    ))
+                })?;
+                command.push(arg_str.to_string());
+            }
+        }
+
+        let workspace = if let Some(ws) = args.get("workspace").and_then(Value::as_str) {
+            Some(validate_workspace_path_str(ws)?)
+        } else {
+            None
+        };
+
+        let persist_shell_nix = args
+            .get("persist_shell_nix")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let network = args
+            .get("network")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let timeout_secs = args
+            .get("timeout_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(120);
+
+        let synth_cfg = holodeck::SynthConfig {
+            packages,
+            command,
+            workspace,
+            persist_shell_nix,
+            network,
+            timeout_secs,
+        };
+
+        match holodeck::run_synthesized_sandbox(synth_cfg).await {
+            Ok(result) => {
+                let json_str = serde_json::to_string_pretty(&result)?;
+                if result.sandbox_output.exit_code == 0 {
+                    Ok(CallToolResult::success(json_str))
+                } else {
+                    Ok(CallToolResult::error(json_str))
+                }
+            }
+            Err(e) => Ok(CallToolResult::error(format!(
+                "Holodeck environment synthesis failed: {e}"
+            ))),
+        }
+    }
+
     async fn handle_holodeck_test_vm(&self, args: Value) -> Result<CallToolResult> {
         let flake_ref = args
             .get("flake_ref")
@@ -792,6 +876,7 @@ fn hyprland_tools() -> Vec<Tool> {
     ]
 }
 
+#[allow(clippy::too_many_lines)]
 fn holodeck_tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -838,6 +923,42 @@ fn holodeck_tools() -> Vec<Tool> {
                     "env": {
                         "type": "object",
                         "description": "Optional environment variables to inject into the sandbox"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "holodeck_synthesize".to_string(),
+            description: "Synthesize a declarative Nix environment (`shell.nix`) for requested packages and execute inside an ephemeral Bubblewrap (`bwrap`) container without polluting the host.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["packages"],
+                "properties": {
+                    "packages": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Nixpkgs package attribute names to provision (e.g. ['python3', 'jq', 'ripgrep'])"
+                    },
+                    "command": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional command and arguments to execute inside the synthesized environment"
+                    },
+                    "workspace": {
+                        "type": "string",
+                        "description": "Optional host directory path to mount as /workspace"
+                    },
+                    "persist_shell_nix": {
+                        "type": "boolean",
+                        "description": "Whether to write the synthesized shell.nix to the host workspace (default: false)"
+                    },
+                    "network": {
+                        "type": "boolean",
+                        "description": "Whether to allow outbound network connectivity (default: false)"
+                    },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "description": "Maximum execution duration in seconds (default: 120)"
                     }
                 }
             }),

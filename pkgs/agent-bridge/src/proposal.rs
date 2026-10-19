@@ -841,9 +841,149 @@ pub async fn execute_approved_proposal(
                 markdown_summary,
             })
         }
+        "save_synthesized_env" => {
+            let prop_id = maybe_prop
+                .as_ref()
+                .map_or_else(|| "prop-holodeck-synth".to_string(), |p| p.id.clone());
+            let target_str = target_override
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| maybe_prop.as_ref().map(|p| p.target.as_str()))
+                .map_or_else(
+                    || {
+                        std::env::current_dir().map_or_else(
+                            |_| "/tmp/isolinear-synth".to_string(),
+                            |p| p.to_string_lossy().to_string(),
+                        )
+                    },
+                    String::from,
+                );
+            let raw_diff = maybe_prop.as_ref().map_or_else(
+                || {
+                    "# Synthesized by ISOLinear Holodeck Environment Engine\n\
+                     { pkgs ? import <nixpkgs> {} }:\n\n\
+                     pkgs.mkShell {\n  \
+                       name = \"isolinear-ephemeral-holodeck\";\n  \
+                       buildInputs = with pkgs; [\n    \
+                         jq\n  \
+                       ];\n\
+                     }\n"
+                    .to_string()
+                },
+                |p| p.diff.clone(),
+            );
+            let shell_nix_content = extract_shell_nix_from_diff(&raw_diff);
+
+            let valid_dir = isolinear_core::path::validate_workspace_path_str(&target_str)
+                .map_err(|e| crate::error::AgentError::InvalidRequest(e.to_string()))?;
+            if !valid_dir.exists() {
+                std::fs::create_dir_all(&valid_dir)?;
+            }
+
+            let shell_nix_file = valid_dir.join("shell.nix");
+            let prior_content = if shell_nix_file.is_file() {
+                std::fs::read_to_string(&shell_nix_file).ok()
+            } else {
+                None
+            };
+
+            std::fs::write(&shell_nix_file, &shell_nix_content)?;
+            let previous_file_snapshot = Some(("shell.nix".to_string(), prior_content));
+            let files_modified = vec!["shell.nix".to_string()];
+
+            let ledger_id = format!(
+                "ledger-{}-{}",
+                now_epoch_millis(),
+                sanitize_filename_id(&prop_id)
+            );
+            let ledger_entry = ExecutionLedgerEntry {
+                ledger_id: ledger_id.clone(),
+                proposal_id: prop_id.clone(),
+                action: "save_synthesized_env".to_string(),
+                target: valid_dir.to_string_lossy().to_string(),
+                diff: raw_diff,
+                patch_applied: true,
+                files_modified: files_modified.clone(),
+                previous_file_snapshot,
+                previous_generation: None,
+                switched_live: false,
+                applied_at: now_epoch_secs(),
+                reverted_at: None,
+            };
+            let _ = store.record_ledger_entry(&ledger_entry);
+
+            if mcp.is_available() {
+                let _ = mcp
+                    .call_tool(
+                        "timeline_record_event",
+                        json!({
+                            "event_type": "audit_milestone",
+                            "action": "save_synthesized_env",
+                            "status": "success",
+                            "details": {
+                                "proposal_id": prop_id,
+                                "ledger_id": ledger_id,
+                                "target": valid_dir.to_string_lossy(),
+                                "file": shell_nix_file.to_string_lossy(),
+                                "summary": format!(
+                                    "Persisted synthesized shell.nix to {}",
+                                    shell_nix_file.display()
+                                ),
+                            },
+                            "tags": ["holodeck", "synthesize", "shell.nix", "audit"]
+                        }),
+                    )
+                    .await;
+            }
+
+            let markdown_summary = format!(
+                "### Synthesized Environment Persisted: `SAVED`\n\n\
+                * **Proposal ID**: `{prop_id}` (`{ledger_id}`)\n\
+                * **Workspace**: `{}`\n\
+                * **Artifact Written**: `{}`\n\
+                * **Time-Travel Safeguard**: Recorded in Execution Ledger — say *\"Computer, undo that\"* or run `isolinear-agent undo` to remove/restore `shell.nix`\n\n\
+                Declarative Nix shell saved cleanly.",
+                valid_dir.display(),
+                shell_nix_file.display()
+            );
+
+            Ok(ApplyOutcome {
+                proposal_id: prop_id,
+                action: "save_synthesized_env".to_string(),
+                target: valid_dir.to_string_lossy().to_string(),
+                patch_applied: true,
+                files_modified,
+                previous_generation: None,
+                switched_live: false,
+                markdown_summary,
+            })
+        }
         unknown => Err(crate::error::AgentError::InvalidRequest(format!(
             "Unrecognized action identifier: '{unknown}'"
         ))),
+    }
+}
+
+/// Extracts clean `shell.nix` text from either a unified diff (`+++ b/shell.nix`) or raw Nix source.
+fn extract_shell_nix_from_diff(diff: &str) -> String {
+    if diff.contains("+++ b/") || diff.contains("@@ ") {
+        let mut lines = Vec::new();
+        for line in diff.lines() {
+            if line.starts_with("+++") || line.starts_with("---") || line.starts_with("@@") {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix('+') {
+                lines.push(rest);
+            } else if !line.starts_with('-') {
+                lines.push(line.strip_prefix(' ').unwrap_or(line));
+            }
+        }
+        let mut out = lines.join("\n");
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out
+    } else {
+        diff.to_string()
     }
 }
 
@@ -872,18 +1012,12 @@ pub async fn undo_last_proposal(
                 }
             }
         }
-        "apply_system_change" => {
+        "apply_system_change" | "save_synthesized_env" => {
             rolled_back_generation.clone_from(&entry.previous_generation);
             if let Ok(valid_dir) = isolinear_core::path::validate_workspace_path_str(&entry.target)
             {
                 if valid_dir.is_dir() {
-                    if entry.diff.contains("--- a/")
-                        && reverse_unified_diff_in_repo(&valid_dir, &entry.diff).await
-                    {
-                        patch_reversed = true;
-                    } else if let Some((ref rel_path, ref prior_content)) =
-                        entry.previous_file_snapshot
-                    {
+                    if let Some((ref rel_path, ref prior_content)) = entry.previous_file_snapshot {
                         let target_file = valid_dir.join(rel_path);
                         match prior_content {
                             Some(content) => {
@@ -899,11 +1033,19 @@ pub async fn undo_last_proposal(
                                 }
                             }
                         }
+                    } else if entry.diff.contains("--- a/")
+                        && reverse_unified_diff_in_repo(&valid_dir, &entry.diff).await
+                    {
+                        patch_reversed = true;
                     }
 
                     let dry_run = std::env::var("ISOLINEAR_DRY_RUN_SWITCH")
                         .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-                    if !dry_run && entry.switched_live && valid_dir.join("flake.nix").is_file() {
+                    if !dry_run
+                        && entry.action == "apply_system_change"
+                        && entry.switched_live
+                        && valid_dir.join("flake.nix").is_file()
+                    {
                         let _ = tokio::process::Command::new("pkexec")
                             .args(["nixos-rebuild", "switch", "--rollback"])
                             .status()

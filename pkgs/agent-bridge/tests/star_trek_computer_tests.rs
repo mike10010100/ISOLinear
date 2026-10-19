@@ -411,3 +411,90 @@ async fn test_cli_time_travel_undo_engine_and_lifo_ledger() -> Result<(), Box<dy
 
     Ok(())
 }
+
+#[tokio::test]
+async fn test_live_ephemeral_environment_synthesis_engage_and_undo_e2e(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let proposal_dir = tmp.path().join("proposals");
+    let session_file = tmp.path().join("session.json");
+    let dead_socket = tmp.path().join("nonexistent-sensor.sock");
+    let ws_dir = tmp.path().join("synth-workspace");
+    std::fs::create_dir_all(&ws_dir)?;
+
+    let bin_path = env!("CARGO_BIN_EXE_isolinear-agent");
+    let shell_nix_file = ws_dir.join("shell.nix");
+
+    // 1. Request ephemeral environment synthesis via natural language
+    let synth_prompt = format!(
+        "Computer, spin up a holodeck with python, jq, and rg in {}",
+        ws_dir.display()
+    );
+    let synth_out = tokio::process::Command::new(bin_path)
+        .args(["run", "--heuristic-only", "--prompt", &synth_prompt])
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(synth_out.status.success());
+    let synth_stdout = String::from_utf8_lossy(&synth_out.stdout);
+    assert!(
+        synth_stdout.contains("\"name\":\"holodeck_synthesize\""),
+        "Expected holodeck_synthesize tool call in output:\n{synth_stdout}"
+    );
+    assert!(
+        synth_stdout.contains("\"action\":\"save_synthesized_env\""),
+        "Expected save_synthesized_env card proposal in output:\n{synth_stdout}"
+    );
+    // Host inviolability: shell.nix must NOT exist in the workspace before approval!
+    assert!(
+        !shell_nix_file.exists(),
+        "Host workspace must remain untouched prior to transactional approval"
+    );
+
+    // 2. Approve via "Computer, engage" -> persists shell.nix into workspace
+    let engage_out = tokio::process::Command::new(bin_path)
+        .args(["run", "--heuristic-only", "--prompt", "Computer, engage"])
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(engage_out.status.success());
+    let engage_stdout = String::from_utf8_lossy(&engage_out.stdout);
+    assert!(
+        engage_stdout.contains("Synthesized Environment Persisted: `SAVED`"),
+        "Expected SAVED confirmation, got:\n{engage_stdout}"
+    );
+    assert!(
+        shell_nix_file.is_file(),
+        "Expected shell.nix to be written after 'Computer, engage'"
+    );
+    let saved_nix = std::fs::read_to_string(&shell_nix_file)?;
+    assert!(saved_nix.contains("pkgs.mkShell {"));
+    assert!(saved_nix.contains("python3"));
+    assert!(saved_nix.contains("jq"));
+    assert!(saved_nix.contains("ripgrep"));
+
+    // 3. Revert via "Computer, undo that" -> removes synthesized shell.nix
+    let undo_out = tokio::process::Command::new(bin_path)
+        .args(["run", "--heuristic-only", "--prompt", "Computer, undo that"])
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(undo_out.status.success());
+    let undo_stdout = String::from_utf8_lossy(&undo_out.stdout);
+    assert!(undo_stdout.contains("Time-Travel Rollback: `REVERTED`"));
+    assert!(
+        !shell_nix_file.exists(),
+        "Expected shell.nix to be removed after 'Computer, undo that'"
+    );
+
+    Ok(())
+}
