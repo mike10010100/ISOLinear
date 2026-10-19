@@ -48,6 +48,11 @@ pub enum FollowUpIntent {
         /// Optional target path or identifier.
         target: Option<String>,
     },
+    /// Atomically reverse the most recently applied proposal from the Time-Travel Execution Ledger.
+    UndoLastProposal {
+        /// Optional specific ledger ID or proposal ID to revert.
+        target_id: Option<String>,
+    },
 }
 
 /// Manages reading and writing `SessionState` in the user runtime directory.
@@ -161,9 +166,38 @@ impl SessionStore {
 /// Evaluates whether a prompt is a contextual follow-up referencing prior session state.
 #[must_use]
 pub fn resolve_followup_intent(prompt: &str, state: &SessionState) -> Option<FollowUpIntent> {
-    let lower = prompt.trim().to_lowercase();
+    let lower = prompt
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .trim()
+        .to_lowercase();
 
-    // 1. Check for Star Trek approval / execution triggers ("Computer, engage", "Make it so", "Apply it")
+    // 1. Check for Star Trek Time-Travel / Undo triggers ("Computer, undo that", "Revert that patch", "Roll back")
+    let is_undo = lower == "undo"
+        || lower == "undo it"
+        || lower == "undo that"
+        || lower == "computer, undo"
+        || lower == "computer undo"
+        || lower == "computer, undo that"
+        || lower == "computer undo that"
+        || lower == "computer, undo last change"
+        || lower == "undo last change"
+        || lower == "undo the last change"
+        || lower == "revert that"
+        || lower == "revert it"
+        || lower == "revert that patch"
+        || lower == "revert the patch"
+        || lower == "computer, revert that"
+        || lower == "roll back"
+        || lower == "rollback"
+        || lower == "roll back that change"
+        || lower == "computer, roll back";
+
+    if is_undo {
+        return Some(FollowUpIntent::UndoLastProposal { target_id: None });
+    }
+
+    // 2. Check for Star Trek approval / execution triggers ("Computer, engage", "Make it so", "Apply it")
     let is_engage = lower == "engage"
         || lower == "computer, engage"
         || lower == "computer engage"
@@ -184,7 +218,7 @@ pub fn resolve_followup_intent(prompt: &str, state: &SessionState) -> Option<Fol
         }
     }
 
-    // 2. Check for pronoun references to `last_unit` ("show its logs", "restart it")
+    // 3. Check for pronoun references to `last_unit` ("show its logs", "restart it")
     let has_pronoun = lower.contains(" its ")
         || lower.starts_with("its ")
         || lower.ends_with(" it")
@@ -246,6 +280,12 @@ mod tests {
                 action: "apply_system_change".to_string(),
                 target: None,
             })
+        );
+
+        let undo_intent = resolve_followup_intent("Computer, undo that!", &loaded);
+        assert_eq!(
+            undo_intent,
+            Some(FollowUpIntent::UndoLastProposal { target_id: None })
         );
 
         store.clear()?;

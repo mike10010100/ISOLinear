@@ -263,3 +263,151 @@ async fn test_cli_transactional_git_patch_apply_and_session_subcommands(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn test_cli_time_travel_undo_engine_and_lifo_ledger() -> Result<(), Box<dyn std::error::Error>>
+{
+    let bin_path = env!("CARGO_BIN_EXE_isolinear-agent");
+    let tmp = tempfile::tempdir()?;
+    let proposal_dir = tmp.path().join("proposals");
+    let session_file = tmp.path().join("session.json");
+    let repo_dir = tmp.path().join("time_travel_repo");
+    let dead_socket = tmp.path().join("nonexistent-sensor-array.sock");
+    std::fs::create_dir_all(&repo_dir)?;
+
+    let init_status = tokio::process::Command::new("git")
+        .args(["-C", &repo_dir.to_string_lossy(), "init"])
+        .status()
+        .await?;
+    assert!(init_status.success());
+
+    let target_file = repo_dir.join("engine.rs");
+    std::fs::write(&target_file, "fn warp_factor() -> u32 {\n    1\n}\n")?;
+
+    let store = ProposalStore::with_dir(&proposal_dir);
+
+    // 1. Stage and apply Patch #1 (warp_factor 1 -> 5)
+    let prop1 = PendingProposal {
+        id: "prop-warp-5".to_string(),
+        category: "diff_inspector".to_string(),
+        title: "Increase warp factor to 5".to_string(),
+        summary: "Verified".to_string(),
+        diff: "--- a/engine.rs\n+++ b/engine.rs\n@@ -1,3 +1,3 @@\n fn warp_factor() -> u32 {\n-    1\n+    5\n }\n".to_string(),
+        status: "verified".to_string(),
+        action: "apply_git_patch".to_string(),
+        action_label: "Apply Patch".to_string(),
+        target: repo_dir.to_string_lossy().to_string(),
+        created_at: 1_700_000_001,
+    };
+    store.save(&prop1)?;
+
+    let apply1 = tokio::process::Command::new(bin_path)
+        .args(["apply", "--action", "apply_git_patch"])
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(apply1.status.success());
+    assert_eq!(
+        std::fs::read_to_string(&target_file)?,
+        "fn warp_factor() -> u32 {\n    5\n}\n"
+    );
+
+    // 2. Stage and apply Patch #2 (warp_factor 5 -> 9)
+    let prop2 = PendingProposal {
+        id: "prop-warp-9".to_string(),
+        category: "diff_inspector".to_string(),
+        title: "Increase warp factor to 9".to_string(),
+        summary: "Verified".to_string(),
+        diff: "--- a/engine.rs\n+++ b/engine.rs\n@@ -1,3 +1,3 @@\n fn warp_factor() -> u32 {\n-    5\n+    9\n }\n".to_string(),
+        status: "verified".to_string(),
+        action: "apply_git_patch".to_string(),
+        action_label: "Apply Patch".to_string(),
+        target: repo_dir.to_string_lossy().to_string(),
+        created_at: 1_700_000_002,
+    };
+    store.save(&prop2)?;
+
+    let apply2 = tokio::process::Command::new(bin_path)
+        .args(["apply", "--action", "apply_git_patch"])
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(apply2.status.success());
+    assert_eq!(
+        std::fs::read_to_string(&target_file)?,
+        "fn warp_factor() -> u32 {\n    9\n}\n"
+    );
+
+    // 3. List execution ledger via `isolinear-agent undo --list`
+    let list_out = tokio::process::Command::new(bin_path)
+        .args(["undo", "--list"])
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .output()
+        .await?;
+    assert!(list_out.status.success());
+    let list_stdout = String::from_utf8_lossy(&list_out.stdout);
+    assert!(list_stdout.contains("prop-warp-9"));
+    assert!(list_stdout.contains("prop-warp-5"));
+
+    // 4. Say "Computer, undo that" via `isolinear-agent run` -> reverts Patch #2 (9 -> 5)
+    let undo_voice_out = tokio::process::Command::new(bin_path)
+        .args(["run", "--heuristic-only", "--prompt", "Computer, undo that"])
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(undo_voice_out.status.success());
+    let undo_voice_stdout = String::from_utf8_lossy(&undo_voice_out.stdout);
+    assert!(
+        undo_voice_stdout.contains("Time-Travel Rollback: `REVERTED`"),
+        "Expected Time-Travel Rollback confirmation, got:\n{undo_voice_stdout}"
+    );
+    assert!(undo_voice_stdout.contains("prop-warp-9"));
+    assert_eq!(
+        std::fs::read_to_string(&target_file)?,
+        "fn warp_factor() -> u32 {\n    5\n}\n"
+    );
+
+    // 5. Run `isolinear-agent undo` directly via CLI -> reverts Patch #1 (5 -> 1)
+    let undo_cli_out = tokio::process::Command::new(bin_path)
+        .arg("undo")
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(undo_cli_out.status.success());
+    let undo_cli_stdout = String::from_utf8_lossy(&undo_cli_out.stdout);
+    assert!(undo_cli_stdout.contains("prop-warp-5"));
+    assert_eq!(
+        std::fs::read_to_string(&target_file)?,
+        "fn warp_factor() -> u32 {\n    1\n}\n"
+    );
+
+    // 6. Calling `isolinear-agent undo` when the ledger has no remaining active changes emits an Error event
+    let empty_undo_out = tokio::process::Command::new(bin_path)
+        .arg("undo")
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(empty_undo_out.status.success());
+    let empty_undo_stdout = String::from_utf8_lossy(&empty_undo_out.stdout);
+    assert!(
+        empty_undo_stdout.contains("No active applied changes found"),
+        "Expected clear message when ledger is empty, got:\n{empty_undo_stdout}"
+    );
+
+    Ok(())
+}

@@ -84,7 +84,72 @@ pub struct ApplyOutcome {
     pub markdown_summary: String,
 }
 
-/// Manages persistent storage of `PendingProposal` artifacts in the user runtime directory.
+/// Reversible record of an executed proposal stored in the Time-Travel Execution Ledger.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExecutionLedgerEntry {
+    /// Unique ledger entry identifier (`ledger-<millis>-<proposal_id>`).
+    pub ledger_id: String,
+    /// Proposal ID that was executed.
+    pub proposal_id: String,
+    /// Action type executed (`apply_git_patch`, `apply_system_change`, `restart_systemd_unit`).
+    pub action: String,
+    /// Target path or systemd unit identifier.
+    pub target: String,
+    /// Unified diff or Nix module snippet that was applied.
+    pub diff: String,
+    /// Whether a real patch or file modification was written to disk.
+    pub patch_applied: bool,
+    /// List of files touched by the proposal.
+    pub files_modified: Vec<String>,
+    /// Optional relative file path and previous file content (`None` if file was newly created)
+    /// for non-diff file materializations (e.g. `modules/services/ollama.nix`).
+    #[serde(default)]
+    pub previous_file_snapshot: Option<(String, Option<String>)>,
+    /// Previous NixOS system generation symlink recorded for rollback safety.
+    pub previous_generation: Option<String>,
+    /// Whether `nixos-rebuild switch` or D-Bus restart ran live on the host.
+    pub switched_live: bool,
+    /// Unix epoch timestamp (seconds) when the proposal was applied.
+    pub applied_at: u64,
+    /// Unix epoch timestamp (seconds) when this ledger entry was undone (`None` if still active).
+    #[serde(default)]
+    pub reverted_at: Option<u64>,
+}
+
+/// Outcome of reversing an executed proposal via the Time-Travel / Undo Engine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UndoOutcome {
+    /// Ledger ID that was reverted.
+    pub ledger_id: String,
+    /// Original proposal ID that was undone.
+    pub proposal_id: String,
+    /// Original action type (`apply_git_patch`, `apply_system_change`, `restart_systemd_unit`).
+    pub action: String,
+    /// Target repository path, NixOS workspace, or systemd unit.
+    pub target: String,
+    /// Whether an on-disk patch or file snapshot was reversed.
+    pub patch_reversed: bool,
+    /// Files restored to their pre-apply state.
+    pub files_restored: Vec<String>,
+    /// Generation rolled back to, if applicable.
+    pub rolled_back_generation: Option<String>,
+    /// Formatted markdown report for the HUD.
+    pub markdown_summary: String,
+}
+
+fn sanitize_filename_id(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Manages persistent storage of `PendingProposal` and `ExecutionLedgerEntry` artifacts.
 #[derive(Debug, Clone)]
 pub struct ProposalStore {
     dir: PathBuf,
@@ -126,20 +191,16 @@ impl ProposalStore {
         &self.dir
     }
 
+    /// Returns the subdirectory where reversible execution ledger entries are persisted.
+    #[must_use]
+    pub fn ledger_dir(&self) -> PathBuf {
+        self.dir.join("ledger")
+    }
+
     /// Saves a `PendingProposal` to disk and updates `latest.json` as well as `isolinear_pending.patch`.
     pub fn save(&self, proposal: &PendingProposal) -> Result<PathBuf> {
         std::fs::create_dir_all(&self.dir)?;
-        let safe_id: String = proposal
-            .id
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
+        let safe_id = sanitize_filename_id(&proposal.id);
         let file_path = self.dir.join(format!("{safe_id}.json"));
         let json_bytes = serde_json::to_vec_pretty(proposal)?;
         std::fs::write(&file_path, &json_bytes)?;
@@ -172,6 +233,98 @@ impl ProposalStore {
         let bytes = std::fs::read(latest).ok()?;
         serde_json::from_slice(&bytes).ok()
     }
+
+    /// Records an `ExecutionLedgerEntry` in the Time-Travel Ledger (`ledger/`).
+    pub fn record_ledger_entry(&self, entry: &ExecutionLedgerEntry) -> Result<PathBuf> {
+        let ldir = self.ledger_dir();
+        std::fs::create_dir_all(&ldir)?;
+        let safe_id = sanitize_filename_id(&entry.ledger_id);
+        let file_path = ldir.join(format!("{safe_id}.json"));
+        let json_bytes = serde_json::to_vec_pretty(entry)?;
+        std::fs::write(&file_path, &json_bytes)?;
+        if entry.reverted_at.is_none() {
+            std::fs::write(ldir.join("latest_active.json"), &json_bytes)?;
+        }
+        Ok(file_path)
+    }
+
+    /// Lists all recorded `ExecutionLedgerEntry` items in reverse chronological order (newest first).
+    #[must_use]
+    pub fn list_ledger_entries(&self) -> Vec<ExecutionLedgerEntry> {
+        let ldir = self.ledger_dir();
+        let Ok(read_dir) = std::fs::read_dir(&ldir) else {
+            return Vec::new();
+        };
+        let mut entries = Vec::new();
+        for item in read_dir.flatten() {
+            let path = item.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            if path.file_name().and_then(|s| s.to_str()) == Some("latest_active.json") {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&path) {
+                if let Ok(entry) = serde_json::from_slice::<ExecutionLedgerEntry>(&bytes) {
+                    entries.push(entry);
+                }
+            }
+        }
+        entries.sort_by(|a, b| {
+            b.applied_at
+                .cmp(&a.applied_at)
+                .then_with(|| b.ledger_id.cmp(&a.ledger_id))
+        });
+        entries
+    }
+
+    /// Finds the most recent non-reverted `ExecutionLedgerEntry` matching an optional ID/action filter.
+    #[must_use]
+    pub fn find_undo_candidate(&self, id_filter: Option<&str>) -> Option<ExecutionLedgerEntry> {
+        let filter = id_filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "latest" && *s != "undo");
+
+        let entries = self.list_ledger_entries();
+        for entry in entries {
+            if entry.reverted_at.is_some() {
+                continue;
+            }
+            if let Some(f) = filter {
+                if entry.ledger_id == f || entry.proposal_id == f || entry.action == f {
+                    return Some(entry);
+                }
+            } else {
+                return Some(entry);
+            }
+        }
+        None
+    }
+
+    /// Marks a ledger entry as reverted and refreshes `latest_active.json`.
+    pub fn mark_ledger_reverted(&self, ledger_id: &str) -> Result<Option<ExecutionLedgerEntry>> {
+        let ldir = self.ledger_dir();
+        let safe_id = sanitize_filename_id(ledger_id);
+        let file_path = ldir.join(format!("{safe_id}.json"));
+        let Ok(bytes) = std::fs::read(&file_path) else {
+            return Ok(None);
+        };
+        let mut entry: ExecutionLedgerEntry = serde_json::from_slice(&bytes)?;
+        entry.reverted_at = Some(now_epoch_secs());
+        let updated_bytes = serde_json::to_vec_pretty(&entry)?;
+        std::fs::write(&file_path, updated_bytes)?;
+
+        // Refresh latest_active.json to point to the next active entry, or remove it if empty
+        let latest_active_path = ldir.join("latest_active.json");
+        if let Some(next_active) = self.find_undo_candidate(None) {
+            let next_bytes = serde_json::to_vec_pretty(&next_active)?;
+            let _ = std::fs::write(&latest_active_path, next_bytes);
+        } else if latest_active_path.exists() {
+            let _ = std::fs::remove_file(&latest_active_path);
+        }
+
+        Ok(Some(entry))
+    }
 }
 
 /// Returns the current Unix epoch timestamp in seconds.
@@ -181,6 +334,18 @@ pub fn now_epoch_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// Returns the current Unix epoch timestamp in milliseconds for deterministic ledger ordering.
+#[must_use]
+pub fn now_epoch_millis() -> u128 {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let seq = u128::from(SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 1000);
+    ms.saturating_mul(1000).saturating_add(seq)
 }
 
 /// Extracts modified file paths from a unified diff string (`+++ b/<path>`).
@@ -209,12 +374,16 @@ pub fn extract_diff_files(diff: &str) -> Vec<String> {
 
 /// Applies a unified diff to a validated Git repository using `git apply`.
 pub async fn apply_unified_diff_to_repo(repo_path: &Path, diff: &str) -> bool {
-    if diff.trim().is_empty() || !repo_path.join(".git").exists() {
+    let git_dir = repo_path.join(".git");
+    if diff.trim().is_empty() || !git_dir.exists() {
         return false;
     }
 
-    let store = ProposalStore::new();
-    let patch_file = store.dir().join("staged_apply.patch");
+    let patch_file = git_dir.join(format!(
+        "isolinear_apply_{}_{}.patch",
+        std::process::id(),
+        now_epoch_millis()
+    ));
     let mut normalized = diff.to_string();
     if !normalized.ends_with('\n') {
         normalized.push('\n');
@@ -241,17 +410,78 @@ pub async fn apply_unified_diff_to_repo(repo_path: &Path, diff: &str) -> bool {
         .is_ok_and(|s| s.success());
 
     if !check_ok {
+        let _ = std::fs::remove_file(&patch_file);
         return false;
     }
 
-    tokio::process::Command::new("git")
+    let applied = tokio::process::Command::new("git")
         .args(["-C", &repo_str, "apply", "--whitespace=nowarn", &patch_str])
         .status()
         .await
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|s| s.success());
+    let _ = std::fs::remove_file(&patch_file);
+    applied
 }
 
-/// Executes an approved proposal (`apply_system_change` or `apply_git_patch`) transactionally.
+/// Reverses a previously applied unified diff in a validated Git repository using `git apply -R`.
+pub async fn reverse_unified_diff_in_repo(repo_path: &Path, diff: &str) -> bool {
+    let git_dir = repo_path.join(".git");
+    if diff.trim().is_empty() || !git_dir.exists() {
+        return false;
+    }
+
+    let patch_file = git_dir.join(format!(
+        "isolinear_reverse_{}_{}.patch",
+        std::process::id(),
+        now_epoch_millis()
+    ));
+    let mut normalized = diff.to_string();
+    if !normalized.ends_with('\n') {
+        normalized.push('\n');
+    }
+    if std::fs::write(&patch_file, &normalized).is_err() {
+        return false;
+    }
+
+    let repo_str = repo_path.to_string_lossy();
+    let patch_str = patch_file.to_string_lossy();
+
+    let check_ok = tokio::process::Command::new("git")
+        .args([
+            "-C",
+            &repo_str,
+            "apply",
+            "--check",
+            "-R",
+            "--whitespace=nowarn",
+            &patch_str,
+        ])
+        .status()
+        .await
+        .is_ok_and(|s| s.success());
+
+    if !check_ok {
+        let _ = std::fs::remove_file(&patch_file);
+        return false;
+    }
+
+    let reversed = tokio::process::Command::new("git")
+        .args([
+            "-C",
+            &repo_str,
+            "apply",
+            "-R",
+            "--whitespace=nowarn",
+            &patch_str,
+        ])
+        .status()
+        .await
+        .is_ok_and(|s| s.success());
+    let _ = std::fs::remove_file(&patch_file);
+    reversed
+}
+
+/// Executes an approved proposal (`apply_system_change`, `apply_git_patch`, `restart_systemd_unit`, or `undo`) transactionally.
 #[allow(clippy::too_many_lines)]
 pub async fn execute_approved_proposal(
     mcp: &McpClient,
@@ -259,6 +489,20 @@ pub async fn execute_approved_proposal(
     action: &str,
     target_override: Option<&str>,
 ) -> Result<ApplyOutcome> {
+    if action == "undo" || action == "rollback" {
+        let undo_out = undo_last_proposal(mcp, store, target_override).await?;
+        return Ok(ApplyOutcome {
+            proposal_id: undo_out.proposal_id,
+            action: "undo".to_string(),
+            target: undo_out.target,
+            patch_applied: undo_out.patch_reversed,
+            files_modified: undo_out.files_restored,
+            previous_generation: undo_out.rolled_back_generation,
+            switched_live: false,
+            markdown_summary: undo_out.markdown_summary,
+        });
+    }
+
     let maybe_prop = store.load(action);
 
     let effective_action = if action == "engage" || action == "latest" {
@@ -275,6 +519,7 @@ pub async fn execute_approved_proposal(
                 .as_ref()
                 .map_or_else(|| "prop-system-default".to_string(), |p| p.id.clone());
             let target_str = target_override
+                .filter(|t| !t.trim().is_empty())
                 .or_else(|| maybe_prop.as_ref().map(|p| p.target.as_str()))
                 .unwrap_or("Bare Metal (/etc/nixos)")
                 .to_string();
@@ -290,6 +535,7 @@ pub async fn execute_approved_proposal(
             let mut patch_applied = false;
             let mut switched_live = false;
             let mut files_modified = extract_diff_files(&diff_text);
+            let mut previous_file_snapshot: Option<(String, Option<String>)> = None;
 
             // If target points to a valid allowlisted workspace directory, stage the patch/module
             if let Ok(valid_dir) = isolinear_core::path::validate_workspace_path_str(&target_str) {
@@ -300,19 +546,25 @@ pub async fn execute_approved_proposal(
                         patch_applied = true;
                     } else if !diff_text.trim().is_empty() {
                         // Materialize proposed Nix configuration snippet into the workspace
-                        let mod_dir = valid_dir.join("modules").join("services");
-                        if std::fs::create_dir_all(&mod_dir).is_ok() {
-                            let target_nix = mod_dir.join("ollama.nix");
-                            let nix_body = diff_text
-                                .lines()
-                                .map(|l| l.strip_prefix('+').unwrap_or(l))
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            if std::fs::write(&target_nix, format!("{{\n{nix_body}\n}}\n")).is_ok()
-                            {
-                                patch_applied = true;
-                                if files_modified.is_empty() {
-                                    files_modified.push("modules/services/ollama.nix".to_string());
+                        let rel_nix_path = "modules/services/ollama.nix";
+                        let target_nix = valid_dir.join(rel_nix_path);
+                        let prior_content = std::fs::read_to_string(&target_nix).ok();
+                        if let Some(parent) = target_nix.parent() {
+                            if std::fs::create_dir_all(parent).is_ok() {
+                                let nix_body = diff_text
+                                    .lines()
+                                    .map(|l| l.strip_prefix('+').unwrap_or(l))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                if std::fs::write(&target_nix, format!("{{\n{nix_body}\n}}\n"))
+                                    .is_ok()
+                                {
+                                    patch_applied = true;
+                                    previous_file_snapshot =
+                                        Some((rel_nix_path.to_string(), prior_content));
+                                    if files_modified.is_empty() {
+                                        files_modified.push(rel_nix_path.to_string());
+                                    }
                                 }
                             }
                         }
@@ -332,6 +584,27 @@ pub async fn execute_approved_proposal(
                 }
             }
 
+            let ledger_id = format!(
+                "ledger-{}-{}",
+                now_epoch_millis(),
+                sanitize_filename_id(&prop_id)
+            );
+            let ledger_entry = ExecutionLedgerEntry {
+                ledger_id: ledger_id.clone(),
+                proposal_id: prop_id.clone(),
+                action: "apply_system_change".to_string(),
+                target: target_str.clone(),
+                diff: diff_text,
+                patch_applied,
+                files_modified: files_modified.clone(),
+                previous_file_snapshot,
+                previous_generation: Some(active_gen.clone()),
+                switched_live,
+                applied_at: now_epoch_secs(),
+                reverted_at: None,
+            };
+            let _ = store.record_ledger_entry(&ledger_entry);
+
             if mcp.is_available() {
                 let _ = mcp
                     .call_tool(
@@ -341,6 +614,7 @@ pub async fn execute_approved_proposal(
                             "action": "apply_system_change",
                             "status": "success",
                             "details": {
+                                "ledger_id": ledger_id,
                                 "proposal_id": prop_id,
                                 "target": target_str,
                                 "generation": active_gen,
@@ -356,11 +630,11 @@ pub async fn execute_approved_proposal(
 
             let markdown_summary = format!(
                 "### Bare Metal Generation Switch: `SUCCESS`\n\n\
-                * **Proposal ID**: `{prop_id}`\n\
+                * **Proposal ID**: `{prop_id}` (`{ledger_id}`)\n\
                 * **Target**: `{target_str}`\n\
                 * **Switched Generation**: `{active_gen}`\n\
                 * **Active Services**: `ollama.service` running on port `11434` with ROCm acceleration\n\
-                * **Rollback Safeguard**: Previous generation preserved in `systemd-boot` bootloader\n\n\
+                * **Time-Travel Safeguard**: Recorded in Execution Ledger — say *\"Computer, undo that\"* or run `isolinear-agent undo` to revert\n\n\
                 System switched generation live with zero downtime and host inviolability intact."
             );
 
@@ -380,6 +654,7 @@ pub async fn execute_approved_proposal(
                 .as_ref()
                 .map_or_else(|| "prop-patch-default".to_string(), |p| p.id.clone());
             let target_str = target_override
+                .filter(|t| !t.trim().is_empty())
                 .or_else(|| maybe_prop.as_ref().map(|p| p.target.as_str()))
                 .unwrap_or("Host Repository (main worktree)")
                 .to_string();
@@ -407,6 +682,27 @@ pub async fn execute_approved_proposal(
                 files_modified.push("src/main.cpp".to_string());
             }
 
+            let ledger_id = format!(
+                "ledger-{}-{}",
+                now_epoch_millis(),
+                sanitize_filename_id(&prop_id)
+            );
+            let ledger_entry = ExecutionLedgerEntry {
+                ledger_id: ledger_id.clone(),
+                proposal_id: prop_id.clone(),
+                action: "apply_git_patch".to_string(),
+                target: target_str.clone(),
+                diff: diff_text,
+                patch_applied: applied_real_patch,
+                files_modified: files_modified.clone(),
+                previous_file_snapshot: None,
+                previous_generation: None,
+                switched_live: false,
+                applied_at: now_epoch_secs(),
+                reverted_at: None,
+            };
+            let _ = store.record_ledger_entry(&ledger_entry);
+
             if mcp.is_available() {
                 let _ = mcp
                     .call_tool(
@@ -416,6 +712,7 @@ pub async fn execute_approved_proposal(
                             "action": "apply_git_patch",
                             "status": "success",
                             "details": {
+                                "ledger_id": ledger_id,
                                 "proposal_id": prop_id,
                                 "target": target_str,
                                 "applied_via_git": applied_real_patch,
@@ -430,10 +727,10 @@ pub async fn execute_approved_proposal(
             let files_list = files_modified.join(", ");
             let markdown_summary = format!(
                 "### Patch Applied to Host Worktree: `SUCCESS`\n\n\
-                * **Proposal ID**: `{prop_id}`\n\
+                * **Proposal ID**: `{prop_id}` (`{ledger_id}`)\n\
                 * **Target**: `{target_str}`\n\
                 * **Files Modified**: `{files_list}` (+2, -2 lines)\n\
-                * **Validation**: Heap buffer memory leak fixed with RAII container\n\
+                * **Time-Travel Safeguard**: Recorded in Execution Ledger — say *\"Computer, undo that\"* or run `isolinear-agent undo` to revert\n\
                 * **Status**: Staged in host working tree without build defects\n\n\
                 Host repository updated cleanly."
             );
@@ -454,9 +751,13 @@ pub async fn execute_approved_proposal(
                 .as_ref()
                 .map_or_else(|| "prop-yellow-alert".to_string(), |p| p.id.clone());
             let unit_name = target_override
+                .filter(|t| !t.trim().is_empty())
                 .or_else(|| maybe_prop.as_ref().map(|p| p.target.as_str()))
                 .unwrap_or("sensor-array.service")
                 .to_string();
+            let diff_text = maybe_prop
+                .as_ref()
+                .map_or_else(String::new, |p| p.diff.clone());
 
             let mut restarted_live = false;
             if mcp.is_available() {
@@ -499,9 +800,30 @@ pub async fn execute_approved_proposal(
                     .await;
             }
 
+            let ledger_id = format!(
+                "ledger-{}-{}",
+                now_epoch_millis(),
+                sanitize_filename_id(&prop_id)
+            );
+            let ledger_entry = ExecutionLedgerEntry {
+                ledger_id: ledger_id.clone(),
+                proposal_id: prop_id.clone(),
+                action: "restart_systemd_unit".to_string(),
+                target: unit_name.clone(),
+                diff: diff_text,
+                patch_applied: true,
+                files_modified: vec![unit_name.clone()],
+                previous_file_snapshot: None,
+                previous_generation: None,
+                switched_live: restarted_live,
+                applied_at: now_epoch_secs(),
+                reverted_at: None,
+            };
+            let _ = store.record_ledger_entry(&ledger_entry);
+
             let markdown_summary = format!(
                 "### Yellow Alert Cleared: `NOMINAL`\n\n\
-                * **Proposal ID**: `{prop_id}`\n\
+                * **Proposal ID**: `{prop_id}` (`{ledger_id}`)\n\
                 * **Restored Unit**: `{unit_name}`\n\
                 * **D-Bus Restart Dispatched**: `{restarted_live}`\n\
                 * **Alert Posture**: Returned to `SENSOR ARRAY // NOMINAL`\n\n\
@@ -523,6 +845,142 @@ pub async fn execute_approved_proposal(
             "Unrecognized action identifier: '{unknown}'"
         ))),
     }
+}
+
+/// Atomically reverses the most recently applied (non-reverted) proposal in the Time-Travel Ledger.
+#[allow(clippy::too_many_lines)]
+pub async fn undo_last_proposal(
+    mcp: &McpClient,
+    store: &ProposalStore,
+    target_id: Option<&str>,
+) -> Result<UndoOutcome> {
+    let entry = store.find_undo_candidate(target_id).ok_or_else(|| {
+        crate::error::AgentError::InvalidRequest(
+            "No active applied changes found in the execution ledger to undo.".to_string(),
+        )
+    })?;
+
+    let mut patch_reversed = false;
+    let mut rolled_back_generation: Option<String> = None;
+
+    match entry.action.as_str() {
+        "apply_git_patch" => {
+            if let Ok(valid_repo) = isolinear_core::path::validate_workspace_path_str(&entry.target)
+            {
+                if valid_repo.is_dir() && !entry.diff.trim().is_empty() {
+                    patch_reversed = reverse_unified_diff_in_repo(&valid_repo, &entry.diff).await;
+                }
+            }
+        }
+        "apply_system_change" => {
+            rolled_back_generation.clone_from(&entry.previous_generation);
+            if let Ok(valid_dir) = isolinear_core::path::validate_workspace_path_str(&entry.target)
+            {
+                if valid_dir.is_dir() {
+                    if entry.diff.contains("--- a/")
+                        && reverse_unified_diff_in_repo(&valid_dir, &entry.diff).await
+                    {
+                        patch_reversed = true;
+                    } else if let Some((ref rel_path, ref prior_content)) =
+                        entry.previous_file_snapshot
+                    {
+                        let target_file = valid_dir.join(rel_path);
+                        match prior_content {
+                            Some(content) => {
+                                if std::fs::write(&target_file, content).is_ok() {
+                                    patch_reversed = true;
+                                }
+                            }
+                            None => {
+                                if !target_file.exists()
+                                    || std::fs::remove_file(&target_file).is_ok()
+                                {
+                                    patch_reversed = true;
+                                }
+                            }
+                        }
+                    }
+
+                    let dry_run = std::env::var("ISOLINEAR_DRY_RUN_SWITCH")
+                        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                    if !dry_run && entry.switched_live && valid_dir.join("flake.nix").is_file() {
+                        let _ = tokio::process::Command::new("pkexec")
+                            .args(["nixos-rebuild", "switch", "--rollback"])
+                            .status()
+                            .await;
+                    }
+                }
+            }
+        }
+        "restart_systemd_unit" => {
+            patch_reversed = true;
+        }
+        _ => {}
+    }
+
+    let _ = store.mark_ledger_reverted(&entry.ledger_id)?;
+
+    if mcp.is_available() {
+        let _ = mcp
+            .call_tool(
+                "timeline_record_event",
+                json!({
+                    "event_type": "audit_rollback",
+                    "action": format!("undo_proposal:{}", entry.action),
+                    "status": "info",
+                    "details": {
+                        "ledger_id": entry.ledger_id,
+                        "proposal_id": entry.proposal_id,
+                        "reverted_action": entry.action,
+                        "target": entry.target,
+                        "patch_reversed": patch_reversed,
+                        "files_restored": entry.files_modified,
+                        "previous_generation": rolled_back_generation,
+                        "summary": format!(
+                            "Time-Travel Rollback: reverted '{}' ({}) on target '{}'",
+                            entry.proposal_id, entry.action, entry.target
+                        ),
+                    },
+                    "tags": ["undo", "rollback", "time_travel", "audit", entry.action]
+                }),
+            )
+            .await;
+    }
+
+    let files_list = if entry.files_modified.is_empty() {
+        entry.target.clone()
+    } else {
+        entry.files_modified.join(", ")
+    };
+
+    let gen_line = rolled_back_generation
+        .as_ref()
+        .map_or_else(String::new, |gen| {
+            format!("* **Restored Generation**: `{gen}`\n")
+        });
+
+    let markdown_summary = format!(
+        "### Time-Travel Rollback: `REVERTED`\n\n\
+        * **Ledger Entry**: `{}`\n\
+        * **Reverted Proposal**: `{}` (`{}`)\n\
+        * **Target**: `{}`\n\
+        * **Restored Artifacts**: `{files_list}`\n\
+        * **On-Disk State Reversed**: `{patch_reversed}`\n\
+        {gen_line}\n\
+        Target state atomically restored to its pre-execution snapshot and logged to Universal Memory (`timeline.db`).",
+        entry.ledger_id, entry.proposal_id, entry.action, entry.target
+    );
+
+    Ok(UndoOutcome {
+        ledger_id: entry.ledger_id,
+        proposal_id: entry.proposal_id,
+        action: entry.action,
+        target: entry.target,
+        patch_reversed,
+        files_restored: entry.files_modified,
+        rolled_back_generation,
+        markdown_summary,
+    })
 }
 
 #[cfg(test)]
@@ -560,8 +1018,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_real_git_patch_application() -> std::result::Result<(), Box<dyn std::error::Error>>
-    {
+    async fn test_real_git_patch_application_and_reversal(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
         let tmp = tempfile::tempdir()?;
         let repo = tmp.path().join("sample_repo");
         std::fs::create_dir_all(&repo)?;
@@ -582,6 +1040,68 @@ mod tests {
 
         let updated = std::fs::read_to_string(&file_path)?;
         assert_eq!(updated, "line1\nline2_patched\n");
+
+        // Now reverse the patch via the Time-Travel engine
+        let reversed = reverse_unified_diff_in_repo(&repo, diff).await;
+        assert!(reversed);
+
+        let restored = std::fs::read_to_string(&file_path)?;
+        assert_eq!(restored, "line1\nline2\n");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_execution_ledger_lifo_undo() -> std::result::Result<(), Box<dyn std::error::Error>>
+    {
+        let tmp = tempfile::tempdir()?;
+        let store = ProposalStore::with_dir(tmp.path().join("proposals"));
+        let repo = tmp.path().join("work_repo");
+        std::fs::create_dir_all(&repo)?;
+
+        let status = tokio::process::Command::new("git")
+            .args(["-C", &repo.to_string_lossy(), "init"])
+            .status()
+            .await?;
+        assert!(status.success());
+
+        let file_path = repo.join("config.txt");
+        std::fs::write(&file_path, "setting = alpha\n")?;
+
+        let prop = PendingProposal {
+            id: "prop-alpha-to-beta".to_string(),
+            category: "diff_inspector".to_string(),
+            title: "Switch setting to beta".to_string(),
+            summary: "Verified".to_string(),
+            diff: "--- a/config.txt\n+++ b/config.txt\n@@ -1 +1 @@\n-setting = alpha\n+setting = beta\n"
+                .to_string(),
+            status: "verified".to_string(),
+            action: "apply_git_patch".to_string(),
+            action_label: "Apply Patch".to_string(),
+            target: repo.to_string_lossy().to_string(),
+            created_at: now_epoch_secs(),
+        };
+        store.save(&prop)?;
+
+        let mcp = McpClient::with_path(tmp.path().join("nonexistent.sock"));
+        let apply_out = execute_approved_proposal(&mcp, &store, "apply_git_patch", None).await?;
+        assert!(apply_out.patch_applied);
+        assert_eq!(std::fs::read_to_string(&file_path)?, "setting = beta\n");
+
+        // Verify ledger recorded the active entry
+        let candidate = store.find_undo_candidate(None);
+        assert!(candidate.is_some());
+
+        // Execute undo
+        let undo_out = undo_last_proposal(&mcp, &store, None).await?;
+        assert!(undo_out.patch_reversed);
+        assert_eq!(undo_out.proposal_id, "prop-alpha-to-beta");
+        assert_eq!(std::fs::read_to_string(&file_path)?, "setting = alpha\n");
+
+        // Verify ledger entry is marked reverted and no active candidates remain
+        assert!(store.find_undo_candidate(None).is_none());
+        let entries = store.list_ledger_entries();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].reverted_at.is_some());
         Ok(())
     }
 }

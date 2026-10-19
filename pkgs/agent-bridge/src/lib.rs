@@ -29,8 +29,9 @@ pub use llm::{ChatMessage, LlmClient, LlmConfig, LlmProvider, LlmToolCall, LlmTu
 pub use mcp_client::McpClient;
 pub use planner::{AgentEvent, AgentOrchestrator};
 pub use proposal::{
-    apply_unified_diff_to_repo, execute_approved_proposal, ApplyOutcome, PendingProposal,
-    ProposalStore,
+    apply_unified_diff_to_repo, execute_approved_proposal, reverse_unified_diff_in_repo,
+    undo_last_proposal, ApplyOutcome, ExecutionLedgerEntry, PendingProposal, ProposalStore,
+    UndoOutcome,
 };
 pub use session::{resolve_followup_intent, FollowUpIntent, SessionState, SessionStore};
 pub use telemetry::{query_hud_telemetry, HudTelemetry};

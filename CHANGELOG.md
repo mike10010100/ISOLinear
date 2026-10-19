@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-10-19
+
+### Added
+
+- **Instantaneous Time-Travel / Undo Engine (`pkgs/agent-bridge/src/proposal.rs`, `pkgs/agent-bridge/src/session.rs`, `pkgs/agent-bridge/src/planner.rs`)**:
+  - Added reversible `ExecutionLedgerEntry` persistence (`$XDG_RUNTIME_DIR/isolinear/proposals/ledger/`) to `ProposalStore`, recording every applied Git patch, NixOS module snapshot, and systemd unit recovery in LIFO order.
+  - Added `reverse_unified_diff_in_repo` (`git -C <repo> apply -R`) and `undo_last_proposal` (`UndoOutcome`) to atomically revert applied Git patches and NixOS workspace file modifications and record `audit_rollback` events in Universal Memory (`timeline.db`).
+  - Added `isolinear-agent undo [--id <ID>] [--list]` CLI subcommand, `apply --action undo`, LLM tool `undo_last_action`, and conversational intent resolution (*"Computer, undo that"*, *"Revert that patch"*, *"Roll back"*).
+  - Updated Quickshell Ambient HUD (`home/modules/desktop/hud/shell.qml`) with an interactive `[ ↺ UNDO ]` button and `↺ REVERTED` status badge on applied action cards.
+  - Added semantic search intent expansion for `"undo"`, `"rollback"`, `"revert"`, and `"time-travel"` in `pkgs/sensor-array/src/timeline/semantic.rs`.
+
 ## [0.3.0] - 2026-10-19
 
 ### Added

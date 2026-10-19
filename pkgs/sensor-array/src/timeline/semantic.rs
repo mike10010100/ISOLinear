@@ -163,6 +163,25 @@ const INTENT_RULES: &[IntentRule] = &[
         secondary: &[],
         expansions: &["\"systemd\"", "\"restart\"", "\"active\"", "\"failed\""],
     },
+    IntentRule {
+        primary: &[
+            "undo",
+            "rollback",
+            "revert",
+            "reverted",
+            "restore",
+            "restored",
+            "time-travel",
+        ],
+        secondary: &[],
+        expansions: &[
+            "\"audit_rollback\"",
+            "\"undo_proposal\"",
+            "\"rollback\"",
+            "\"time_travel\"",
+            "\"reverted\"",
+        ],
+    },
 ];
 
 /// Splits raw user search input into normalized alphanumeric tokens.
