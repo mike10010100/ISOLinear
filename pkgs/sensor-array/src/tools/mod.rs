@@ -50,6 +50,18 @@ impl ToolRegistry {
         self
     }
 
+    /// Returns a reference to the underlying `SystemdClient`.
+    #[must_use]
+    pub const fn systemd(&self) -> &SystemdClient {
+        &self.systemd
+    }
+
+    /// Returns a reference to the underlying `TimelineStore`.
+    #[must_use]
+    pub const fn timeline(&self) -> &Arc<TimelineStore> {
+        &self.timeline
+    }
+
     /// Returns the complete list of registered MCP tools and their schemas.
     #[must_use]
     pub fn list_tools(&self) -> Vec<Tool> {

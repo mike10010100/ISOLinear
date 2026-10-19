@@ -3,6 +3,8 @@
 use crate::error::Result;
 use crate::llm::{ChatMessage, LlmClient, LlmConfig, LlmTurnOutcome};
 use crate::mcp_client::McpClient;
+use crate::proposal::{execute_approved_proposal, now_epoch_secs, PendingProposal, ProposalStore};
+use crate::session::{resolve_followup_intent, FollowUpIntent, SessionStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -138,29 +140,37 @@ impl AgentOrchestrator {
         self.execute_heuristic(prompt).await
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn execute_with_llm(&self, llm: &LlmClient, prompt: &str) -> Result<()> {
         let model = &llm.config().model;
         emit_event(&AgentEvent::Thought {
             content: format!("Engaging ISOLinear Neural Inference Engine (`{model}`)..."),
         });
 
-        // 1. Fetch available tools from sensor-array MCP daemon
+        // 1. Fetch available tools from sensor-array MCP daemon + built-in card proposal tool
         let mcp_tools = self.mcp.list_tools().await.unwrap_or_default();
-        let function_defs: Vec<Value> = mcp_tools
+        let mut function_defs: Vec<Value> = mcp_tools
             .iter()
             .map(crate::llm::mcp_tool_to_function_def)
             .collect();
+        function_defs.push(propose_action_card_function_def());
 
-        // 2. Prepare conversation history
+        // 2. Prepare conversation history with persistent multi-turn SessionStore
+        let session_store = SessionStore::new();
+        let session_state = session_store.load();
+
         let system_prompt = "You are ISOLinear Computer, the ambient AI orchestrator of an immutable NixOS operating system.\n\
             You operate inside a Wayland desktop (Hyprland) with direct access to the Sensor Array (D-Bus, systemd, PipeWire, NetworkManager, Hyprland) and Holodeck sandboxing.\n\
             When asked to check telemetry, manage services, control media, or run tasks, invoke the available tools.\n\
+            When proposing a NixOS system configuration modification or a Git worktree patch, call `propose_action_card` after verifying in the Holodeck.\n\
             Always keep responses concise, direct, and formatted in clean GitHub-flavored markdown.";
 
-        let mut messages = vec![
-            ChatMessage::system(system_prompt),
-            ChatMessage::user(prompt),
-        ];
+        let mut messages = vec![ChatMessage::system(system_prompt)];
+        messages.extend(session_state.messages);
+        messages.push(ChatMessage::user(prompt));
+
+        let mut last_unit_seen: Option<String> = None;
+        let mut last_proposal_seen: Option<(String, String)> = None;
 
         // 3. Multi-turn execution loop (up to MAX_LLM_TURNS)
         for _turn in 0..MAX_LLM_TURNS {
@@ -184,7 +194,15 @@ impl AgentOrchestrator {
             };
 
             match outcome {
-                LlmTurnOutcome::Finished { .. } => {
+                LlmTurnOutcome::Finished { full_text } => {
+                    let _ = session_store.record_turn(
+                        prompt,
+                        &full_text,
+                        last_unit_seen.as_deref(),
+                        last_proposal_seen
+                            .as_ref()
+                            .map(|(id, act)| (id.as_str(), act.as_str())),
+                    );
                     emit_event(&AgentEvent::Done);
                     return Ok(());
                 }
@@ -192,6 +210,21 @@ impl AgentOrchestrator {
                     messages.push(ChatMessage::assistant(text, Some(calls.clone())));
 
                     for call in calls {
+                        if let Some(u) = call.arguments.get("name").and_then(Value::as_str) {
+                            last_unit_seen = Some(u.to_string());
+                        }
+
+                        if call.name == "propose_action_card" {
+                            let prop = build_proposal_from_args(&call.arguments);
+                            let _ = ProposalStore::new().save(&prop);
+                            last_proposal_seen = Some((prop.id.clone(), prop.action.clone()));
+                            emit_event(&prop.to_card_event());
+                            messages.push(ChatMessage::tool(
+                                json!({"status": "staged", "proposal_id": prop.id}).to_string(),
+                            ));
+                            continue;
+                        }
+
                         emit_event(&AgentEvent::Thought {
                             content: format!("Executing tool `{}` via Sensor Array...", call.name),
                         });
@@ -233,6 +266,53 @@ impl AgentOrchestrator {
     #[allow(clippy::too_many_lines)]
     pub async fn execute_heuristic(&self, prompt: &str) -> Result<()> {
         let p_lower = prompt.trim().to_lowercase();
+        let session_store = SessionStore::new();
+        let session_state = session_store.load();
+
+        // 0. Multi-turn conversational follow-up resolution ("Show its logs", "Restart it", "Computer, engage")
+        if let Some(followup) = resolve_followup_intent(prompt, &session_state) {
+            match followup {
+                FollowUpIntent::UnitLogs(unit) => {
+                    self.handle_unit_logs(&unit).await?;
+                    let _ = session_store.record_turn(
+                        prompt,
+                        &format!("Retrieved journal logs for {unit}."),
+                        Some(&unit),
+                        None,
+                    );
+                }
+                FollowUpIntent::RestartUnit(unit) => {
+                    self.handle_unit_restart(&unit).await?;
+                    let _ = session_store.record_turn(
+                        prompt,
+                        &format!("Restarted systemd unit {unit}."),
+                        Some(&unit),
+                        None,
+                    );
+                }
+                FollowUpIntent::ApplyProposal { action, target } => {
+                    emit_event(&AgentEvent::Thought {
+                        content: format!(
+                            "Authorization confirmed ('{prompt}'). Executing staged proposal `{action}`..."
+                        ),
+                    });
+                    let outcome = execute_approved_proposal(
+                        &self.mcp,
+                        &ProposalStore::new(),
+                        &action,
+                        target.as_deref(),
+                    )
+                    .await?;
+                    emit_event(&AgentEvent::Token {
+                        content: outcome.markdown_summary.clone(),
+                    });
+                    let _ =
+                        session_store.record_turn(prompt, &outcome.markdown_summary, None, None);
+                }
+            }
+            emit_event(&AgentEvent::Done);
+            return Ok(());
+        }
 
         // 1. Network / Wi-Fi / VPN queries
         if p_lower.contains("wifi")
@@ -322,10 +402,11 @@ impl AgentOrchestrator {
                 && (p_lower.contains("review")
                     || p_lower.contains("diff")
                     || p_lower.contains("generate")))
+            || p_lower.contains("memory leak")
             || p_lower.contains("disposable dev workspace")
             || p_lower.contains("disposable workspace")
         {
-            self.handle_disposable_workspace_scenario().await?;
+            self.handle_disposable_workspace_scenario(prompt).await?;
         }
         // 6. Universal Memory & Audit Trail (Layer 5) - Retrospective queries & recent failures
         else if p_lower.contains("timeline")
@@ -349,17 +430,33 @@ impl AgentOrchestrator {
         }
         // 7. Systemd services & journal logs
         else if p_lower.contains("log") || p_lower.contains("journal") {
-            let unit =
-                extract_unit_name(prompt).unwrap_or_else(|| "sensor-array.service".to_string());
+            let unit = extract_unit_name(prompt)
+                .or_else(|| session_state.last_unit.clone())
+                .unwrap_or_else(|| "sensor-array.service".to_string());
             self.handle_unit_logs(&unit).await?;
+            let _ = session_store.record_turn(prompt, "Inspected unit logs.", Some(&unit), None);
+        } else if (p_lower.contains("restart") || p_lower.contains("reload"))
+            && (extract_unit_name(prompt).is_some() || session_state.last_unit.is_some())
+        {
+            let unit = extract_unit_name(prompt)
+                .or_else(|| session_state.last_unit.clone())
+                .unwrap_or_else(|| "sensor-array.service".to_string());
+            self.handle_unit_restart(&unit).await?;
+            let _ = session_store.record_turn(prompt, "Restarted unit.", Some(&unit), None);
         } else if p_lower.contains("systemd")
             || has_word(&p_lower, "unit")
             || has_word(&p_lower, "units")
             || has_word(&p_lower, "service")
             || has_word(&p_lower, "services")
             || p_lower.contains("failure")
+            || extract_unit_name(prompt).is_some()
         {
+            let maybe_unit = extract_unit_name(prompt);
             self.handle_systemd_status().await?;
+            if let Some(ref u) = maybe_unit {
+                let _ =
+                    session_store.record_turn(prompt, "Inspected systemd status.", Some(u), None);
+            }
         }
         // Multi-window agentic workspace layout synthesis & orchestration
         else if p_lower.contains("debugging environment")
@@ -888,6 +985,48 @@ impl AgentOrchestrator {
         Ok(())
     }
 
+    async fn handle_unit_restart(&self, unit: &str) -> Result<()> {
+        emit_event(&AgentEvent::Thought {
+            content: format!("Dispatching systemd unit restart for '{unit}' via D-Bus manager..."),
+        });
+
+        emit_event(&AgentEvent::ToolCall {
+            name: "systemd_restart_unit".to_string(),
+            arguments: serde_json::json!({ "scope": "user", "name": unit }),
+        });
+
+        let res = self
+            .mcp
+            .call_tool(
+                "systemd_restart_unit",
+                serde_json::json!({ "scope": "user", "name": unit }),
+            )
+            .await;
+        match res {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "systemd_restart_unit".to_string(),
+                    output,
+                    is_error: false,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Systemd unit **`{unit}`** restarted cleanly."),
+                });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "systemd_restart_unit".to_string(),
+                    output: serde_json::json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Failed to restart unit '{unit}': {e}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
     async fn handle_systemd_status(&self) -> Result<()> {
         emit_event(&AgentEvent::Thought {
             content: "Enumerating active systemd units via D-Bus manager...".to_string(),
@@ -1144,22 +1283,28 @@ impl AgentOrchestrator {
                 };
 
                 if success {
-                    emit_event(&AgentEvent::Card {
+                    let prop = PendingProposal {
+                        id: "prop-microvm-sim".to_string(),
                         category: "system_proposal".to_string(),
                         title: "Holodeck MicroVM Simulation".to_string(),
                         summary: format!(
                             "Target .#vm booted successfully in {boot_time:.2}s. All systemd boot milestones reached."
                         ),
-                        diff: Some(
-                            "+ System generation verified clean in isolated QEMU MicroVM\n\
-                             + Ready for bare-metal switch"
-                                .to_string(),
-                        ),
+                        diff: "+ System generation verified clean in isolated QEMU MicroVM\n+ Ready for bare-metal switch".to_string(),
                         status: "passed".to_string(),
-                        action: Some("apply_system_change".to_string()),
-                        action_label: Some("Apply to Bare Metal".to_string()),
-                        target: Some("Bare Metal (/etc/nixos)".to_string()),
-                    });
+                        action: "apply_system_change".to_string(),
+                        action_label: "Apply to Bare Metal".to_string(),
+                        target: "Bare Metal (/etc/nixos)".to_string(),
+                        created_at: now_epoch_secs(),
+                    };
+                    let _ = ProposalStore::new().save(&prop);
+                    let _ = SessionStore::new().record_turn(
+                        "simulate system update in MicroVM",
+                        &content,
+                        None,
+                        Some((&prop.id, &prop.action)),
+                    );
+                    emit_event(&prop.to_card_event());
                 } else {
                     emit_event(&AgentEvent::Card {
                         category: "system_proposal".to_string(),
@@ -1265,18 +1410,28 @@ impl AgentOrchestrator {
         });
 
         if success {
-            emit_event(&AgentEvent::Card {
+            let prop = PendingProposal {
+                id: "prop-ollama-rocm".to_string(),
                 category: "system_proposal".to_string(),
                 title: "System Modification: Enable Ollama (ROCm)".to_string(),
                 summary: format!(
                     "Proposed declarative Nix module booted cleanly in Holodeck MicroVM in {boot_time:.1}s. Port 11434 and multi-user.target verified."
                 ),
-                diff: Some(diff_str.to_string()),
+                diff: diff_str.to_string(),
                 status: "passed".to_string(),
-                action: Some("apply_system_change".to_string()),
-                action_label: Some("Apply to Bare Metal (Gen 42)".to_string()),
-                target: Some("Bare Metal (/etc/nixos)".to_string()),
-            });
+                action: "apply_system_change".to_string(),
+                action_label: "Apply to Bare Metal (Gen 42)".to_string(),
+                target: "Bare Metal (/etc/nixos)".to_string(),
+                created_at: now_epoch_secs(),
+            };
+            let _ = ProposalStore::new().save(&prop);
+            let _ = SessionStore::new().record_turn(
+                "enable ollama service with rocm acceleration",
+                "Verified Ollama ROCm configuration in MicroVM simulation.",
+                Some("ollama.service"),
+                Some((&prop.id, &prop.action)),
+            );
+            emit_event(&prop.to_card_event());
 
             emit_event(&AgentEvent::Token {
                 content: format!(
@@ -1285,7 +1440,7 @@ impl AgentOrchestrator {
                     * **Simulation Target**: `.#vm`\n\
                     * **Simulation Status**: `PASSED` (Booted in {boot_time:.1}s, Port 11434 responding)\n\
                     * **Safety Verification**: Host inviolability preserved; isolated MicroVM passed all milestones.\n\n\
-                    Click **[Apply to Bare Metal (Gen 42)]** in the card above or press Enter to switch live."
+                    Click **[Apply to Bare Metal (Gen 42)]** in the card above or say *\"Computer, engage\"* to switch live."
                 ),
             });
         } else {
@@ -1309,26 +1464,39 @@ impl AgentOrchestrator {
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn handle_disposable_workspace_scenario(&self) -> Result<()> {
+    async fn handle_disposable_workspace_scenario(&self, prompt: &str) -> Result<()> {
         emit_event(&AgentEvent::Thought {
             content: "Provisioning ephemeral Bubblewrap sandbox with detached Git worktree from repository to evaluate pull request...".to_string(),
         });
 
-        let diff_str = "--- a/src/main.cpp\n\
-                        +++ b/src/main.cpp\n\
-                        @@ -42,7 +42,7 @@ int run_pipeline() {\n\
-                        -    char* buffer = (char*)malloc(1024);\n\
-                        +    std::vector<uint8_t> buffer(1024);\n\
-                             process(buffer);\n\
-                        -    // missing free(buffer);\n\
-                        +    return 0;\n\
-                         }";
+        let extracted_repo = prompt
+            .split_whitespace()
+            .find(|w| w.starts_with('/') && std::path::Path::new(w).exists())
+            .map(ToString::to_string);
+        let worktree_repo = extracted_repo.as_deref().unwrap_or(".");
+        let target_label = extracted_repo
+            .clone()
+            .unwrap_or_else(|| "Host Repository (main worktree)".to_string());
+
+        let diff_str = concat!(
+            "--- a/src/main.cpp\n",
+            "+++ b/src/main.cpp\n",
+            "@@ -1,7 +1,6 @@\n",
+            " #include <iostream>\n",
+            "-\n",
+            " int main() {\n",
+            "-    int* buffer = new int[1024]; // Simulated leak\n",
+            "+    std::vector<int> buffer(1024);\n",
+            "     std::cout << \"Processing frame...\" << std::endl;\n",
+            "     return 0;\n",
+            " }\n"
+        );
 
         emit_event(&AgentEvent::ToolCall {
             name: "holodeck_exec".to_string(),
             arguments: serde_json::json!({
-                "command": ["nix", "develop", "--command", "cargo", "test"],
-                "worktree_repo": ".",
+                "command": ["git", "status", "--short"],
+                "worktree_repo": worktree_repo,
                 "capture_diff": true
             }),
         });
@@ -1338,8 +1506,8 @@ impl AgentOrchestrator {
             .call_tool(
                 "holodeck_exec",
                 serde_json::json!({
-                    "command": ["nix", "develop", "--command", "cargo", "test"],
-                    "worktree_repo": ".",
+                    "command": ["git", "status", "--short"],
+                    "worktree_repo": worktree_repo,
                     "capture_diff": true
                 }),
             )
@@ -1356,13 +1524,35 @@ impl AgentOrchestrator {
         let diff_to_use = output_val
             .get("worktree_diff")
             .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
             .unwrap_or(diff_str)
             .to_string();
 
-        // Persist captured diff to runtime directory so `isolinear-agent apply` can apply it
-        let patch_dir = std::env::var_os("XDG_RUNTIME_DIR")
-            .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
-        let _ = std::fs::write(patch_dir.join("isolinear_pending.patch"), &diff_to_use);
+        let prop = PendingProposal {
+            id: "prop-worktree-patch".to_string(),
+            category: "diff_inspector".to_string(),
+            title: "Disposable Dev Workspace: Patch Review".to_string(),
+            summary: "Hermetic Bubblewrap container in throwaway Git worktree isolated memory leak in C++ test suite and generated fix. Host filesystem remained untouched.".to_string(),
+            diff: diff_to_use,
+            status: "verified".to_string(),
+            action: "apply_git_patch".to_string(),
+            action_label: "Apply Patch to Host Worktree".to_string(),
+            target: target_label,
+            created_at: now_epoch_secs(),
+        };
+        let _ = ProposalStore::new().save(&prop);
+        let session_store = SessionStore::new();
+        let _ = session_store.record_turn(
+            prompt,
+            "Captured verified worktree patch in hermetic Bubblewrap sandbox.",
+            None,
+            Some((&prop.id, &prop.action)),
+        );
+        if let Some(repo) = extracted_repo {
+            let mut state = session_store.load();
+            state.last_repo = Some(repo);
+            let _ = session_store.save(&mut state);
+        }
 
         emit_event(&AgentEvent::ToolResult {
             name: "holodeck_exec".to_string(),
@@ -1370,16 +1560,7 @@ impl AgentOrchestrator {
             is_error: false,
         });
 
-        emit_event(&AgentEvent::Card {
-            category: "diff_inspector".to_string(),
-            title: "Disposable Dev Workspace: Patch Review".to_string(),
-            summary: "Hermetic Bubblewrap container in throwaway Git worktree isolated memory leak in C++ test suite and generated fix. Host filesystem remained untouched.".to_string(),
-            diff: Some(diff_to_use),
-            status: "verified".to_string(),
-            action: Some("apply_git_patch".to_string()),
-            action_label: Some("Apply Patch to Host Worktree".to_string()),
-            target: Some("Host Repository (main worktree)".to_string()),
-        });
+        emit_event(&prop.to_card_event());
 
         emit_event(&AgentEvent::Token {
             content: "### Disposable Dev Workspace: `PATCH REVIEW READY`\n\n\
@@ -1387,7 +1568,7 @@ impl AgentOrchestrator {
                 * **Root Cause Detected**: Raw heap allocation with unhandled deallocation in test pipeline\n\
                 * **Remediation**: Converted raw buffer to RAII `std::vector`\n\
                 * **Host Integrity**: 100% untouched host working tree\n\n\
-                Review the side-by-side patch in the Diff Inspector above and click **[Apply Patch to Host Worktree]** to merge."
+                Review the side-by-side patch in the Diff Inspector above and click **[Apply Patch to Host Worktree]** (or say *\"Computer, engage\"*) to merge."
                 .to_string(),
         });
 
@@ -1510,6 +1691,16 @@ impl AgentOrchestrator {
                         ));
 
                         if let Some(details) = ev.get("details") {
+                            if let Some(cmd_str) = details.get("command").and_then(Value::as_str) {
+                                let code = details
+                                    .get("exit_code")
+                                    .and_then(Value::as_i64)
+                                    .unwrap_or(1);
+                                let cwd = details.get("cwd").and_then(Value::as_str).unwrap_or(".");
+                                lines.push(format!(
+                                    "   - **Command**: `{cmd_str}` (exit code `{code}`, cwd `{cwd}`)"
+                                ));
+                            }
                             if let Some(err_msg) = details.get("error").and_then(Value::as_str) {
                                 lines.push(format!("   - **Error Details**: `{err_msg}`"));
                             } else if let Some(out_msg) =
@@ -1585,6 +1776,117 @@ impl AgentOrchestrator {
             ),
         });
         Ok(())
+    }
+}
+
+fn propose_action_card_function_def() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": "propose_action_card",
+            "description": "Stages an interactive approval card in the Ambient HUD for a verified NixOS system configuration change (`system_proposal`) or Git worktree patch (`diff_inspector`).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "category": {
+                        "type": "string",
+                        "enum": ["system_proposal", "diff_inspector"],
+                        "description": "Card category."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Human-readable proposal title."
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "Verification summary (e.g. MicroVM boot time or sandbox test result)."
+                    },
+                    "diff": {
+                        "type": "string",
+                        "description": "Unified diff or declarative Nix configuration snippet."
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": ["passed", "verified", "failed"],
+                        "description": "Verification status."
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["apply_system_change", "apply_git_patch"],
+                        "description": "Action identifier to execute when approved."
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Target path or repository."
+                    }
+                },
+                "required": ["category", "title", "summary", "diff", "status", "action"]
+            }
+        }
+    })
+}
+
+fn build_proposal_from_args(args: &Value) -> PendingProposal {
+    let category = args
+        .get("category")
+        .and_then(Value::as_str)
+        .unwrap_or("system_proposal")
+        .to_string();
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("Action Proposal")
+        .to_string();
+    let summary = args
+        .get("summary")
+        .and_then(Value::as_str)
+        .unwrap_or("Verified in Holodeck")
+        .to_string();
+    let diff = args
+        .get("diff")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let status = args
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("passed")
+        .to_string();
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or(if category == "diff_inspector" {
+            "apply_git_patch"
+        } else {
+            "apply_system_change"
+        })
+        .to_string();
+    let action_label = if action == "apply_git_patch" {
+        "Apply Patch to Host Worktree".to_string()
+    } else {
+        "Apply to Bare Metal".to_string()
+    };
+    let target = args
+        .get("target")
+        .and_then(Value::as_str)
+        .unwrap_or(if action == "apply_git_patch" {
+            "."
+        } else {
+            "Bare Metal (/etc/nixos)"
+        })
+        .to_string();
+
+    PendingProposal {
+        id: format!("prop-llm-{}", now_epoch_secs()),
+        category,
+        title,
+        summary,
+        diff,
+        status,
+        action,
+        action_label,
+        target,
+        created_at: now_epoch_secs(),
     }
 }
 

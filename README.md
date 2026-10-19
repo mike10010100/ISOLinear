@@ -55,7 +55,8 @@ Most "developer-focused" Linux spins are essentially collections of bash scripts
 
 ## Documentation
 
-* 📖 **[Product Requirements Document (PRD)](./PRD.md)** — Comprehensive architecture, subsystem breakdowns, user scenarios, and technical roadmap.
+* 🛸 **[First-Principles Vision & Architecture (`VISION.md`)](./VISION.md)** — Bottom-up examination of the "Star Trek Computer" paradigm, foundational axioms, 5-layer anatomy, and transactional interaction loops.
+* 📖 **[Product Requirements Document (`PRD.md`)](./PRD.md)** — Comprehensive architecture, subsystem breakdowns, user scenarios, and technical roadmap.
 * 🦀 **[Rust Best Practices Blueprint](https://github.com/mike10010100/rust-best-practices)** — Production-grade stability design patterns, defensive async architecture, and zero-panic resilience standards enforced across all Rust daemon components.
 
 ---
@@ -79,6 +80,7 @@ ISOLinear/
 │   └── holodeck/         # (Phase 4) Bubblewrap & MicroVM sandboxing runners
 ├── home/                 # Home-Manager configurations (shell, git, ...)
 ├── pkgs/                 # Custom packages and overlays
+├── VISION.md             # First-Principles Vision & "Star Trek Computer" Architecture
 └── PRD.md                # Product Requirements Document
 ```
 

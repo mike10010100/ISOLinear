@@ -10,8 +10,9 @@ ShellRoot {
 
     // --- State Properties ---------------------------------------------------
     property bool hudOpen: false
+    property bool voiceListening: false
     property string currentPrompt: ""
-    property string agentState: "idle" // "idle" | "thinking" | "executing" | "done" | "error"
+    property string agentState: "idle" // "idle" | "listening" | "thinking" | "executing" | "done" | "error"
     property string thoughtText: ""
     property string responseText: ""
     property var toolEvents: []
@@ -49,7 +50,20 @@ ShellRoot {
             root.hudOpen = false;
         }
 
+        function setListening(active: string): void {
+            var isListening = (active === "true" || active === "1");
+            root.voiceListening = isListening;
+            if (isListening) {
+                root.hudOpen = true;
+                root.agentState = "listening";
+                telemetryProc.running = true;
+            } else if (root.agentState === "listening") {
+                root.agentState = "thinking";
+            }
+        }
+
         function submit(prompt: string): void {
+            root.voiceListening = false;
             root.hudOpen = true;
             root.runPrompt(prompt);
         }
@@ -99,6 +113,12 @@ ShellRoot {
     Process {
         id: termProc
         command: ["kitty"]
+        running: false
+    }
+
+    Process {
+        id: voiceStopProc
+        command: ["isolinear-agent", "voice", "--stop"]
         running: false
     }
 
@@ -886,6 +906,66 @@ ShellRoot {
                         width: bodyScroll.width - 12
                         spacing: 12
 
+                        // Live Toggle Push-to-Talk Voice Listening Banner
+                        Rectangle {
+                            visible: root.voiceListening
+                            Layout.fillWidth: true
+                            implicitHeight: 54
+                            radius: 6
+                            color: "#0d1f2d"
+                            border.color: "#00e5ff"
+                            border.width: 2
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 12
+
+                                Rectangle {
+                                    width: 10
+                                    height: 10
+                                    radius: 5
+                                    color: "#00e5ff"
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "COMPUTER LISTENING — SPEAK INSTRUCTION (PRESS SUPER+C OR ENTER TO TRANSMIT)"
+                                    font.family: "JetBrains Mono"
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    color: "#00e5ff"
+                                    elide: Text.ElideRight
+                                }
+
+                                Rectangle {
+                                    height: 28
+                                    implicitWidth: transmitLabel.implicitWidth + 20
+                                    radius: 4
+                                    color: "#00e5ff"
+
+                                    Text {
+                                        id: transmitLabel
+                                        anchors.centerIn: parent
+                                        text: "Transmit Now"
+                                        font.family: "JetBrains Mono"
+                                        font.pixelSize: 11
+                                        font.bold: true
+                                        color: "#0a0b10"
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            voiceStopProc.running = true;
+                                            root.voiceListening = false;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // Welcome & Suggestion Chips when Idle
                         ColumnLayout {
                             visible: root.currentPrompt.length === 0
@@ -1368,7 +1448,10 @@ ShellRoot {
                             }
 
                             Keys.onReturnPressed: {
-                                if (inputField.text.trim().length > 0) {
+                                if (root.voiceListening && inputField.text.trim().length === 0) {
+                                    voiceStopProc.running = true;
+                                    root.voiceListening = false;
+                                } else if (inputField.text.trim().length > 0) {
                                     root.runPrompt(inputField.text);
                                 } else {
                                     for (var i = 0; i < root.actionCards.length; i++) {

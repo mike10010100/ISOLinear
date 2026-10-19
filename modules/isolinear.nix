@@ -117,8 +117,8 @@ in
           };
           recordDurationSecs = lib.mkOption {
             type = lib.types.int;
-            default = 5;
-            description = "Push-to-talk recording duration limit in seconds.";
+            default = 15;
+            description = "Push-to-talk recording duration limit in seconds (toggle SUPER+C to stop early).";
           };
         };
       };

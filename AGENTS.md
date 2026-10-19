@@ -84,4 +84,25 @@ nix build .#packages.x86_64-linux.isolinear-core \
 
 # 6. Real-Testing operational validation
 target/debug/<binary> <real-operation-scenario>
+
+# 7. Version bump & CHANGELOG gate (on feature/PR branches)
+./scripts/check_version_bump.sh
 ```
+
+---
+
+## 4. Branch Governance & Pull Request Workflow
+
+All contributors and autonomous coding agents must strictly adhere to the following repository governance rules:
+
+1. **No Direct Commits to `main`**:
+   - **Never** commit or push directly to the `main` branch.
+   - All changes—features, bug fixes, refactors, documentation updates, and Nix configuration changes—**must** be developed on a dedicated branch (e.g., `feat/<topic>`, `fix/<topic>`, `chore/<topic>`) and submitted via a GitHub Pull Request (`gh pr create`).
+2. **Mandatory SemVer Bump & Changelog Entry on PRs**:
+   - Every Pull Request targeting `main` must increment `[workspace.package] version` in `Cargo.toml` according to [Semantic Versioning](https://semver.org/) (`major`, `minor`, or `patch`) relative to `main`.
+   - Every Pull Request must add a corresponding `## [<version>] - YYYY-MM-DD` entry in `CHANGELOG.md` documenting the changes.
+   - Verify locally with `./scripts/check_version_bump.sh` before opening or updating a PR.
+3. **Required CI Quality Gates & Code Review**:
+   - Pull Requests may only be merged into `main` after all required CI checks (`Enforce Semantic Version Bump & CHANGELOG on PRs`, `Rust Quality Gate`, and `Nix Flake & Hermetic Package Gate`) pass, all review conversations are resolved, and at least one approving review is recorded.
+   - Force pushes and branch deletions on `main` are strictly prohibited.
+

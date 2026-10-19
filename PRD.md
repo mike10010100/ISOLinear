@@ -7,6 +7,8 @@
 
 ## 1. Executive Summary & Vision
 
+> **See also**: [🛸 `VISION.md` — First-Principles Vision & "Star Trek Computer" Architecture](./VISION.md) for the bottom-up derivation of ISOLinear's four axioms, transactional proposal engine, and omniscient memory loops.
+
 **ISOLinear** is an opinionated, immutable, and declarative Linux distribution designed from the ground up for the agentic computing era. While conventional modern "hacker distributions" (such as Omarchy or Omakub) are essentially curated sets of shell scripts and mutable dotfiles overlaid on traditional distributions, **ISOLinear** is an architectural rethink:
 
 Operating systems were originally built around the assumption that human users manually execute shell commands and modify configuration files. In an era where autonomous AI agents research, build, test, and manipulate operating system environments, treating the OS as a mutable, stateful bag of files is fundamentally unsafe and brittle.
