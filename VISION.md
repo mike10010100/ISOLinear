@@ -222,11 +222,40 @@ Turn 3: "Computer, engage" (after a proposal card is emitted)
   └─► Resolves to the active `PendingProposal` in SessionStore and executes apply
 ```
 
+### Loop 6: Proactive "Yellow Alert" Self-Diagnosis (`v0.3.0`)
+```
+[Background Watcher (`watcher.rs`)] ──► Detects systemd unit entering `failed` state
+  ├─► Automatically captures recent journal logs (`fetch_recent_unit_logs`)
+  ├─► Synthesizes root-cause hypothesis (`diagnose_unit_failure`)
+  └─► Records `service_failure` with `alert_level: "yellow"` in `timeline.db`
+       │
+       ▼
+[Quickshell Top Bar (`shell.qml`)] ──► Pulsing Amber `⚠ YELLOW ALERT` Pill Appears
+  └─► Human clicks pill or says "Computer, status report" (`isolinear-agent triage`)
+       │
+       ▼
+[HUD Yellow Alert Diagnostic Card] ──► Human says "Computer, engage"
+  └─► Dispatches D-Bus `systemd_restart_unit`, records `service_recovery`, clears alert
+```
+
+### Loop 7: Instantaneous Time-Travel / Undo Engine (`v0.4.0`)
+```
+[Any Approved Proposal Executed (`apply_git_patch` / `apply_system_change` / `restart_systemd_unit`)]
+  └─► Appends reversible `ExecutionLedgerEntry` to `$XDG_RUNTIME_DIR/isolinear/proposals/ledger/`
+       │
+       ▼
+[Human says "Computer, undo that" / clicks `[ ↺ UNDO ]` in HUD / runs `isolinear-agent undo`]
+  ├─► Pops most recent active `ExecutionLedgerEntry` in LIFO order
+  ├─► Reverses unified diff via `git -C <repo> apply -R` or restores pre-apply file snapshot
+  ├─► Marks ledger entry as `reverted_at` and updates `latest_active.json`
+  └─► Records `audit_rollback` event in `timeline.db` (searchable via semantic "undo" / "rollback")
+```
+
 ---
 
 ## 5. Summary of Architectural Invariants
 
 1. **Zero Unverified Host Mutation**: Neither code patches nor NixOS configuration proposals touch the host working tree or `/etc/nixos` until they are staged in a `PendingProposal` and explicitly approved by the human operator.
-2. **Complete Auditability**: Every MCP tool invocation, background service failure, failed terminal command, and approved proposal is permanently recorded in `timeline.db`.
+2. **Complete Auditability & Reversibility**: Every MCP tool invocation, background service failure, failed terminal command, approved proposal, and Time-Travel rollback (`isolinear-agent undo`) is permanently recorded in `timeline.db`.
 3. **Resilient Degradation**: Every subsystem degrades gracefully—if the local LLM server is offline, `AgentOrchestrator` falls back to deterministic heuristics; if `pkexec` or hardware D-Bus services are absent in a headless container, tools return structured diagnostics without panicking.
 4. **Memory-Safe Daemon Engineering**: All four Rust crates (`isolinear-core`, `holodeck`, `sensor-array`, `agent-bridge`) strictly enforce `#![forbid(unsafe_code)]` and `#![deny(clippy::all, clippy::pedantic, clippy::nursery, clippy::unwrap_used, clippy::expect_used, clippy::panic)]`.

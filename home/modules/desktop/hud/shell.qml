@@ -231,6 +231,23 @@ ShellRoot {
         for (var i = 0; i < list.length; i++) {
             if (list[i].title === card.title) {
                 list[i].applied = true;
+                list[i].reverted = false;
+            }
+        }
+        root.actionCards = list;
+    }
+
+    function undoCardAction(card: var): void {
+        if (!card || applyProc.running) return;
+        root.pendingAction = "undo";
+        root.pendingTarget = "";
+        root.agentState = "executing";
+        applyProc.running = true;
+
+        var list = root.actionCards.slice();
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].title === card.title) {
+                list[i].reverted = true;
             }
         }
         root.actionCards = list;
@@ -309,6 +326,7 @@ ShellRoot {
                     action_label: evt.action_label || "Apply",
                     target: evt.target || "",
                     applied: false,
+                    reverted: false,
                     discarded: false
                 });
                 root.actionCards = cards;
@@ -1281,17 +1299,17 @@ ShellRoot {
                                             height: 20
                                             width: statusText.implicitWidth + 12
                                             radius: 4
-                                            color: modelData.applied ? "#122a1b" : (modelData.status === "passed" || modelData.status === "verified" ? "#0e2b33" : "#2a1215")
-                                            border.color: modelData.applied ? "#2ea043" : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b")
+                                            color: modelData.reverted ? "#2b200e" : (modelData.applied ? "#122a1b" : (modelData.status === "passed" || modelData.status === "verified" ? "#0e2b33" : "#2a1215"))
+                                            border.color: modelData.reverted ? "#f5a623" : (modelData.applied ? "#2ea043" : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b"))
 
                                             Text {
                                                 id: statusText
                                                 anchors.centerIn: parent
-                                                text: modelData.applied ? "✓ APPLIED" : modelData.status.toUpperCase()
+                                                text: modelData.reverted ? "↺ REVERTED" : (modelData.applied ? "✓ APPLIED" : modelData.status.toUpperCase())
                                                 font.family: "JetBrains Mono"
                                                 font.pixelSize: 9
                                                 font.bold: true
-                                                color: modelData.applied ? "#2ea043" : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b")
+                                                color: modelData.reverted ? "#f5a623" : (modelData.applied ? "#2ea043" : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b"))
                                             }
                                         }
                                     }
@@ -1427,21 +1445,60 @@ ShellRoot {
                                         }
                                     }
 
-                                    // Applied Confirmation Banner
+                                    // Applied / Reverted Confirmation Banner + Time-Travel Undo Button
                                     Rectangle {
                                         visible: modelData.applied
                                         Layout.fillWidth: true
-                                        height: 30
+                                        height: 34
                                         radius: 4
-                                        color: "#122a1b"
-                                        border.color: "#2ea043"
+                                        color: modelData.reverted ? "#2b200e" : "#122a1b"
+                                        border.color: modelData.reverted ? "#f5a623" : "#2ea043"
 
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: "✓ Action executed: modification applied live with host inviolability intact."
-                                            font.family: "JetBrains Mono"
-                                            font.pixelSize: 11
-                                            color: "#3fb950"
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 12
+                                            anchors.rightMargin: 8
+                                            spacing: 8
+
+                                            Text {
+                                                text: modelData.reverted
+                                                    ? "↺ Time-Travel Rollback executed: modification reverted cleanly."
+                                                    : "✓ Action executed: modification applied live with host inviolability intact."
+                                                font.family: "JetBrains Mono"
+                                                font.pixelSize: 11
+                                                color: modelData.reverted ? "#f5a623" : "#3fb950"
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Rectangle {
+                                                visible: !modelData.reverted
+                                                height: 22
+                                                width: undoBtnText.implicitWidth + 16
+                                                radius: 4
+                                                color: undoBtnMouse.containsMouse ? "#3b2a10" : "#1f180b"
+                                                border.color: "#f5a623"
+
+                                                Text {
+                                                    id: undoBtnText
+                                                    anchors.centerIn: parent
+                                                    text: "↺ UNDO"
+                                                    font.family: "JetBrains Mono"
+                                                    font.pixelSize: 9
+                                                    font.bold: true
+                                                    color: "#f5a623"
+                                                }
+
+                                                MouseArea {
+                                                    id: undoBtnMouse
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: {
+                                                        root.undoCardAction(modelData);
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

@@ -3,7 +3,9 @@
 use crate::error::Result;
 use crate::llm::{ChatMessage, LlmClient, LlmConfig, LlmTurnOutcome};
 use crate::mcp_client::McpClient;
-use crate::proposal::{execute_approved_proposal, now_epoch_secs, PendingProposal, ProposalStore};
+use crate::proposal::{
+    execute_approved_proposal, now_epoch_secs, undo_last_proposal, PendingProposal, ProposalStore,
+};
 use crate::session::{resolve_followup_intent, FollowUpIntent, SessionStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -147,13 +149,14 @@ impl AgentOrchestrator {
             content: format!("Engaging ISOLinear Neural Inference Engine (`{model}`)..."),
         });
 
-        // 1. Fetch available tools from sensor-array MCP daemon + built-in card proposal tool
+        // 1. Fetch available tools from sensor-array MCP daemon + built-in card proposal & undo tools
         let mcp_tools = self.mcp.list_tools().await.unwrap_or_default();
         let mut function_defs: Vec<Value> = mcp_tools
             .iter()
             .map(crate::llm::mcp_tool_to_function_def)
             .collect();
         function_defs.push(propose_action_card_function_def());
+        function_defs.push(undo_last_action_function_def());
 
         // 2. Prepare conversation history with persistent multi-turn SessionStore
         let session_store = SessionStore::new();
@@ -163,6 +166,7 @@ impl AgentOrchestrator {
             You operate inside a Wayland desktop (Hyprland) with direct access to the Sensor Array (D-Bus, systemd, PipeWire, NetworkManager, Hyprland) and Holodeck sandboxing.\n\
             When asked to check telemetry, manage services, control media, or run tasks, invoke the available tools.\n\
             When proposing a NixOS system configuration modification or a Git worktree patch, call `propose_action_card` after verifying in the Holodeck.\n\
+            When asked to undo, revert, or roll back the last applied change, call `undo_last_action`.\n\
             Always keep responses concise, direct, and formatted in clean GitHub-flavored markdown.";
 
         let mut messages = vec![ChatMessage::system(system_prompt)];
@@ -225,6 +229,34 @@ impl AgentOrchestrator {
                             continue;
                         }
 
+                        if call.name == "undo_last_action" {
+                            let target_id = call.arguments.get("target_id").and_then(Value::as_str);
+                            emit_event(&AgentEvent::ToolCall {
+                                name: call.name.clone(),
+                                arguments: call.arguments.clone(),
+                            });
+                            let (output_val, is_error) = match undo_last_proposal(
+                                &self.mcp,
+                                &ProposalStore::new(),
+                                target_id,
+                            )
+                            .await
+                            {
+                                Ok(out) => (
+                                    serde_json::to_value(&out).unwrap_or_else(|_| json!({})),
+                                    false,
+                                ),
+                                Err(e) => (json!({"error": e.to_string()}), true),
+                            };
+                            emit_event(&AgentEvent::ToolResult {
+                                name: call.name.clone(),
+                                output: output_val.clone(),
+                                is_error,
+                            });
+                            messages.push(ChatMessage::tool(output_val.to_string()));
+                            continue;
+                        }
+
                         emit_event(&AgentEvent::Thought {
                             content: format!("Executing tool `{}` via Sensor Array...", call.name),
                         });
@@ -269,7 +301,7 @@ impl AgentOrchestrator {
         let session_store = SessionStore::new();
         let session_state = session_store.load();
 
-        // 0. Multi-turn conversational follow-up resolution ("Show its logs", "Restart it", "Computer, engage")
+        // 0. Multi-turn conversational follow-up resolution ("Show its logs", "Restart it", "Computer, engage", "Computer, undo that")
         if let Some(followup) = resolve_followup_intent(prompt, &session_state) {
             match followup {
                 FollowUpIntent::UnitLogs(unit) => {
@@ -303,6 +335,21 @@ impl AgentOrchestrator {
                         target.as_deref(),
                     )
                     .await?;
+                    emit_event(&AgentEvent::Token {
+                        content: outcome.markdown_summary.clone(),
+                    });
+                    let _ =
+                        session_store.record_turn(prompt, &outcome.markdown_summary, None, None);
+                }
+                FollowUpIntent::UndoLastProposal { target_id } => {
+                    emit_event(&AgentEvent::Thought {
+                        content: format!(
+                            "Engaging Time-Travel Execution Ledger ('{prompt}')... Reverting most recent applied change..."
+                        ),
+                    });
+                    let outcome =
+                        undo_last_proposal(&self.mcp, &ProposalStore::new(), target_id.as_deref())
+                            .await?;
                     emit_event(&AgentEvent::Token {
                         content: outcome.markdown_summary.clone(),
                     });
@@ -1968,6 +2015,25 @@ fn propose_action_card_function_def() -> Value {
                     }
                 },
                 "required": ["category", "title", "summary", "diff", "status", "action"]
+            }
+        }
+    })
+}
+
+fn undo_last_action_function_def() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": "undo_last_action",
+            "description": "Atomically reverses the most recently applied proposal or patch from the Time-Travel Execution Ledger (`Computer, undo that`).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target_id": {
+                        "type": "string",
+                        "description": "Optional specific ledger_id or proposal_id to revert. Omit to revert the most recent change."
+                    }
+                }
             }
         }
     })

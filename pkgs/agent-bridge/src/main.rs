@@ -8,8 +8,8 @@
 use agent_bridge::{
     execute_approved_proposal,
     planner::{emit_event, AgentEvent},
-    query_hud_telemetry, stop_active_voice_recording, AgentOrchestrator, McpClient, ProposalStore,
-    Result, SessionStore,
+    query_hud_telemetry, stop_active_voice_recording, undo_last_proposal, AgentOrchestrator,
+    McpClient, ProposalStore, Result, SessionStore,
 };
 use clap::{Parser, Subcommand};
 use std::io::Write;
@@ -84,7 +84,7 @@ enum Commands {
     },
     /// Applies an interactive action card confirmed by the operator in the HUD.
     Apply {
-        /// The action identifier (e.g. "apply_system_change", "apply_git_patch", "engage").
+        /// The action identifier (e.g. "apply_system_change", "apply_git_patch", "engage", "undo").
         #[arg(short, long)]
         action: String,
 
@@ -122,6 +122,16 @@ enum Commands {
     },
     /// Runs autonomous "Yellow Alert" self-diagnosis and stages a remediation card if a unit failed.
     Triage,
+    /// Atomically reverses the most recently applied proposal from the Time-Travel Execution Ledger.
+    Undo {
+        /// Optional specific ledger entry ID or proposal ID to revert.
+        #[arg(short, long)]
+        id: Option<String>,
+
+        /// List all recorded execution ledger entries instead of reverting.
+        #[arg(short, long)]
+        list: bool,
+    },
 }
 
 fn safe_println(s: &str) {
@@ -424,6 +434,34 @@ async fn main() -> Result<()> {
             }
             emit_event(&AgentEvent::Done);
         }
+        Commands::Undo { id, list } => {
+            let store = ProposalStore::new();
+            if list {
+                let entries = store.list_ledger_entries();
+                let json = serde_json::to_string_pretty(&entries)?;
+                safe_println(&json);
+            } else {
+                emit_event(&AgentEvent::Thought {
+                    content:
+                        "Engaging Time-Travel Execution Ledger... Reverting applied modification..."
+                            .to_string(),
+                });
+                match undo_last_proposal(&mcp, &store, id.as_deref()).await {
+                    Ok(outcome) => {
+                        emit_event(&AgentEvent::Token {
+                            content: outcome.markdown_summary,
+                        });
+                        emit_event(&AgentEvent::Done);
+                    }
+                    Err(e) => {
+                        emit_event(&AgentEvent::Error {
+                            message: e.to_string(),
+                        });
+                        emit_event(&AgentEvent::Done);
+                    }
+                }
+            }
+        }
     }
 
     Ok(())
@@ -434,6 +472,9 @@ async fn handle_apply_action(mcp: &McpClient, action: &str, target: Option<&str>
         "apply_git_patch" => "Applying verified patch diff to host repository working tree...",
         "restart_systemd_unit" => {
             "Dispatching transactional systemd unit restart over D-Bus and clearing Yellow Alert..."
+        }
+        "undo" | "rollback" => {
+            "Engaging Time-Travel Execution Ledger... Reverting applied modification..."
         }
         _ => "Executing live bare-metal generation switch via nixos-rebuild switch...",
     };
