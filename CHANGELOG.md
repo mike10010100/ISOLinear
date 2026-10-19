@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-10-19
+
+### Added
+
+- **Proactive "Yellow Alert" Self-Diagnosis (`pkgs/sensor-array/src/watcher.rs`, `pkgs/agent-bridge/src/telemetry.rs`, `pkgs/agent-bridge/src/planner.rs`)**:
+  - Automatic journal log capture and root-cause hypothesis synthesis (`diagnose_unit_failure`) in `sensor-array` whenever a systemd unit enters `failed` state.
+  - Extended `HudTelemetry` with `alert_level` (`"nominal"` | `"yellow"`), `failed_units`, and `alert_summary` (`resolve_active_failed_units`), automatically staging a ready-to-apply Yellow Alert remediation proposal in `ProposalStore`.
+  - Added `isolinear-agent triage` subcommand and conversational triage routing (*"Computer, status report"*, *"Yellow alert"*, *"What's wrong?"*) via `handle_yellow_alert_triage`.
+  - Added transactional `restart_systemd_unit` execution in `execute_approved_proposal` (`pkgs/agent-bridge/src/proposal.rs`), dispatching D-Bus `systemd_restart_unit` and logging `service_recovery` to `timeline.db` to clear the Yellow Alert back to `SENSOR ARRAY // NOMINAL`.
+  - Updated Quickshell Ambient HUD (`home/modules/desktop/hud/shell.qml`) with a pulsing amber **LCARS Yellow Alert Indicator Pill** in the persistent top bar and `yellow_alert` diagnostic card styling.
+
 ## [0.2.0] - 2026-10-19
 
 ### Added

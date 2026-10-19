@@ -408,6 +408,18 @@ impl AgentOrchestrator {
         {
             self.handle_disposable_workspace_scenario(prompt).await?;
         }
+        // 5b. Proactive "Yellow Alert" Self-Diagnosis & Ship Status Triage
+        else if p_lower.contains("yellow alert")
+            || p_lower.contains("triage")
+            || p_lower.contains("diagnose alert")
+            || p_lower.contains("alert status")
+            || p_lower.contains("what's wrong")
+            || p_lower.contains("whats wrong")
+            || p_lower == "status report"
+            || p_lower == "computer, status report"
+        {
+            self.handle_yellow_alert_triage(prompt).await?;
+        }
         // 6. Universal Memory & Audit Trail (Layer 5) - Retrospective queries & recent failures
         else if p_lower.contains("timeline")
             || p_lower.contains("audit")
@@ -1571,6 +1583,141 @@ impl AgentOrchestrator {
                 Review the side-by-side patch in the Diff Inspector above and click **[Apply Patch to Host Worktree]** (or say *\"Computer, engage\"*) to merge."
                 .to_string(),
         });
+
+        Ok(())
+    }
+
+    /// Executes autonomous "Yellow Alert" self-diagnosis across Universal Memory and systemd D-Bus,
+    /// staging a ready-to-apply remediation proposal card when a service anomaly is active.
+    #[allow(clippy::too_many_lines)]
+    pub async fn handle_yellow_alert_triage(&self, prompt: &str) -> Result<()> {
+        emit_event(&AgentEvent::Thought {
+            content: "Scanning Universal Memory (`timeline.db`) and systemd D-Bus bus for active Yellow Alert service anomalies...".to_string(),
+        });
+
+        emit_event(&AgentEvent::ToolCall {
+            name: "timeline_query".to_string(),
+            arguments: serde_json::json!({ "limit": 20 }),
+        });
+
+        let timeline_val = self
+            .mcp
+            .call_tool("timeline_query", serde_json::json!({ "limit": 20 }))
+            .await
+            .unwrap_or_else(|_| serde_json::json!([]));
+
+        emit_event(&AgentEvent::ToolResult {
+            name: "timeline_query".to_string(),
+            output: timeline_val.clone(),
+            is_error: false,
+        });
+
+        let timeline_events: Vec<Value> = timeline_val
+            .as_array()
+            .cloned()
+            .or_else(|| {
+                timeline_val
+                    .as_str()
+                    .and_then(|s| serde_json::from_str::<Vec<Value>>(s).ok())
+            })
+            .unwrap_or_default();
+
+        let live_units: Vec<Value> = self
+            .mcp
+            .call_tool("systemd_list_units", serde_json::json!({ "scope": "user" }))
+            .await
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+
+        let (failed_units, maybe_hypothesis, maybe_logs) =
+            crate::telemetry::resolve_active_failed_units(&timeline_events, &live_units);
+
+        if let Some(primary_unit) = failed_units.first() {
+            let hypothesis = maybe_hypothesis.unwrap_or_else(|| {
+                format!(
+                    "Service '{primary_unit}' terminated abnormally and entered systemd failed state."
+                )
+            });
+
+            let logs = if let Some(l) = maybe_logs {
+                l
+            } else {
+                self.mcp
+                    .call_tool(
+                        "systemd_get_unit_logs",
+                        serde_json::json!({
+                            "scope": "user",
+                            "name": primary_unit,
+                            "lines": 12
+                        }),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|v| v.as_array().cloned())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        format!(
+                            "[systemd D-Bus] Unit '{primary_unit}': ActiveState=failed, SubState=failed"
+                        )
+                    })
+            };
+
+            let prop = PendingProposal {
+                id: format!("prop-yellow-alert-{primary_unit}"),
+                category: "yellow_alert".to_string(),
+                title: format!("Yellow Alert Diagnostic: {primary_unit}"),
+                summary: hypothesis.clone(),
+                diff: logs.clone(),
+                status: "verified".to_string(),
+                action: "restart_systemd_unit".to_string(),
+                action_label: format!("Restart {primary_unit} & Clear Alert"),
+                target: primary_unit.clone(),
+                created_at: now_epoch_secs(),
+            };
+            let _ = ProposalStore::new().save(&prop);
+            let _ = SessionStore::new().record_turn(
+                prompt,
+                &format!("Triaged Yellow Alert for {primary_unit}: {hypothesis}"),
+                Some(primary_unit),
+                Some((&prop.id, &prop.action)),
+            );
+
+            emit_event(&prop.to_card_event());
+
+            emit_event(&AgentEvent::Token {
+                content: format!(
+                    "### ⚠ Yellow Alert Triage: `{primary_unit}`\n\n\
+                    * **Alert Posture**: `YELLOW ALERT` ({} failed unit(s): `{}`)\n\
+                    * **Root-Cause Hypothesis**: {hypothesis}\n\
+                    * **Diagnostic Trace**:\n```text\n{logs}\n```\n\
+                    * **Staged Remediation**: Transactional D-Bus service restart (`restart_systemd_unit`)\n\n\
+                    Click **[Restart {primary_unit} & Clear Alert]** in the card above or say *\"Computer, engage\"* to restore service.",
+                    failed_units.len(),
+                    failed_units.join(", ")
+                ),
+            });
+        } else {
+            let _ = SessionStore::new().record_turn(
+                prompt,
+                "All systems nominal; no active Yellow Alert unit failures.",
+                None,
+                None,
+            );
+            emit_event(&AgentEvent::Token {
+                content: "### Ship Status Report: `ALL SYSTEMS NOMINAL`\n\n\
+                    * **Alert Posture**: `SENSOR ARRAY // NOMINAL`\n\
+                    * **Active Systemd Failures**: `0`\n\
+                    * **Universal Memory Audit**: No unresolved service crash alerts detected."
+                    .to_string(),
+            });
+        }
 
         Ok(())
     }

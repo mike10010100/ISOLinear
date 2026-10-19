@@ -120,6 +120,8 @@ enum Commands {
         #[arg(long)]
         clear: bool,
     },
+    /// Runs autonomous "Yellow Alert" self-diagnosis and stages a remediation card if a unit failed.
+    Triage,
 }
 
 fn safe_println(s: &str) {
@@ -410,6 +412,18 @@ async fn main() -> Result<()> {
                 safe_println(&json);
             }
         }
+        Commands::Triage => {
+            let orchestrator = AgentOrchestrator::with_llm(mcp, None);
+            if let Err(e) = orchestrator
+                .handle_yellow_alert_triage("Computer, status report")
+                .await
+            {
+                emit_event(&AgentEvent::Error {
+                    message: e.to_string(),
+                });
+            }
+            emit_event(&AgentEvent::Done);
+        }
     }
 
     Ok(())
@@ -418,6 +432,9 @@ async fn main() -> Result<()> {
 async fn handle_apply_action(mcp: &McpClient, action: &str, target: Option<&str>) -> Result<()> {
     let thought = match action {
         "apply_git_patch" => "Applying verified patch diff to host repository working tree...",
+        "restart_systemd_unit" => {
+            "Dispatching transactional systemd unit restart over D-Bus and clearing Yellow Alert..."
+        }
         _ => "Executing live bare-metal generation switch via nixos-rebuild switch...",
     };
     emit_event(&AgentEvent::Thought {

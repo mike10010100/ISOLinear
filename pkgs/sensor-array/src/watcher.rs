@@ -1,8 +1,8 @@
-//! Background systemd D-Bus failure watcher for Universal Memory (Layer 5).
+//! Background systemd D-Bus failure watcher and Proactive "Yellow Alert" diagnostic engine (Layer 5).
 //!
 //! Continuously monitors `org.freedesktop.systemd1` across system and user scopes,
-//! automatically recording service failures and recoveries into `TimelineStore`
-//! without requiring manual human or agent polling.
+//! automatically capturing crash logs, synthesizing root-cause hypotheses, and recording
+//! `yellow_alert` service failures and recoveries into `TimelineStore`.
 
 use crate::dbus::{SystemdScope, UnitSummary};
 use crate::timeline::{format_iso_timestamp, now_epoch_secs, TimelineEntry, TimelineStore};
@@ -14,8 +14,51 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
+/// Synthesizes a structured root-cause hypothesis and recommended remediation
+/// from a failed unit's sub-state and recent journal/D-Bus diagnostic output.
+#[must_use]
+pub fn diagnose_unit_failure(
+    unit_name: &str,
+    sub_state: &str,
+    log_excerpt: &str,
+) -> (String, String) {
+    let lower = log_excerpt.to_lowercase();
+
+    if lower.contains("address already in use") || lower.contains("bind()") {
+        (
+            format!("Socket bind conflict in '{unit_name}' (address/port already in use)"),
+            format!("Release conflicting port binding and restart `{unit_name}` via D-Bus"),
+        )
+    } else if lower.contains("permission denied") || lower.contains("eacces") {
+        (
+            format!("Filesystem or capability permission denial (EACCES) in '{unit_name}'"),
+            format!("Verify service RuntimeDirectory/ReadWritePaths and restart `{unit_name}`"),
+        )
+    } else if lower.contains("out of memory")
+        || lower.contains("oom-kill")
+        || sub_state == "oom-kill"
+    {
+        (
+            format!("Unit '{unit_name}' terminated by kernel OOM killer"),
+            format!("Restart `{unit_name}` and inspect MemoryMax resource limits"),
+        )
+    } else if lower.contains("no such file or directory") || lower.contains("enoent") {
+        (
+            format!("Missing runtime path or configuration artifact (ENOENT) for '{unit_name}'"),
+            format!("Verify declarative NixOS service paths and restart `{unit_name}`"),
+        )
+    } else {
+        (
+            format!("Service '{unit_name}' entered failed state (sub-state: {sub_state})"),
+            format!(
+                "Dispatch transactional restart of `{unit_name}` via systemd D-Bus and verify health"
+            ),
+        )
+    }
+}
+
 /// Processes a snapshot of systemd units for a given scope, recording newly failed
-/// units and recovered units into `TimelineStore`.
+/// units (with Yellow Alert root-cause diagnostics) and recovered units into `TimelineStore`.
 ///
 /// Returns the number of newly detected unit failures recorded in this pass.
 pub fn process_unit_snapshot<S: std::hash::BuildHasher>(
@@ -49,6 +92,9 @@ pub fn process_unit_snapshot<S: std::hash::BuildHasher>(
                     |l| l.join("\n"),
                 );
 
+                let (hypothesis, remediation) =
+                    diagnose_unit_failure(&unit.name, &unit.sub_state, &log_excerpt);
+
                 let entry = TimelineEntry {
                     id: None,
                     timestamp: now,
@@ -59,11 +105,15 @@ pub fn process_unit_snapshot<S: std::hash::BuildHasher>(
                     status: "error".to_string(),
                     duration_ms: None,
                     details: json!({
+                        "alert_level": "yellow",
                         "unit": unit.name,
                         "scope": scope_str,
                         "active_state": unit.active_state,
                         "sub_state": unit.sub_state,
                         "description": unit.description,
+                        "hypothesis": hypothesis,
+                        "remediation": remediation,
+                        "recommended_action": "restart_systemd_unit",
                         "error": format!("Systemd unit '{}' ({scope_str}) failed (sub-state: {})", unit.name, unit.sub_state),
                         "output": log_excerpt,
                     }),
@@ -71,6 +121,7 @@ pub fn process_unit_snapshot<S: std::hash::BuildHasher>(
                         "systemd".to_string(),
                         "service".to_string(),
                         "failure".to_string(),
+                        "yellow_alert".to_string(),
                         scope_str.to_string(),
                         unit.name.clone(),
                     ],
@@ -104,6 +155,7 @@ pub fn process_unit_snapshot<S: std::hash::BuildHasher>(
             status: "info".to_string(),
             duration_ms: None,
             details: json!({
+                "alert_level": "nominal",
                 "unit": unit_name,
                 "scope": scope_str,
                 "summary": format!("Systemd unit '{unit_name}' ({scope_str}) recovered from failed state"),
@@ -120,7 +172,8 @@ pub fn process_unit_snapshot<S: std::hash::BuildHasher>(
     newly_failed
 }
 
-/// Scans both system and user systemd scopes once and records any newly failed units.
+/// Scans both system and user systemd scopes once, automatically fetching crash logs
+/// for any newly failed unit and recording Yellow Alert diagnostics into `TimelineStore`.
 pub async fn scan_and_record_failed_units<S: std::hash::BuildHasher>(
     registry: &ToolRegistry,
     known_failed: &mut HashSet<String, S>,
@@ -128,9 +181,33 @@ pub async fn scan_and_record_failed_units<S: std::hash::BuildHasher>(
     let mut recorded = 0;
 
     for scope in [SystemdScope::System, SystemdScope::User] {
+        let scope_str = match scope {
+            SystemdScope::System => "system",
+            SystemdScope::User => "user",
+        };
         if let Ok(units) = registry.systemd().list_units(scope).await {
-            recorded +=
-                process_unit_snapshot(registry.timeline(), scope, &units, known_failed, None);
+            // Check if any newly failed unit needs journal logs fetched before snapshot processing
+            let mut unit_logs: Option<Vec<String>> = None;
+            for u in &units {
+                if u.active_state == "failed" {
+                    let key = format!("{scope_str}:{}", u.name);
+                    if !known_failed.contains(&key) {
+                        if let Ok(logs) = registry.systemd().get_unit_logs(scope, &u.name, 15).await
+                        {
+                            unit_logs = Some(logs);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            recorded += process_unit_snapshot(
+                registry.timeline(),
+                scope,
+                &units,
+                known_failed,
+                unit_logs.as_deref(),
+            );
         }
     }
 
@@ -157,7 +234,7 @@ pub fn spawn_systemd_failure_watcher(
                 _ = interval.tick() => {
                     let count = scan_and_record_failed_units(&registry, &mut known_failed).await;
                     if count > 0 {
-                        info!("Recorded {count} newly failed systemd unit(s) into Universal Memory");
+                        info!("YELLOW ALERT: Recorded {count} newly failed systemd unit(s) into Universal Memory");
                     }
                 }
             }
@@ -195,7 +272,7 @@ mod tests {
             },
         ];
 
-        // First scan: nginx.service failure should be recorded
+        // First scan: nginx.service failure should be recorded with Yellow Alert hypothesis
         let count1 = process_unit_snapshot(
             &store,
             SystemdScope::System,
@@ -215,13 +292,26 @@ mod tests {
         );
         assert_eq!(count2, 0);
 
-        // Verify event in store
+        // Verify event and Yellow Alert hypothesis in store
         let events = store.query_events(&TimelineFilter {
             only_errors: true,
             ..Default::default()
         })?;
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].action, "systemd_unit_failed:nginx.service");
+        assert_eq!(
+            events[0]
+                .details
+                .get("alert_level")
+                .and_then(|v| v.as_str()),
+            Some("yellow")
+        );
+        let hypothesis = events[0]
+            .details
+            .get("hypothesis")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(hypothesis.contains("Socket bind conflict"));
 
         // Third scan: nginx.service recovers
         let recovered_units = vec![UnitSummary {

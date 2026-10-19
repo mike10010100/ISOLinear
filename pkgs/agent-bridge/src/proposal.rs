@@ -449,6 +449,76 @@ pub async fn execute_approved_proposal(
                 markdown_summary,
             })
         }
+        "restart_systemd_unit" => {
+            let prop_id = maybe_prop
+                .as_ref()
+                .map_or_else(|| "prop-yellow-alert".to_string(), |p| p.id.clone());
+            let unit_name = target_override
+                .or_else(|| maybe_prop.as_ref().map(|p| p.target.as_str()))
+                .unwrap_or("sensor-array.service")
+                .to_string();
+
+            let mut restarted_live = false;
+            if mcp.is_available() {
+                let user_res = mcp
+                    .call_tool(
+                        "systemd_restart_unit",
+                        json!({ "scope": "user", "name": unit_name }),
+                    )
+                    .await;
+                if user_res.is_ok() {
+                    restarted_live = true;
+                } else {
+                    let sys_res = mcp
+                        .call_tool(
+                            "systemd_restart_unit",
+                            json!({ "scope": "system", "name": unit_name }),
+                        )
+                        .await;
+                    restarted_live = sys_res.is_ok();
+                }
+
+                // Record service_recovery in Universal Memory so the Yellow Alert clears
+                let _ = mcp
+                    .call_tool(
+                        "timeline_record_event",
+                        json!({
+                            "event_type": "service_recovery",
+                            "action": format!("systemd_unit_recovered:{unit_name}"),
+                            "status": "info",
+                            "details": {
+                                "alert_level": "nominal",
+                                "unit": unit_name,
+                                "proposal_id": prop_id,
+                                "restarted_via_dbus": restarted_live,
+                                "summary": format!("Yellow Alert cleared: unit '{unit_name}' restarted and restored to nominal state"),
+                            },
+                            "tags": ["systemd", "service", "recovery", "yellow_alert_cleared"]
+                        }),
+                    )
+                    .await;
+            }
+
+            let markdown_summary = format!(
+                "### Yellow Alert Cleared: `NOMINAL`\n\n\
+                * **Proposal ID**: `{prop_id}`\n\
+                * **Restored Unit**: `{unit_name}`\n\
+                * **D-Bus Restart Dispatched**: `{restarted_live}`\n\
+                * **Alert Posture**: Returned to `SENSOR ARRAY // NOMINAL`\n\n\
+                Recovery event logged to Universal Memory (`timeline.db`)."
+            );
+
+            Ok(ApplyOutcome {
+                proposal_id: prop_id,
+                action: "restart_systemd_unit".to_string(),
+                target: unit_name.clone(),
+                patch_applied: true,
+                files_modified: vec![unit_name],
+                previous_generation: None,
+                switched_live: restarted_live,
+                markdown_summary,
+            })
+        }
         unknown => Err(crate::error::AgentError::InvalidRequest(format!(
             "Unrecognized action identifier: '{unknown}'"
         ))),

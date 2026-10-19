@@ -29,6 +29,9 @@ ShellRoot {
     property real telAudioVol: 0.75
     property bool telAudioMuted: false
     property int telWorkspace: 1
+    property string telAlertLevel: "nominal"
+    property string telAlertSummary: ""
+    property var telFailedUnits: []
 
     // --- IPC Handler --------------------------------------------------------
     IpcHandler {
@@ -103,6 +106,11 @@ ShellRoot {
                     if (data.active_workspace !== null && data.active_workspace !== undefined) {
                         root.telWorkspace = data.active_workspace;
                     }
+                    if (data.alert_level) {
+                        root.telAlertLevel = data.alert_level;
+                    }
+                    root.telAlertSummary = data.alert_summary || "";
+                    root.telFailedUnits = data.failed_units || [];
                 } catch (e) {
                     // Ignore transient parse error
                 }
@@ -205,6 +213,9 @@ ShellRoot {
         onExited: (exitCode, exitStatus) => {
             if (root.agentState === "executing" || root.agentState === "thinking") {
                 root.agentState = "done";
+            }
+            if (!telemetryProc.running) {
+                telemetryProc.running = true;
             }
         }
     }
@@ -641,12 +652,61 @@ ShellRoot {
 
                 Item { Layout.fillWidth: true }
 
-                // Center: Agent status indicator
-                Text {
-                    text: root.agentState === "idle" ? "SENSOR ARRAY // NOMINAL" : ("AGENT // " + root.agentState.toUpperCase())
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 10
-                    color: root.agentState === "error" ? "#ff4b4b" : (root.agentState === "thinking" ? "#a371f7" : "#8b949e")
+                // Center: Agent & Yellow Alert Status Pill
+                Rectangle {
+                    height: 24
+                    implicitWidth: alertPillRow.implicitWidth + 20
+                    Layout.preferredWidth: implicitWidth
+                    radius: 5
+                    color: root.telAlertLevel === "yellow"
+                        ? (alertPillMouse.containsMouse ? "#3b280c" : "#2a1d0a")
+                        : (alertPillMouse.containsMouse ? "#161b29" : "transparent")
+                    border.color: root.telAlertLevel === "yellow" ? "#f5a623" : "transparent"
+                    border.width: root.telAlertLevel === "yellow" ? 1 : 0
+
+                    RowLayout {
+                        id: alertPillRow
+                        anchors.centerIn: parent
+                        spacing: 8
+
+                        Rectangle {
+                            visible: root.telAlertLevel === "yellow"
+                            width: 8
+                            height: 8
+                            radius: 4
+                            color: "#f5a623"
+
+                            SequentialAnimation on opacity {
+                                running: root.telAlertLevel === "yellow"
+                                loops: Animation.Infinite
+                                NumberAnimation { from: 1.0; to: 0.25; duration: 550 }
+                                NumberAnimation { from: 0.25; to: 1.0; duration: 550 }
+                            }
+                        }
+
+                        Text {
+                            text: root.telAlertLevel === "yellow"
+                                ? ("⚠ " + (root.telAlertSummary.length > 0 ? root.telAlertSummary : "YELLOW ALERT // SERVICE ANOMALY"))
+                                : (root.agentState === "idle" ? "SENSOR ARRAY // NOMINAL" : ("AGENT // " + root.agentState.toUpperCase()))
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 10
+                            font.bold: root.telAlertLevel === "yellow"
+                            color: root.telAlertLevel === "yellow"
+                                ? "#f5a623"
+                                : (root.agentState === "error" ? "#ff4b4b" : (root.agentState === "thinking" ? "#a371f7" : "#8b949e"))
+                        }
+                    }
+
+                    MouseArea {
+                        id: alertPillMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.hudOpen = true;
+                            root.runPrompt("Computer, status report");
+                        }
+                    }
                 }
 
                 Item { Layout.fillWidth: true }
@@ -1154,7 +1214,11 @@ ShellRoot {
                                 implicitHeight: cardCol.implicitHeight + 20
                                 radius: 8
                                 color: "#0d0f18"
-                                border.color: modelData.applied ? "#2ea043" : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b")
+                                border.color: modelData.applied
+                                    ? "#2ea043"
+                                    : (modelData.category === "yellow_alert"
+                                        ? "#f5a623"
+                                        : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b"))
                                 border.width: 1.5
 
                                 ColumnLayout {
@@ -1172,15 +1236,23 @@ ShellRoot {
                                             width: 8
                                             height: 8
                                             radius: 4
-                                            color: modelData.applied ? "#2ea043" : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b")
+                                            color: modelData.applied
+                                                ? "#2ea043"
+                                                : (modelData.category === "yellow_alert"
+                                                    ? "#f5a623"
+                                                    : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b"))
                                         }
 
                                         Text {
-                                            text: modelData.category === "diff_inspector" ? "◆ EPHEMERAL WORKTREE // PATCH DIFF" : "◆ PROPOSED SYSTEM MODIFICATION"
+                                            text: modelData.category === "yellow_alert"
+                                                ? "⚠ YELLOW ALERT // AUTONOMOUS DIAGNOSTIC"
+                                                : (modelData.category === "diff_inspector" ? "◆ EPHEMERAL WORKTREE // PATCH DIFF" : "◆ PROPOSED SYSTEM MODIFICATION")
                                             font.family: "JetBrains Mono"
                                             font.pixelSize: 10
                                             font.bold: true
-                                            color: modelData.category === "diff_inspector" ? "#a371f7" : "#00e5ff"
+                                            color: modelData.category === "yellow_alert"
+                                                ? "#f5a623"
+                                                : (modelData.category === "diff_inspector" ? "#a371f7" : "#00e5ff")
                                         }
 
                                         Item { Layout.fillWidth: true }
