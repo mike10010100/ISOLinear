@@ -249,7 +249,7 @@ mod tests {
         );
 
         store.clear()?;
-        assert!(store.load().messages.is_empty());
+        assert_eq!(store.load().messages.len(), 0);
         Ok(())
     }
 }

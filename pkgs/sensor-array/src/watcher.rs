@@ -240,7 +240,7 @@ mod tests {
             None,
         );
         assert_eq!(count3, 0);
-        assert!(known_failed.is_empty());
+        assert_eq!(known_failed.len(), 0);
 
         // Fourth scan: nginx.service fails again -> recorded again!
         let count4 = process_unit_snapshot(

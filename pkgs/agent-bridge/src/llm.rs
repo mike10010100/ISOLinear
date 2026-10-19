@@ -515,8 +515,8 @@ mod tests {
     #[test]
     fn test_llm_config_defaults() {
         let config = LlmConfig::default();
-        assert!(!config.endpoint.is_empty());
-        assert!(!config.model.is_empty());
+        assert_ne!(config.endpoint, "");
+        assert_ne!(config.model, "");
         assert_eq!(config.timeout_secs, 120);
     }
 
@@ -550,7 +550,7 @@ mod tests {
 
         assert_eq!(full_text, "System is nominal");
         assert_eq!(tokens, vec!["System is nominal".to_string()]);
-        assert!(tool_calls.is_empty());
+        assert_eq!(tool_calls.len(), 0);
     }
 
     #[test]
