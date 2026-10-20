@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-10-19
+
+### Added
+
+- **Live Ephemeral Environment Synthesis (`pkgs/holodeck/src/synth.rs`, `pkgs/sensor-array/src/tools/mod.rs`, `pkgs/agent-bridge/src/planner.rs`)**:
+  - Added `holodeck::synth` (`SynthConfig`, `SynthResult`, `validate_package_name`, `synthesize_shell_nix`, `resolve_package_bin_dirs`, `run_synthesized_sandbox`) to synthesize declarative `shell.nix` expressions from package lists, resolve `/nix/store/.../bin` paths offline, and execute inside hermetic Bubblewrap (`bwrap`) containers without polluting the host workspace.
+  - Added strict package-identifier allowlist and Nix keyword validation (`validate_package_name`) to block shell metacharacter, path traversal, and Nix expression injection attacks.
+  - Added `holodeck synthesize --packages <PKG,...> [--workspace <DIR>] [--save] [--json] [-- <COMMAND>...]` CLI subcommand.
+  - Exposed in-process `holodeck_synthesize` MCP tool in `sensor-array` and semantic intent expansion for `"synthesize"`, `"environment"`, `"toolchain"`, and `"packages"` in `pkgs/sensor-array/src/timeline/semantic.rs`.
+  - Added conversational synthesis in `isolinear-agent` (*"Computer, spin up a holodeck with..."*) that stages a `PendingProposal` (`save_synthesized_env`) to persist the verified `shell.nix` upon `"Computer, engage"` and cleanly revert/remove it upon `"Computer, undo that"`.
+
 ## [0.4.0] - 2026-10-19
 
 ### Added

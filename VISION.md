@@ -251,6 +251,19 @@ Turn 3: "Computer, engage" (after a proposal card is emitted)
   └─► Records `audit_rollback` event in `timeline.db` (searchable via semantic "undo" / "rollback")
 ```
 
+### Loop 8: Live Ephemeral Environment Synthesis (`v0.5.0`)
+```
+[Human says "Computer, spin up a holodeck with python3, jq, and ripgrep"]
+  ├─► Validates package identifiers & synthesizes declarative `shell.nix` (`holodeck::synth`)
+  ├─► Resolves `/nix/store/.../bin` paths and verifies execution inside `bwrap` (`holodeck_synthesize`)
+  └─► Stages `PendingProposal` (`save_synthesized_env`) without mutating host workspace
+       │
+       ▼
+[Human says "Computer, engage" / clicks `[Save shell.nix to Workspace]`]
+  ├─► Writes verified `shell.nix` to target workspace & snapshots prior state in Execution Ledger
+  └─► Reversible at any time via `"Computer, undo that"` (`isolinear-agent undo`)
+```
+
 ---
 
 ## 5. Summary of Architectural Invariants

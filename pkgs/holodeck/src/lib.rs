@@ -23,9 +23,13 @@
 pub mod error;
 pub mod sandbox;
 pub mod simulation;
+pub mod synth;
 pub mod worktree;
 
 pub use error::{HolodeckError, Result};
 pub use sandbox::{discover_bwrap, run_sandbox, SandboxConfig, SandboxOutput};
 pub use simulation::{build_microvm, discover_nix, simulate_vm, VmTestConfig, VmTestResult};
+pub use synth::{
+    run_synthesized_sandbox, synthesize_shell_nix, validate_package_name, SynthConfig, SynthResult,
+};
 pub use worktree::{EphemeralWorktree, GitWorktreeConfig};

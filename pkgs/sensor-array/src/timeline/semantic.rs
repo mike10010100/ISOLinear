@@ -182,6 +182,23 @@ const INTENT_RULES: &[IntentRule] = &[
             "\"reverted\"",
         ],
     },
+    IntentRule {
+        primary: &[
+            "synthesize",
+            "synthesized",
+            "environment",
+            "toolchain",
+            "packages",
+        ],
+        secondary: &[],
+        expansions: &[
+            "\"holodeck_synthesize\"",
+            "\"save_synthesized_env\"",
+            "\"shell.nix\"",
+            "\"mkShell\"",
+            "\"holodeck\"",
+        ],
+    },
 ];
 
 /// Splits raw user search input into normalized alphanumeric tokens.
