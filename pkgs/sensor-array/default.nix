@@ -6,7 +6,7 @@
 
 rustPlatform.buildRustPackage {
   pname = "sensor-array";
-  version = "0.5.1";
+  version = "0.5.2";
 
   src = lib.cleanSource ../..;
   buildAndTestSubdir = "pkgs/sensor-array";
