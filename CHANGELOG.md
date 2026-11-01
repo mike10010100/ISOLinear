@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.3] - 2026-11-01
+
+### Changed
+
+- **Security / Dependencies**: Bump `rustls` from `0.23.45` to `0.23.46` in `Cargo.lock`.
+
 ## [0.5.2] - 2026-11-01
 
 ### Changed
