@@ -3,8 +3,7 @@
 use crate::error::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use zbus::zvariant::{OwnedObjectPath, Value};
-use zbus::Connection;
+use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 
 /// Summary of an active network interface/device.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,8 +108,7 @@ impl NetworkClient {
             )
             .await?;
 
-        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
-            prop_reply.body().deserialize()?;
+        let (props,): (HashMap<String, OwnedVariant>,) = prop_reply.body().deserialize()?;
 
         let connectivity = match props
             .get("Connectivity")
@@ -136,7 +134,7 @@ impl NetworkClient {
         .to_string();
 
         let primary_connection = if let Some(path_val) = props.get("PrimaryConnection") {
-            if let Ok(path) = <&zbus::zvariant::ObjectPath<'_>>::try_from(path_val) {
+            if let Ok(path) = <&ObjectPath<'_>>::try_from(path_val) {
                 if path.as_str() == "/" {
                     None
                 } else {
@@ -173,8 +171,7 @@ impl NetworkClient {
             )
             .await?;
 
-        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
-            reply.body().deserialize()?;
+        let (props,): (HashMap<String, OwnedVariant>,) = reply.body().deserialize()?;
 
         let id = props
             .get("Id")
@@ -239,8 +236,7 @@ impl NetworkClient {
             )
             .await?;
 
-        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
-            reply.body().deserialize()?;
+        let (props,): (HashMap<String, OwnedVariant>,) = reply.body().deserialize()?;
 
         let interface = props
             .get("Interface")
@@ -296,7 +292,7 @@ impl NetworkClient {
         let mut gateway = None;
 
         if let Some(ip4_val) = props.get("Ip4Config") {
-            if let Ok(ip4_path) = <&zbus::zvariant::ObjectPath<'_>>::try_from(ip4_val) {
+            if let Ok(ip4_path) = <&ObjectPath<'_>>::try_from(ip4_val) {
                 if ip4_path.as_str() != "/" {
                     if let Ok((addrs, gw)) = self.inspect_ip4_config(ip4_path.as_str()).await {
                         ip4_addresses = addrs;
@@ -327,8 +323,7 @@ impl NetworkClient {
             )
             .await?;
 
-        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
-            reply.body().deserialize()?;
+        let (props,): (HashMap<String, OwnedVariant>,) = reply.body().deserialize()?;
 
         let gateway = props
             .get("Gateway")
@@ -340,8 +335,8 @@ impl NetworkClient {
 
         // 1. Primary: Parse modern AddressData (aa{sv})
         if let Some(addr_data_val) = props.get("AddressData") {
-            if let Ok(entries) = Value::from(addr_data_val.clone())
-                .downcast::<Vec<HashMap<String, zbus::zvariant::OwnedValue>>>()
+            if let Ok(entries) = Variant::from(addr_data_val.clone())
+                .downcast::<Vec<HashMap<String, OwnedVariant>>>()
             {
                 for entry in entries {
                     let addr = entry.get("address").and_then(|v| <&str>::try_from(v).ok());
@@ -356,7 +351,8 @@ impl NetworkClient {
         // 2. Fallback: Parse legacy Addresses property (aau) if AddressData was empty
         if addresses.is_empty() {
             if let Some(addrs_val) = props.get("Addresses") {
-                if let Ok(raw_addrs) = Value::from(addrs_val.clone()).downcast::<Vec<Vec<u32>>>() {
+                if let Ok(raw_addrs) = Variant::from(addrs_val.clone()).downcast::<Vec<Vec<u32>>>()
+                {
                     for entry in raw_addrs {
                         if entry.len() >= 2 {
                             let ip = std::net::Ipv4Addr::from(entry[0].to_ne_bytes());
@@ -386,13 +382,11 @@ impl NetworkClient {
             return Vec::new();
         };
 
-        let Ok((val,)): std::result::Result<(zbus::zvariant::OwnedValue,), _> =
-            reply.body().deserialize()
-        else {
+        let Ok((val,)): std::result::Result<(OwnedVariant,), _> = reply.body().deserialize() else {
             return Vec::new();
         };
 
-        let Ok(paths) = Value::from(val).downcast::<Vec<OwnedObjectPath>>() else {
+        let Ok(paths) = Variant::from(val).downcast::<Vec<OwnedObjectPath>>() else {
             return Vec::new();
         };
 
@@ -411,7 +405,7 @@ impl NetworkClient {
             {
                 if let Ok((props,)) = reply
                     .body()
-                    .deserialize::<(HashMap<String, zbus::zvariant::OwnedValue>,)>()
+                    .deserialize::<(HashMap<String, OwnedVariant>,)>()
                 {
                     let is_vpn = props
                         .get("Vpn")
@@ -472,7 +466,7 @@ impl NetworkClient {
             if let Ok(reply) = prop_reply {
                 if let Ok((props,)) = reply
                     .body()
-                    .deserialize::<(HashMap<String, zbus::zvariant::OwnedValue>,)>()
+                    .deserialize::<(HashMap<String, OwnedVariant>,)>()
                 {
                     let dev_type = props
                         .get("DeviceType")
@@ -506,12 +500,11 @@ impl NetworkClient {
             .await
             .ok()?;
 
-        let (ap_props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
-            prop_reply.body().deserialize().ok()?;
+        let (ap_props,): (HashMap<String, OwnedVariant>,) = prop_reply.body().deserialize().ok()?;
 
         let ssid = ap_props
             .get("Ssid")
-            .and_then(|v| Value::from(v.clone()).downcast::<Vec<u8>>().ok())
+            .and_then(|v| Variant::from(v.clone()).downcast::<Vec<u8>>().ok())
             .map(|b: Vec<u8>| String::from_utf8_lossy(&b).to_string())
             .unwrap_or_default();
 
@@ -587,7 +580,7 @@ impl NetworkClient {
                 wifi_path.as_str(),
                 Some("org.freedesktop.NetworkManager.Device.Wireless"),
                 "RequestScan",
-                &(HashMap::<&str, Value<'_>>::new()),
+                &(HashMap::<&str, Variant<'_>>::new()),
             )
             .await;
 
@@ -636,19 +629,18 @@ impl NetworkClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zbus::zvariant::{OwnedValue, Value};
 
     #[test]
     fn test_address_data_deserialization() -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let mut map: HashMap<String, Value<'_>> = HashMap::new();
-        map.insert("address".to_string(), Value::from("192.168.86.51"));
-        map.insert("prefix".to_string(), Value::from(24u32));
+        let mut map: HashMap<String, Variant<'_>> = HashMap::new();
+        map.insert("address".to_string(), Variant::from("192.168.86.51"));
+        map.insert("prefix".to_string(), Variant::from(24u32));
 
         let raw_entries = vec![map];
-        let val = Value::from(raw_entries);
-        let owned = OwnedValue::try_from(val)?;
+        let val = Variant::from(raw_entries);
+        let owned = OwnedVariant::try_from(val)?;
 
-        let entries = Value::from(owned).downcast::<Vec<HashMap<String, OwnedValue>>>()?;
+        let entries = Variant::from(owned).downcast::<Vec<HashMap<String, OwnedVariant>>>()?;
         assert_eq!(entries.len(), 1);
         let addr = <&str>::try_from(&entries[0]["address"])?;
         let prefix = u32::try_from(&entries[0]["prefix"])?;

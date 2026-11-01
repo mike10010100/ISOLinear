@@ -4,8 +4,7 @@ use crate::error::{Result, SensorError};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use zbus::zvariant::OwnedObjectPath;
-use zbus::Connection;
+use zbus::{Connection, OwnedObjectPath, OwnedVariant};
 
 /// Execution scope for systemd operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -158,8 +157,7 @@ impl SystemdClient {
             )
             .await?;
 
-        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
-            prop_reply.body().deserialize()?;
+        let (props,): (HashMap<String, OwnedVariant>,) = prop_reply.body().deserialize()?;
 
         let get_string_prop = |key: &str| -> String {
             props
@@ -231,8 +229,7 @@ impl SystemdClient {
             )
             .await?;
 
-        let (unit_props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
-            prop_reply.body().deserialize()?;
+        let (unit_props,): (HashMap<String, OwnedVariant>,) = prop_reply.body().deserialize()?;
 
         let mut lines = Vec::new();
         let active_state = unit_props
@@ -271,7 +268,7 @@ impl SystemdClient {
             if let Ok(reply) = svc_reply {
                 if let Ok((svc_props,)) = reply
                     .body()
-                    .deserialize::<(HashMap<String, zbus::zvariant::OwnedValue>,)>()
+                    .deserialize::<(HashMap<String, OwnedVariant>,)>()
                 {
                     let result = svc_props
                         .get("Result")

@@ -3,8 +3,7 @@
 use crate::error::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use zbus::zvariant::OwnedObjectPath;
-use zbus::Connection;
+use zbus::{Connection, OwnedObjectPath, OwnedVariant};
 
 /// Summary of a power device (e.g. Battery, AC adapter, UPS).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,7 +64,7 @@ impl PowerClient {
             )
             .await;
 
-        let props: HashMap<String, zbus::zvariant::OwnedValue> = match prop_reply {
+        let props: HashMap<String, OwnedVariant> = match prop_reply {
             Ok(reply) => reply.body().deserialize().unwrap_or_default(),
             Err(_) => {
                 // If UPower service is not available (e.g. headless or virtual environment),
@@ -133,8 +132,7 @@ impl PowerClient {
             )
             .await?;
 
-        let (props,): (HashMap<String, zbus::zvariant::OwnedValue>,) =
-            reply.body().deserialize()?;
+        let (props,): (HashMap<String, OwnedVariant>,) = reply.body().deserialize()?;
 
         let type_code = props
             .get("Type")
