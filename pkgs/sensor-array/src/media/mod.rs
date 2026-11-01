@@ -6,7 +6,7 @@
 use crate::error::{Result, SensorError};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use zbus::Connection;
+use zbus::{Connection, OwnedVariant, Variant};
 
 /// Summary of current audio output and media playback state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,7 +168,7 @@ impl MediaClient {
             &(
                 "org.mpris.MediaPlayer2.Player",
                 "Volume",
-                zbus::zvariant::Value::from(clamped),
+                Variant::from(clamped),
             ),
         )
         .await?;
@@ -273,10 +273,9 @@ impl MediaClient {
                 continue;
             };
 
-            let Ok((props,)): std::result::Result<
-                (HashMap<String, zbus::zvariant::OwnedValue>,),
-                _,
-            > = reply.body().deserialize() else {
+            let Ok((props,)): std::result::Result<(HashMap<String, OwnedVariant>,), _> =
+                reply.body().deserialize()
+            else {
                 continue;
             };
 
@@ -325,14 +324,13 @@ impl MediaClient {
     }
 
     fn parse_metadata(
-        metadata_val: Option<&zbus::zvariant::OwnedValue>,
+        metadata_val: Option<&OwnedVariant>,
     ) -> (Option<String>, Option<String>, Option<String>) {
         let Some(val) = metadata_val else {
             return (None, None, None);
         };
 
-        let Ok(dict) = zbus::zvariant::Value::from(val.clone())
-            .downcast::<HashMap<String, zbus::zvariant::OwnedValue>>()
+        let Ok(dict) = Variant::from(val.clone()).downcast::<HashMap<String, OwnedVariant>>()
         else {
             return (None, None, None);
         };
@@ -343,7 +341,7 @@ impl MediaClient {
             .map(ToString::to_string);
 
         let artist = dict.get("xesam:artist").and_then(|v| {
-            zbus::zvariant::Value::from(v.clone())
+            Variant::from(v.clone())
                 .downcast::<Vec<String>>()
                 .map_or_else(
                     |_| <&str>::try_from(v).ok().map(ToString::to_string),
@@ -423,17 +421,16 @@ pub fn parse_wpctl_volume(output: &str) -> (Option<f64>, Option<bool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zbus::zvariant::{OwnedValue, Value};
 
     #[test]
     fn test_parse_metadata() -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let mut map: HashMap<String, Value<'_>> = HashMap::new();
-        map.insert("xesam:title".to_string(), Value::from("Starless"));
-        map.insert("xesam:album".to_string(), Value::from("Red"));
+        let mut map: HashMap<String, Variant<'_>> = HashMap::new();
+        map.insert("xesam:title".to_string(), Variant::from("Starless"));
+        map.insert("xesam:album".to_string(), Variant::from("Red"));
         let artists = vec!["King Crimson".to_string()];
-        map.insert("xesam:artist".to_string(), Value::from(artists));
+        map.insert("xesam:artist".to_string(), Variant::from(artists));
 
-        let owned = OwnedValue::try_from(Value::from(map))?;
+        let owned = OwnedVariant::try_from(Variant::from(map))?;
         let (title, artist, album) = MediaClient::parse_metadata(Some(&owned));
         assert_eq!(title.as_deref(), Some("Starless"));
         assert_eq!(artist.as_deref(), Some("King Crimson"));
