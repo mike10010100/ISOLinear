@@ -122,6 +122,39 @@ pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
     isolinear_core::path::validate_workspace_path(path).map_err(Into::into)
 }
 
+/// Validates that an environment variable key is syntactically safe (`[A-Za-z_][A-Za-z0-9_]*`)
+/// and does not override dangerous dynamic-linker or shell-startup variables.
+pub fn validate_env_key(key: &str) -> Result<()> {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => (),
+        _ => {
+            return Err(HolodeckError::InvalidConfig(format!(
+                "Invalid environment variable name '{key}': must match [A-Za-z_][A-Za-z0-9_]*"
+            )));
+        }
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(HolodeckError::InvalidConfig(format!(
+            "Invalid environment variable name '{key}': must match [A-Za-z_][A-Za-z0-9_]*"
+        )));
+    }
+    let blocked = [
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "LD_AUDIT",
+        "LD_DEBUG",
+        "BASH_ENV",
+        "ENV",
+    ];
+    if blocked.iter().any(|b| key.eq_ignore_ascii_case(b)) {
+        return Err(HolodeckError::InvalidConfig(format!(
+            "Forbidden environment variable '{key}': dynamic linker and shell startup overrides are blocked"
+        )));
+    }
+    Ok(())
+}
+
 fn prepare_workspace(workspace: Option<PathBuf>) -> Result<(PathBuf, Option<TempDir>)> {
     if let Some(ws) = workspace {
         let validated = validate_workspace_path(&ws)?;
@@ -271,12 +304,30 @@ fn configure_bwrap_cmd(
 
 /// Runs a command inside a hermetic Bubblewrap container.
 #[allow(clippy::too_many_lines)]
-pub async fn run_sandbox(config: SandboxConfig) -> Result<SandboxOutput> {
+pub async fn run_sandbox(mut config: SandboxConfig) -> Result<SandboxOutput> {
     if config.workspace.is_some() && config.worktree.is_some() {
         return Err(HolodeckError::InvalidConfig(
             "Cannot specify both 'workspace' and 'worktree' options".to_string(),
         ));
     }
+
+    for k in config.env.keys() {
+        validate_env_key(k)?;
+    }
+
+    let mut clean_read_only_binds = Vec::with_capacity(config.ro_binds.len());
+    for (src, dest) in &config.ro_binds {
+        let valid_src = validate_workspace_path(src)?;
+        clean_read_only_binds.push((valid_src, dest.clone()));
+    }
+    config.ro_binds = clean_read_only_binds;
+
+    let mut clean_read_write_binds = Vec::with_capacity(config.rw_binds.len());
+    for (src, dest) in &config.rw_binds {
+        let valid_src = validate_workspace_path(src)?;
+        clean_read_write_binds.push((valid_src, dest.clone()));
+    }
+    config.rw_binds = clean_read_write_binds;
 
     let (workspace_path, _temp_guard, worktree_guard) = if let Some(ref wt_cfg) = config.worktree {
         let wt = EphemeralWorktree::create(wt_cfg).await?;

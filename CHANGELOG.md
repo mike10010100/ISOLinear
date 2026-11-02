@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.6] - 2026-11-02
+
+### Fixed
+
+- **Sandbox Defense-in-Depth (`pkgs/holodeck`)**: Validate all `ro_binds` and `rw_binds` host source paths via `validate_workspace_path` and reject dangerous dynamic-linker/shell-startup environment variable keys (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `LD_DEBUG`, `BASH_ENV`, `ENV`) directly inside `holodeck::sandbox::run_sandbox` and CLI `--env` parsing.
+- **MCP Transport Hardening (`pkgs/sensor-array`)**: Bound per-line JSON-RPC reads on `stdio` and Unix domain socket connections (`MAX_MCP_LINE_BYTES = 1 MiB`) via `read_bounded_line` to prevent oversized single-line payloads from exhausting daemon memory.
+- **Scenario A/B & Proposal Truthfulness (`pkgs/agent-bridge`)**: Pre-validate proposed Nix modules with `nix-instantiate --parse` before `holodeck_test_vm` in Scenario A, apply real worktree transformations inside `holodeck_exec` in Scenario B, and report `SKIPPED (Target Unchanged)` when `git apply` does not match an explicit target repository path.
+- **Hyprland Keybindings (`home/modules/desktop/hyprland.nix`)**: Resolve keybinding collision between `togglesplit` (`SUPER + SHIFT + J`) and `focus down` (`SUPER + j`).
+
 ## [0.5.5] - 2026-11-02
 
 ### Fixed

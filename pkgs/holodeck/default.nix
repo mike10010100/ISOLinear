@@ -9,7 +9,7 @@
 
 rustPlatform.buildRustPackage {
   pname = "holodeck";
-  version = "0.5.5";
+  version = "0.5.6";
 
   src = lib.cleanSource ../..;
   buildAndTestSubdir = "pkgs/holodeck";

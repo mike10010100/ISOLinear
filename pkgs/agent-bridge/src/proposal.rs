@@ -726,19 +726,34 @@ pub async fn execute_approved_proposal(
             }
 
             let files_list = files_modified.join(", ");
-            let status_desc = if applied_real_patch {
-                "Applied cleanly to host working tree via `git apply`"
+            let is_explicit_repo_path = target_str.starts_with('/');
+            let (header, status_desc, footer) = if applied_real_patch {
+                (
+                    "### Patch Applied to Host Worktree: `SUCCESS`",
+                    "Applied cleanly to host working tree via `git apply`",
+                    "Host repository updated cleanly.",
+                )
+            } else if is_explicit_repo_path {
+                (
+                    "### Patch Application to Host Worktree: `SKIPPED (Target Unchanged)`",
+                    "Unified diff did not match target repository files via `git apply` (staged in proposal ledger only)",
+                    "Target repository was left untouched because the staged diff hunks did not match.",
+                )
             } else {
-                "Staged in proposal ledger (target repository unchanged)"
+                (
+                    "### Patch Staged in Proposal Ledger: `SUCCESS`",
+                    "Staged in proposal ledger (abstract target repository unchanged)",
+                    "Proposal ledger updated cleanly.",
+                )
             };
             let markdown_summary = format!(
-                "### Patch Applied to Host Worktree: `SUCCESS`\n\n\
+                "{header}\n\n\
                 * **Proposal ID**: `{prop_id}` (`{ledger_id}`)\n\
                 * **Target**: `{target_str}`\n\
                 * **Files Modified**: `{files_list}` (+{added_lines}, -{removed_lines} lines)\n\
                 * **Time-Travel Safeguard**: Recorded in Execution Ledger — say *\"Computer, undo that\"* or run `isolinear-agent undo` to revert\n\
                 * **Status**: {status_desc}\n\n\
-                Host repository updated cleanly."
+                {footer}"
             );
 
             Ok(ApplyOutcome {
