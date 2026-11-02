@@ -204,7 +204,12 @@ async fn main() -> Result<()> {
             let mut env_map = HashMap::new();
             for item in args.env {
                 if let Some((k, v)) = item.split_once('=') {
+                    holodeck::sandbox::validate_env_key(k)?;
                     env_map.insert(k.to_string(), v.to_string());
+                } else {
+                    return Err(holodeck::error::HolodeckError::InvalidConfig(format!(
+                        "Malformed --env argument '{item}': expected KEY=VALUE"
+                    )));
                 }
             }
 

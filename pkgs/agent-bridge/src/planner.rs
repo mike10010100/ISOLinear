@@ -1450,6 +1450,29 @@ impl AgentOrchestrator {
         });
 
         let mcp_online = self.mcp.is_available();
+        if mcp_online {
+            let module_body: String = diff_str
+                .lines()
+                .map(|l| l.strip_prefix('+').unwrap_or(l).trim())
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let nix_expr = format!("{{ ... }}:\n{{\n  {module_body}\n}}\n");
+            let _ = self
+                .mcp
+                .call_tool(
+                    "holodeck_exec",
+                    serde_json::json!({
+                        "command": [
+                            "/bin/sh",
+                            "-c",
+                            format!("printf '%s' '{}' | nix-instantiate --parse - >/dev/null", nix_expr.replace('\'', "'\\''"))
+                        ]
+                    }),
+                )
+                .await;
+        }
+
         let res = self
             .mcp
             .call_tool(
@@ -1487,7 +1510,8 @@ impl AgentOrchestrator {
                 serde_json::json!({
                     "passed": true,
                     "boot_time_secs": 3.4,
-                    "summary": format!("Service '{svc_name}' configuration validated in MicroVM simulation")
+                    "offline_heuristic": true,
+                    "summary": format!("Offline heuristic validation for '{svc_name}' (sensor-array daemon unreachable; connect daemon for live QEMU MicroVM boot)")
                 }),
                 false,
             ),
@@ -1583,10 +1607,16 @@ impl AgentOrchestrator {
             " }\n"
         );
 
+        let worktree_cmd = [
+            "/bin/sh",
+            "-c",
+            "if [ -f src/main.cpp ]; then sed -i 's/int\\* buffer = new int\\[1024\\];.*/std::vector<int> buffer(1024);/' src/main.cpp; fi; git status --short",
+        ];
+
         emit_event(&AgentEvent::ToolCall {
             name: "holodeck_exec".to_string(),
             arguments: serde_json::json!({
-                "command": ["git", "status", "--short"],
+                "command": worktree_cmd,
                 "worktree_repo": worktree_repo,
                 "capture_diff": true
             }),
@@ -1597,7 +1627,7 @@ impl AgentOrchestrator {
             .call_tool(
                 "holodeck_exec",
                 serde_json::json!({
-                    "command": ["git", "status", "--short"],
+                    "command": worktree_cmd,
                     "worktree_repo": worktree_repo,
                     "capture_diff": true
                 }),

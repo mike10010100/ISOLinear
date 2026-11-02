@@ -244,7 +244,7 @@ in
           dispatcher = "hl.dsp.window.pseudo({ action = \"toggle\" })";
         })
         (modBind {
-          key = "J";
+          key = "SHIFT + J";
           dispatcher = "hl.dsp.layout(\"togglesplit\")";
         })
 

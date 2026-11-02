@@ -203,3 +203,36 @@ fn test_holodeck_error_source_preservation() {
     assert_eq!(holo_from_iso.to_string(), "I/O error: file not found");
     assert!(holo_from_iso.source().is_some());
 }
+
+#[tokio::test]
+async fn test_run_sandbox_rejects_forbidden_rw_binds_and_dangerous_env_keys() {
+    use holodeck::sandbox::{run_sandbox, SandboxConfig};
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    // 1. Forbidden rw_binds source (/etc) must be rejected before spawning bwrap
+    let bad_bind_cfg = SandboxConfig {
+        rw_binds: vec![(PathBuf::from("/etc"), PathBuf::from("/etc"))],
+        command: vec!["/bin/true".to_string()],
+        ..Default::default()
+    };
+    let res = run_sandbox(bad_bind_cfg).await;
+    assert!(
+        res.is_err(),
+        "run_sandbox must reject forbidden rw_binds source '/etc'"
+    );
+
+    // 2. Dangerous dynamic linker env override (LD_PRELOAD) must be rejected
+    let mut bad_env = HashMap::new();
+    bad_env.insert("LD_PRELOAD".to_string(), "/tmp/evil.so".to_string());
+    let bad_env_cfg = SandboxConfig {
+        env: bad_env,
+        command: vec!["/bin/true".to_string()],
+        ..Default::default()
+    };
+    let env_res = run_sandbox(bad_env_cfg).await;
+    assert!(
+        env_res.is_err(),
+        "run_sandbox must reject LD_PRELOAD in config.env"
+    );
+}
