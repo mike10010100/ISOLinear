@@ -24,8 +24,6 @@
 
   environment.sessionVariables = {
     NIXOS_OZONE_WL = "1";
-    # virtio_gpu in virtualized guests lacks DRM modifier support in Aquamarine
-    AQ_NO_MODIFIERS = "1";
   };
 
   # Graphics / Mesa hardware acceleration

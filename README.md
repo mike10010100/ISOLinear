@@ -149,7 +149,10 @@ nc -U /run/user/$UID/sensor-array.sock
 * `hyprland_get_windows`: Open application windows, window titles, classes, and positions.
 * `hyprland_dispatch`: Dispatch compositor actions (`workspace <N>`, `exec <app>`, `close`, Lua dispatches).
 * `holodeck_exec`: Execute an ephemeral, sandboxed command via Bubblewrap with scrubbed environment and zero-trust host isolation.
+* `holodeck_synthesize`: Synthesize a declarative Nix environment (`shell.nix`) for requested packages and execute inside an ephemeral Bubblewrap (`bwrap`) container without polluting the host.
 * `holodeck_test_vm`: Simulate and validate a NixOS system configuration inside a headless MicroVM before applying changes to the host.
+* `timeline_query`: Query the Universal Memory (`timeline.db`) event store using FTS5 BM25 ranking and semantic intent expansion.
+* `timeline_record_event`: Append structured audit events, user prompts, or milestones into Universal Memory.
 
 ### The Holodeck (Agent Execution Engine)
 

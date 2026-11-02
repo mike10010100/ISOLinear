@@ -9,7 +9,7 @@
 
 rustPlatform.buildRustPackage {
   pname = "holodeck";
-  version = "0.5.4";
+  version = "0.5.5";
 
   src = lib.cleanSource ../..;
   buildAndTestSubdir = "pkgs/holodeck";
@@ -29,7 +29,13 @@ rustPlatform.buildRustPackage {
 
   postInstall = ''
     wrapProgram $out/bin/holodeck \
-      --prefix PATH : ${lib.makeBinPath [ bubblewrap git nix ]}
+      --prefix PATH : ${
+        lib.makeBinPath [
+          bubblewrap
+          git
+          nix
+        ]
+      }
   '';
 
   meta = with lib; {

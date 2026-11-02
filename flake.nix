@@ -47,13 +47,13 @@
             home-manager.nixosModules.home-manager
             impermanence.nixosModules.impermanence
             { nixpkgs.overlays = [ self.overlays.default ]; }
-            {
-              # Apply the disk layout with a concrete device here. Importing the
-              # parameterized function directly as a module would make the
-              # module system demand a `disk` argument, breaking config.disko.*
-              # evaluation (diskoScript, disko-install's device remapping, ...).
-              imports = [ (import ./disko.nix { disk = "/dev/nvme0n1"; }) ];
-            }
+            (
+              { config, ... }:
+              import ./disko.nix {
+                disk = config.isolinear.storage.targetDisk;
+                luksMapperName = config.isolinear.storage.luksMapperName;
+              }
+            )
             ./hosts/workstation
           ];
         };
@@ -66,22 +66,30 @@
             home-manager.nixosModules.home-manager
             impermanence.nixosModules.impermanence
             { nixpkgs.overlays = [ self.overlays.default ]; }
-            {
-              imports = [ (import ./disko.nix { disk = "/dev/vda"; }) ];
-            }
+            (
+              { config, ... }:
+              import ./disko.nix {
+                disk = config.isolinear.storage.targetDisk;
+                luksMapperName = config.isolinear.storage.luksMapperName;
+              }
+            )
             ./hosts/workstation
-            {
-              # QEMU / KVM virtio guest defaults
-              boot.kernelParams = [ "initcall_blacklist=simpledrm_platform_driver_init" ];
-              environment.sessionVariables = {
-                AQ_NO_MODIFIERS = "1";
-              };
-              virtualisation.vmVariant.virtualisation = {
-                graphics = false;
-                memorySize = 4096;
-                cores = 2;
-              };
-            }
+            (
+              { lib, ... }:
+              {
+                # QEMU / KVM virtio guest defaults
+                isolinear.storage.targetDisk = lib.mkForce "/dev/vda";
+                boot.kernelParams = [ "initcall_blacklist=simpledrm_platform_driver_init" ];
+                environment.sessionVariables = {
+                  AQ_NO_MODIFIERS = "1";
+                };
+                virtualisation.vmVariant.virtualisation = {
+                  graphics = false;
+                  memorySize = 4096;
+                  cores = 2;
+                };
+              }
+            )
           ];
         };
 

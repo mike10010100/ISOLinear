@@ -6,6 +6,7 @@ const ALLOWED_SUBDIRS: &[&str] = &["workspace", "src", "git", "projects", "dev",
 const MAX_SYMLINK_HOPS: usize = 40;
 
 /// Checks if a path touches forbidden host system roots.
+#[must_use]
 pub fn is_forbidden_root(p: &Path) -> bool {
     p == Path::new("/")
         || p == Path::new("/root")
@@ -71,9 +72,11 @@ fn is_filesystem_loop(e: &std::io::Error) -> bool {
         || e.to_string().to_lowercase().contains("loop")
 }
 
-/// Validates that a host workspace path strictly resides within allowed workspace roots,
-/// resolves symlinks via canonicalize() and recursive inspection to prevent boundary bypass,
+/// Validates that a host workspace path strictly resides within allowed workspace roots.
+///
+/// Resolves symlinks via `canonicalize()` and recursive inspection to prevent boundary bypass,
 /// and rejects sensitive host state, dangling symlinks, symlink loops, or hidden files.
+#[allow(clippy::too_many_lines)]
 pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
     let raw_str = path.as_os_str().to_string_lossy();
     if raw_str.trim().is_empty() {
@@ -278,6 +281,7 @@ pub fn validate_workspace_path_str(ws: &str) -> Result<PathBuf> {
 }
 
 /// Checks if a path is located in a standard temporary directory.
+#[must_use]
 pub fn is_temp_path(path: &Path) -> bool {
     if path.starts_with("/tmp") || path.starts_with("/var/tmp") || path.starts_with("/build") {
         return true;
@@ -296,6 +300,7 @@ pub fn is_temp_path(path: &Path) -> bool {
 }
 
 /// Checks if a path is within allowed user development project directories.
+#[must_use]
 pub fn is_within_allowed_project_dir(path: &Path) -> bool {
     if let Ok(home) = std::env::var("HOME") {
         let home_path = PathBuf::from(home);
@@ -331,11 +336,7 @@ mod tests {
     #[test]
     fn test_empty_path_rejected() {
         let res = validate_workspace_path(Path::new(""));
-        assert!(res.is_err());
-        assert!(matches!(
-            res.unwrap_err(),
-            IsolinearError::SecurityViolation(_)
-        ));
+        assert!(matches!(res, Err(IsolinearError::SecurityViolation(_))));
     }
 
     #[test]
@@ -352,8 +353,8 @@ mod tests {
     }
 
     #[test]
-    fn test_sensitive_components_rejected() {
-        let temp = tempdir().unwrap();
+    fn test_sensitive_components_rejected() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let temp = tempdir()?;
         let ssh_dir = temp.path().join(".ssh");
         let _ = std::fs::create_dir_all(&ssh_dir);
         let res = validate_workspace_path(&ssh_dir);
@@ -363,37 +364,41 @@ mod tests {
         let _ = std::fs::write(&hidden_file, "secret");
         let res = validate_workspace_path(&hidden_file);
         assert!(res.is_err());
+        Ok(())
     }
 
     #[test]
-    fn test_tmp_path_allowed() {
-        let temp = tempdir().unwrap();
+    fn test_tmp_path_allowed() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let temp = tempdir()?;
         let valid_dir = temp.path().join("my_workspace");
-        std::fs::create_dir_all(&valid_dir).unwrap();
+        std::fs::create_dir_all(&valid_dir)?;
         let res = validate_workspace_path(&valid_dir);
         assert!(res.is_ok(), "Failed for valid temp dir: {:?}", res.err());
+        Ok(())
     }
 
     #[test]
-    fn test_tmp_dot_tmp_allowed() {
-        let temp = tempdir().unwrap();
+    fn test_tmp_dot_tmp_allowed() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let temp = tempdir()?;
         let dot_tmp_dir = temp.path().join(".tmp-sandbox-1234");
-        std::fs::create_dir_all(&dot_tmp_dir).unwrap();
+        std::fs::create_dir_all(&dot_tmp_dir)?;
         let res = validate_workspace_path(&dot_tmp_dir);
         assert!(
             res.is_ok(),
             "Expected .tmp prefix in tmpfs to be allowed: {:?}",
             res.err()
         );
+        Ok(())
     }
 
     #[test]
     #[cfg(unix)]
-    fn test_symlink_bypass_prevention() {
-        let temp = tempdir().unwrap();
+    fn test_symlink_bypass_prevention() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let temp = tempdir()?;
         let symlink_path = temp.path().join("symlink_to_etc");
         let _ = std::os::unix::fs::symlink("/etc", &symlink_path);
         let res = validate_workspace_path(&symlink_path);
         assert!(res.is_err(), "Symlink pointing to /etc must be rejected");
+        Ok(())
     }
 }

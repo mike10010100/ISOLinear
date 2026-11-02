@@ -170,7 +170,6 @@ fn configure_bwrap_cmd(
     config: &SandboxConfig,
     workspace_path: &Path,
     etc_dir: &Path,
-    force_share_net: bool,
 ) -> Command {
     let mut cmd = Command::new(bwrap);
     cmd.kill_on_drop(true);
@@ -239,7 +238,7 @@ fn configure_bwrap_cmd(
     cmd.args(["--die-with-parent"]);
     cmd.args(["--new-session"]);
     cmd.arg("--unshare-all");
-    if config.network || force_share_net {
+    if config.network {
         cmd.arg("--share-net");
     }
 
@@ -306,7 +305,7 @@ pub async fn run_sandbox(config: SandboxConfig) -> Result<SandboxOutput> {
         "Launching hermetic Holodeck sandbox"
     );
 
-    let mut cmd = configure_bwrap_cmd(&bwrap, &config, &workspace_path, etc_dir.path(), false);
+    let mut cmd = configure_bwrap_cmd(&bwrap, &config, &workspace_path, etc_dir.path());
     debug!("Executing bwrap command: {:?}", cmd);
     let start_instant = Instant::now();
 
@@ -321,7 +320,7 @@ pub async fn run_sandbox(config: SandboxConfig) -> Result<SandboxOutput> {
     let timeout_duration = std::time::Duration::from_secs(config.timeout_secs);
     let wait_res = tokio::time::timeout(timeout_duration, child.wait_with_output()).await;
 
-    let mut output = match wait_res {
+    let output = match wait_res {
         Ok(Ok(out)) => out,
         Ok(Err(e)) => {
             if let Some(mut wt) = worktree_guard {
@@ -341,30 +340,6 @@ pub async fn run_sandbox(config: SandboxConfig) -> Result<SandboxOutput> {
             )));
         }
     };
-
-    // On unprivileged kernels where CAP_NET_ADMIN is denied inside nested user namespaces
-    // (`bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`), retry without `--unshare-net`
-    // while keeping `/etc/resolv.conf` and `/etc/ssl` unmounted.
-    let initial_stderr = String::from_utf8_lossy(&output.stderr);
-    if !config.network
-        && !output.status.success()
-        && initial_stderr.contains("Failed RTM_NEWADDR: Operation not permitted")
-    {
-        debug!("Retrying bwrap without netns loopback configuration due to host kernel unprivileged userns restriction");
-        let mut retry_cmd =
-            configure_bwrap_cmd(&bwrap, &config, &workspace_path, etc_dir.path(), true);
-        if let Ok(retry_child) = retry_cmd
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-        {
-            if let Ok(Ok(retry_out)) =
-                tokio::time::timeout(timeout_duration, retry_child.wait_with_output()).await
-            {
-                output = retry_out;
-            }
-        }
-    }
 
     let worktree_diff = if let Some(mut wt) = worktree_guard {
         wt.cleanup().await.ok().flatten()

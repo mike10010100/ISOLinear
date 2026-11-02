@@ -14,8 +14,47 @@ use std::path::{Path, PathBuf};
 /// Maximum number of non-system messages retained in session history.
 const MAX_SESSION_MESSAGES: usize = 12;
 
-/// Default time-to-live for an idle session in seconds (30 minutes).
-const SESSION_TTL_SECS: u64 = 1800;
+/// Default time-to-live for an idle session in seconds (24 hours, surviving reboots/upgrades).
+const SESSION_TTL_SECS: u64 = 86_400;
+
+/// Resolves the durable user state directory for `isolinear-agent` (`~/.local/state/isolinear`),
+/// persisted across boots by Impermanence (`modules/core/impermanence.nix`).
+///
+/// Priority order:
+/// 1. `$XDG_STATE_HOME/isolinear` (if `$XDG_STATE_HOME` is set and writable)
+/// 2. `$HOME/.local/state/isolinear` (if `$HOME` is set, not `/homeless-shelter`, and writable)
+/// 3. `/persist/var/lib/isolinear` or `/var/lib/isolinear` (if writable)
+/// 4. `$XDG_RUNTIME_DIR/isolinear` or `std::env::temp_dir().join("isolinear")`
+#[must_use]
+pub fn default_state_dir() -> PathBuf {
+    if let Some(xdg_state) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        let dir = PathBuf::from(xdg_state).join("isolinear");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            return dir;
+        }
+    }
+
+    if let Some(home) =
+        std::env::var_os("HOME").filter(|v| !v.is_empty() && v != "/homeless-shelter")
+    {
+        let dir = PathBuf::from(home).join(".local/state/isolinear");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            return dir;
+        }
+    }
+
+    for candidate in ["/persist/var/lib/isolinear", "/var/lib/isolinear"] {
+        let dir = Path::new(candidate);
+        if dir.is_dir() && std::fs::create_dir_all(dir.join("proposals")).is_ok() {
+            return dir.to_path_buf();
+        }
+    }
+
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let dir = base.join("isolinear");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
 
 /// Persistent multi-turn session state for `isolinear-agent`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -55,7 +94,7 @@ pub enum FollowUpIntent {
     },
 }
 
-/// Manages reading and writing `SessionState` in the user runtime directory.
+/// Manages reading and writing `SessionState` in the durable user state directory (`~/.local/state/isolinear`).
 #[derive(Debug, Clone)]
 pub struct SessionStore {
     file_path: PathBuf,
@@ -68,19 +107,11 @@ impl Default for SessionStore {
 }
 
 impl SessionStore {
-    /// Creates a `SessionStore` using `$ISOLINEAR_SESSION_FILE` or `$XDG_RUNTIME_DIR/isolinear/session.json`.
+    /// Creates a `SessionStore` using `$ISOLINEAR_SESSION_FILE` or `~/.local/state/isolinear/session.json`.
     #[must_use]
     pub fn new() -> Self {
-        let file_path = std::env::var("ISOLINEAR_SESSION_FILE").map_or_else(
-            |_| {
-                let base = std::env::var_os("XDG_RUNTIME_DIR")
-                    .map_or_else(std::env::temp_dir, PathBuf::from);
-                let dir = base.join("isolinear");
-                let _ = std::fs::create_dir_all(&dir);
-                dir.join("session.json")
-            },
-            PathBuf::from,
-        );
+        let file_path = std::env::var("ISOLINEAR_SESSION_FILE")
+            .map_or_else(|_| default_state_dir().join("session.json"), PathBuf::from);
         Self { file_path }
     }
 

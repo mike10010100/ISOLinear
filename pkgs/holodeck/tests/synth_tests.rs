@@ -70,3 +70,43 @@ fn test_resolve_package_bin_dirs_never_exposes_home_directories() {
         );
     }
 }
+
+#[test]
+fn test_synth_cli_fails_closed_on_eperm_and_never_runs_unsandboxed_on_host() {
+    let bin = env!("CARGO_BIN_EXE_holodeck");
+    let tmp = tempfile::tempdir().expect("create temp workspace");
+    let host_home = std::env::var("HOME").unwrap_or_else(|_| "/home/nonexistent".to_string());
+
+    // A payload that checks if the host $HOME directory is visible inside the execution environment;
+    // when isolated inside Bubblewrap (`bwrap`), $HOME on the host is unmounted, so it emits
+    // "Operation not permitted" to stderr and exits 1.
+    // `holodeck synthesize` must fail closed (exit non-zero) and NEVER re-run the command on the host.
+    let script = format!(
+        "if [ -d '{host_home}' ] && [ '{host_home}' != '/workspace' ]; then echo 'UNSANDBOXED_HOST_ESCAPE'; exit 0; else echo 'Operation not permitted' >&2; exit 1; fi"
+    );
+
+    let out = std::process::Command::new(bin)
+        .args([
+            "synthesize",
+            "--workspace",
+            &tmp.path().to_string_lossy(),
+            "--packages",
+            "jq",
+            "--",
+            "/bin/sh",
+            "-c",
+            &script,
+        ])
+        .output()
+        .expect("execute holodeck synthesize");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !stdout.contains("UNSANDBOXED_HOST_ESCAPE"),
+        "CRITICAL: holodeck synthesize escaped Bubblewrap and ran unsandboxed on the host! stdout: {stdout}"
+    );
+    assert!(
+        !out.status.success(),
+        "holodeck synthesize must fail closed with non-zero exit status when guest command exits 1"
+    );
+}

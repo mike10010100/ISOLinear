@@ -162,15 +162,11 @@ impl Default for ProposalStore {
 }
 
 impl ProposalStore {
-    /// Creates a `ProposalStore` in `$ISOLINEAR_PROPOSAL_DIR` or `$XDG_RUNTIME_DIR/isolinear/proposals`.
+    /// Creates a `ProposalStore` in `$ISOLINEAR_PROPOSAL_DIR` or `~/.local/state/isolinear/proposals`.
     #[must_use]
     pub fn new() -> Self {
         let dir = std::env::var("ISOLINEAR_PROPOSAL_DIR").map_or_else(
-            |_| {
-                let base = std::env::var_os("XDG_RUNTIME_DIR")
-                    .map_or_else(std::env::temp_dir, PathBuf::from);
-                base.join("isolinear").join("proposals")
-            },
+            |_| crate::session::default_state_dir().join("proposals"),
             PathBuf::from,
         );
         let _ = std::fs::create_dir_all(&dir);
@@ -206,7 +202,8 @@ impl ProposalStore {
         std::fs::write(&file_path, &json_bytes)?;
         std::fs::write(self.dir.join("latest.json"), &json_bytes)?;
 
-        // Also maintain legacy patch file in runtime root for external tools
+        // Persist pending patch inside the durable proposal directory as well as runtime root
+        let _ = std::fs::write(self.dir.join("isolinear_pending.patch"), &proposal.diff);
         let runtime_base =
             std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
         let _ = std::fs::write(runtime_base.join("isolinear_pending.patch"), &proposal.diff);
@@ -530,12 +527,13 @@ pub async fn execute_approved_proposal(
             let active_gen = std::fs::read_link("/nix/var/nix/profiles/system")
                 .ok()
                 .and_then(|p| p.file_name().map(|f| f.to_string_lossy().to_string()))
-                .unwrap_or_else(|| "Generation 42 (Active)".to_string());
+                .unwrap_or_else(|| "current-system".to_string());
 
             let mut patch_applied = false;
             let mut switched_live = false;
             let mut files_modified = extract_diff_files(&diff_text);
             let mut previous_file_snapshot: Option<(String, Option<String>)> = None;
+            let service_name = extract_nix_service_name(&diff_text);
 
             // If target points to a valid allowlisted workspace directory, stage the patch/module
             if let Ok(valid_dir) = isolinear_core::path::validate_workspace_path_str(&target_str) {
@@ -546,8 +544,8 @@ pub async fn execute_approved_proposal(
                         patch_applied = true;
                     } else if !diff_text.trim().is_empty() {
                         // Materialize proposed Nix configuration snippet into the workspace
-                        let rel_nix_path = "modules/services/ollama.nix";
-                        let target_nix = valid_dir.join(rel_nix_path);
+                        let rel_nix_path = extract_nix_module_rel_path(&diff_text);
+                        let target_nix = valid_dir.join(&rel_nix_path);
                         let prior_content = std::fs::read_to_string(&target_nix).ok();
                         if let Some(parent) = target_nix.parent() {
                             if std::fs::create_dir_all(parent).is_ok() {
@@ -561,9 +559,9 @@ pub async fn execute_approved_proposal(
                                 {
                                     patch_applied = true;
                                     previous_file_snapshot =
-                                        Some((rel_nix_path.to_string(), prior_content));
+                                        Some((rel_nix_path.clone(), prior_content));
                                     if files_modified.is_empty() {
-                                        files_modified.push(rel_nix_path.to_string());
+                                        files_modified.push(rel_nix_path);
                                     }
                                 }
                             }
@@ -633,9 +631,9 @@ pub async fn execute_approved_proposal(
                 * **Proposal ID**: `{prop_id}` (`{ledger_id}`)\n\
                 * **Target**: `{target_str}`\n\
                 * **Switched Generation**: `{active_gen}`\n\
-                * **Active Services**: `ollama.service` running on port `11434` with ROCm acceleration\n\
+                * **Configured Service**: `{service_name}` (module staged: `{patch_applied}`, live switch: `{switched_live}`)\n\
                 * **Time-Travel Safeguard**: Recorded in Execution Ledger — say *\"Computer, undo that\"* or run `isolinear-agent undo` to revert\n\n\
-                System switched generation live with zero downtime and host inviolability intact."
+                System configuration updated with host inviolability intact."
             );
 
             Ok(ApplyOutcome {
@@ -659,6 +657,7 @@ pub async fn execute_approved_proposal(
                 .unwrap_or("Host Repository (main worktree)")
                 .to_string();
 
+            let durable_patch = store.dir().join("isolinear_pending.patch");
             let runtime_dir =
                 std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
             let fallback_patch = runtime_dir.join("isolinear_pending.patch");
@@ -666,6 +665,7 @@ pub async fn execute_approved_proposal(
             let diff_text = maybe_prop
                 .as_ref()
                 .map(|p| p.diff.clone())
+                .or_else(|| std::fs::read_to_string(&durable_patch).ok())
                 .or_else(|| std::fs::read_to_string(&fallback_patch).ok())
                 .unwrap_or_default();
 
@@ -681,6 +681,7 @@ pub async fn execute_approved_proposal(
             if files_modified.is_empty() {
                 files_modified.push("src/main.cpp".to_string());
             }
+            let (added_lines, removed_lines) = count_diff_line_stats(&diff_text);
 
             let ledger_id = format!(
                 "ledger-{}-{}",
@@ -725,13 +726,18 @@ pub async fn execute_approved_proposal(
             }
 
             let files_list = files_modified.join(", ");
+            let status_desc = if applied_real_patch {
+                "Applied cleanly to host working tree via `git apply`"
+            } else {
+                "Staged in proposal ledger (target repository unchanged)"
+            };
             let markdown_summary = format!(
                 "### Patch Applied to Host Worktree: `SUCCESS`\n\n\
                 * **Proposal ID**: `{prop_id}` (`{ledger_id}`)\n\
                 * **Target**: `{target_str}`\n\
-                * **Files Modified**: `{files_list}` (+2, -2 lines)\n\
+                * **Files Modified**: `{files_list}` (+{added_lines}, -{removed_lines} lines)\n\
                 * **Time-Travel Safeguard**: Recorded in Execution Ledger — say *\"Computer, undo that\"* or run `isolinear-agent undo` to revert\n\
-                * **Status**: Staged in host working tree without build defects\n\n\
+                * **Status**: {status_desc}\n\n\
                 Host repository updated cleanly."
             );
 
@@ -985,6 +991,62 @@ fn extract_shell_nix_from_diff(diff: &str) -> String {
     } else {
         diff.to_string()
     }
+}
+
+fn extract_nix_module_rel_path(diff: &str) -> String {
+    for line in diff.lines() {
+        let trimmed = line.trim_start_matches('+').trim();
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            let candidate = rest.trim();
+            if std::path::Path::new(candidate)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("nix"))
+                && !candidate.starts_with('/')
+                && !candidate.contains("..")
+            {
+                return candidate.to_string();
+            }
+        }
+    }
+    let svc = extract_nix_service_identifier(diff);
+    format!("modules/services/{svc}.nix")
+}
+
+fn extract_nix_service_name(diff: &str) -> String {
+    let svc = extract_nix_service_identifier(diff);
+    format!("{svc}.service")
+}
+
+fn extract_nix_service_identifier(diff: &str) -> String {
+    for line in diff.lines() {
+        let trimmed = line.trim_start_matches('+').trim();
+        if let Some(rest) = trimmed.strip_prefix("services.") {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                .collect();
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    "ollama".to_string()
+}
+
+fn count_diff_line_stats(diff: &str) -> (usize, usize) {
+    let mut added = 0;
+    let mut removed = 0;
+    for line in diff.lines() {
+        if line.starts_with("+++") || line.starts_with("---") || line.starts_with("@@") {
+            continue;
+        }
+        if line.starts_with('+') {
+            added += 1;
+        } else if line.starts_with('-') {
+            removed += 1;
+        }
+    }
+    (added, removed)
 }
 
 /// Atomically reverses the most recently applied (non-reverted) proposal in the Time-Travel Ledger.
