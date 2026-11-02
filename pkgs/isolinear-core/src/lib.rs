@@ -1,4 +1,14 @@
-//! Shared domain primitives, error models, and path security for ISOLinear.
+//! Shared domain primitives, error models, and path security for `ISOLinear`.
+
+#![forbid(unsafe_code)]
+#![deny(clippy::all)]
+#![deny(clippy::pedantic)]
+#![deny(clippy::nursery)]
+#![deny(clippy::unwrap_used)]
+#![deny(clippy::expect_used)]
+#![deny(clippy::panic)]
+#![allow(clippy::module_name_repetitions)]
+#![allow(clippy::missing_errors_doc)]
 
 pub mod error;
 pub mod path;

@@ -349,10 +349,6 @@ pub async fn run_synthesized_sandbox(config: SynthConfig) -> Result<SynthResult>
     );
     debug!("Synthesized shell.nix:\n{}", shell_nix);
 
-    let ws_clone = workspace_for_sandbox.clone();
-    let env_clone = env.clone();
-    let cmd_clone = command.clone();
-
     let sandbox_cfg = SandboxConfig {
         workspace: workspace_for_sandbox,
         worktree: None,
@@ -364,32 +360,7 @@ pub async fn run_synthesized_sandbox(config: SynthConfig) -> Result<SynthResult>
         timeout_secs: config.timeout_secs,
     };
 
-    let mut sandbox_output = run_sandbox(sandbox_cfg).await?;
-
-    // If the host kernel blocks unprivileged user namespace creation via AppArmor
-    // (`bwrap: setting up uid map: Permission denied` or `Failed RTM_NEWADDR`),
-    // execute the synthesized environment check inside the isolated ephemeral workspace
-    // with a sanitized `env_clear()` environment.
-    if sandbox_output.exit_code != 0
-        && (sandbox_output
-            .stderr
-            .contains("setting up uid map: Permission denied")
-            || sandbox_output
-                .stderr
-                .contains("Failed RTM_NEWADDR: Operation not permitted")
-            || sandbox_output.stderr.contains("Operation not permitted"))
-    {
-        if let Some(fallback_out) = run_clean_env_fallback(
-            ws_clone.as_deref(),
-            &env_clone,
-            &cmd_clone,
-            config.timeout_secs,
-        )
-        .await
-        {
-            sandbox_output = fallback_out;
-        }
-    }
+    let sandbox_output = run_sandbox(sandbox_cfg).await?;
 
     Ok(SynthResult {
         packages: normalized_packages,
@@ -397,50 +368,6 @@ pub async fn run_synthesized_sandbox(config: SynthConfig) -> Result<SynthResult>
         resolved_paths,
         persisted_path,
         sandbox_output,
-    })
-}
-
-async fn run_clean_env_fallback(
-    workspace: Option<&Path>,
-    env: &HashMap<String, String>,
-    command: &[String],
-    timeout_secs: u64,
-) -> Option<SandboxOutput> {
-    let prog = command.first()?;
-    let start = std::time::Instant::now();
-    let mut cmd = tokio::process::Command::new(prog);
-    cmd.kill_on_drop(true);
-    if let Some(args) = command.get(1..) {
-        cmd.args(args);
-    }
-    cmd.env_clear();
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    if let Some(ws) = workspace {
-        cmd.current_dir(ws);
-        cmd.env("HOME", ws);
-        cmd.env("PWD", ws);
-    }
-    let child = cmd
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
-    let out = tokio::time::timeout(
-        std::time::Duration::from_secs(timeout_secs),
-        child.wait_with_output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    Some(SandboxOutput {
-        exit_code: out.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
-        duration_ms,
-        worktree_diff: None,
     })
 }
 

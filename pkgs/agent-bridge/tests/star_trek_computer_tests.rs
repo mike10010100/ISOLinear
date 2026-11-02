@@ -498,3 +498,96 @@ async fn test_live_ephemeral_environment_synthesis_engage_and_undo_e2e(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn test_session_and_proposal_ledger_survive_simulated_reboot_via_xdg_state_home(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let fake_home = tmp.path().join("home_iso");
+    let runtime_boot_1 = tmp.path().join("run_boot_1");
+    let runtime_boot_2 = tmp.path().join("run_boot_2");
+    let dead_socket = tmp.path().join("nonexistent-sensor.sock");
+    let ws_dir = fake_home.join("workspace").join("reboot-project");
+    std::fs::create_dir_all(&ws_dir)?;
+    std::fs::create_dir_all(&runtime_boot_1)?;
+    std::fs::create_dir_all(&runtime_boot_2)?;
+
+    let bin_path = env!("CARGO_BIN_EXE_isolinear-agent");
+    let shell_nix_file = ws_dir.join("shell.nix");
+
+    // Boot 1: Stage an environment synthesis proposal using default paths (no ISOLINEAR_* overrides)
+    let synth_prompt = format!(
+        "Computer, spin up a holodeck with jq and rg in {}",
+        ws_dir.display()
+    );
+    let stage_out = tokio::process::Command::new(bin_path)
+        .args(["run", "--heuristic-only", "--prompt", &synth_prompt])
+        .env("HOME", &fake_home)
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("ISOLINEAR_PROPOSAL_DIR")
+        .env_remove("ISOLINEAR_SESSION_FILE")
+        .env("XDG_RUNTIME_DIR", &runtime_boot_1)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(stage_out.status.success());
+
+    // Verify state files were created under $HOME/.local/state/isolinear (persisted by impermanence)
+    let state_dir = fake_home.join(".local/state/isolinear");
+    assert!(
+        state_dir.join("session.json").is_file(),
+        "Expected session.json in ~/.local/state/isolinear"
+    );
+    assert!(
+        state_dir.join("proposals/latest.json").is_file(),
+        "Expected proposals/latest.json in ~/.local/state/isolinear"
+    );
+
+    // Simulate a reboot: completely wipe Boot 1's XDG_RUNTIME_DIR tmpfs!
+    std::fs::remove_dir_all(&runtime_boot_1)?;
+
+    // Boot 2: Operator says "Computer, engage" after reboot -> agent remembers session & proposal!
+    let engage_out = tokio::process::Command::new(bin_path)
+        .args(["run", "--heuristic-only", "--prompt", "Computer, engage"])
+        .env("HOME", &fake_home)
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("ISOLINEAR_PROPOSAL_DIR")
+        .env_remove("ISOLINEAR_SESSION_FILE")
+        .env("XDG_RUNTIME_DIR", &runtime_boot_2)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(engage_out.status.success());
+    let engage_stdout = String::from_utf8_lossy(&engage_out.stdout);
+    assert!(
+        engage_stdout.contains("Synthesized Environment Persisted: `SAVED`"),
+        "Expected 'Computer, engage' to succeed after simulated reboot, got:\n{engage_stdout}"
+    );
+    assert!(shell_nix_file.is_file());
+
+    // Simulate another reboot before undoing!
+    std::fs::remove_dir_all(&runtime_boot_2)?;
+    let runtime_boot_3 = tmp.path().join("run_boot_3");
+    std::fs::create_dir_all(&runtime_boot_3)?;
+
+    // Boot 3: Operator says "Computer, undo that" -> Execution Ledger in ~/.local/state/isolinear/proposals/ledger reverses it!
+    let undo_out = tokio::process::Command::new(bin_path)
+        .args(["run", "--heuristic-only", "--prompt", "Computer, undo that"])
+        .env("HOME", &fake_home)
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("ISOLINEAR_PROPOSAL_DIR")
+        .env_remove("ISOLINEAR_SESSION_FILE")
+        .env("XDG_RUNTIME_DIR", &runtime_boot_3)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(undo_out.status.success());
+    let undo_stdout = String::from_utf8_lossy(&undo_out.stdout);
+    assert!(
+        undo_stdout.contains("Time-Travel Rollback: `REVERTED`"),
+        "Expected 'Computer, undo that' to succeed after simulated reboot, got:\n{undo_stdout}"
+    );
+    assert!(!shell_nix_file.exists());
+
+    Ok(())
+}

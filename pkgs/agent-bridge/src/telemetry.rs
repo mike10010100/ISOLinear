@@ -188,13 +188,24 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
         }
     }
 
-    // 5. Query Yellow Alert posture from live systemd units + Universal Memory timeline
-    let live_units = mcp
+    // 5. Query Yellow Alert posture from live systemd units (user + system scopes) + Universal Memory timeline
+    let mut live_units = mcp
         .call_tool("systemd_list_units", serde_json::json!({ "scope": "user" }))
         .await
         .ok()
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
+    if let Some(sys_units) = mcp
+        .call_tool(
+            "systemd_list_units",
+            serde_json::json!({ "scope": "system" }),
+        )
+        .await
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+    {
+        live_units.extend(sys_units);
+    }
 
     let timeline_events = mcp
         .call_tool("timeline_query", serde_json::json!({ "limit": 20 }))

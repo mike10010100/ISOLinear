@@ -1,9 +1,14 @@
 //! `isolinear-agent`: CLI bridge for the Ambient HUD.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::all)]
+#![deny(clippy::pedantic)]
+#![deny(clippy::nursery)]
 #![deny(clippy::unwrap_used)]
 #![deny(clippy::expect_used)]
 #![deny(clippy::panic)]
+#![allow(clippy::module_name_repetitions)]
+#![allow(clippy::missing_errors_doc)]
 
 use agent_bridge::{
     execute_approved_proposal,
@@ -15,7 +20,7 @@ use clap::{Parser, Subcommand};
 use std::io::Write;
 
 #[derive(Parser, Debug)]
-#[command(name = "isolinear-agent")]
+#[command(name = "isolinear-agent", author, version)]
 #[command(about = "ISOLinear Ambient HUD Agent Orchestrator & MCP Client")]
 struct Cli {
     #[command(subcommand)]
@@ -30,11 +35,11 @@ enum Commands {
         #[arg(short, long)]
         prompt: String,
 
-        /// Optional LLM API endpoint URL (e.g. http://127.0.0.1:11434).
+        /// Optional LLM API endpoint URL (e.g. `<http://127.0.0.1:11434>`).
         #[arg(long)]
         api_url: Option<String>,
 
-        /// Optional LLM model name (e.g. qwen2.5-coder:latest, llama3.2).
+        /// Optional LLM model name (e.g. `qwen2.5-coder:latest`, `llama3.2`).
         #[arg(long)]
         model: Option<String>,
 
@@ -42,7 +47,7 @@ enum Commands {
         #[arg(long)]
         heuristic_only: bool,
     },
-    /// Checks connectivity to the LLM backend (Ollama / OpenAI).
+    /// Checks connectivity to the LLM backend (Ollama / `OpenAI`).
     LlmStatus,
     /// Queries real-time compact system telemetry for the HUD header.
     Telemetry,
@@ -52,7 +57,7 @@ enum Commands {
     Ping,
     /// Triggers toggle speech capture, transcription, and submission to the Ambient HUD.
     Voice {
-        /// Optional maximum recording duration in seconds (defaults to ISOLINEAR_VOICE_DURATION_SECS or 15).
+        /// Optional maximum recording duration in seconds (defaults to `ISOLINEAR_VOICE_DURATION_SECS` or 15).
         #[arg(short, long)]
         duration: Option<u32>,
 
@@ -84,7 +89,7 @@ enum Commands {
     },
     /// Applies an interactive action card confirmed by the operator in the HUD.
     Apply {
-        /// The action identifier (e.g. "apply_system_change", "apply_git_patch", "engage", "undo").
+        /// The action identifier (e.g. "`apply_system_change`", "`apply_git_patch`", "engage", "undo").
         #[arg(short, long)]
         action: String,
 
@@ -306,8 +311,7 @@ async fn main() -> Result<()> {
                             let dur = ev
                                 .get("duration_ms")
                                 .and_then(serde_json::Value::as_u64)
-                                .map(|d| format!("{d}ms"))
-                                .unwrap_or_else(|| "-".to_string());
+                                .map_or_else(|| "-".to_string(), |d| format!("{d}ms"));
                             let source = ev
                                 .get("source")
                                 .and_then(serde_json::Value::as_str)
@@ -374,8 +378,7 @@ async fn main() -> Result<()> {
                 .unwrap_or("shell");
             let working_dir = cwd.unwrap_or_else(|| {
                 std::env::current_dir()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|_| ".".to_string())
+                    .map_or_else(|_| ".".to_string(), |p| p.to_string_lossy().to_string())
             });
 
             let mut payload = serde_json::json!({

@@ -8,7 +8,7 @@ use crate::dbus::{SystemdScope, UnitSummary};
 use crate::timeline::{format_iso_timestamp, now_epoch_secs, TimelineEntry, TimelineStore};
 use crate::tools::ToolRegistry;
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -68,6 +68,26 @@ pub fn process_unit_snapshot<S: std::hash::BuildHasher>(
     known_failed: &mut HashSet<String, S>,
     recent_logs: Option<&[String]>,
 ) -> usize {
+    process_unit_snapshot_with_log_map::<S, std::collections::hash_map::RandomState>(
+        timeline,
+        scope,
+        units,
+        known_failed,
+        recent_logs,
+        None,
+    )
+}
+
+/// Processes a snapshot of systemd units for a given scope using an optional per-unit log map,
+/// ensuring multiple simultaneously failing units each retain their own diagnostic journal logs.
+pub fn process_unit_snapshot_with_log_map<S: std::hash::BuildHasher, M: std::hash::BuildHasher>(
+    timeline: &TimelineStore,
+    scope: SystemdScope,
+    units: &[UnitSummary],
+    known_failed: &mut HashSet<String, S>,
+    fallback_logs: Option<&[String]>,
+    per_unit_logs: Option<&HashMap<String, Vec<String>, M>>,
+) -> usize {
     let scope_str = match scope {
         SystemdScope::System => "system",
         SystemdScope::User => "user",
@@ -82,7 +102,11 @@ pub fn process_unit_snapshot<S: std::hash::BuildHasher>(
             current_failed_keys.insert(key.clone());
             if known_failed.insert(key) {
                 let now = now_epoch_secs();
-                let log_excerpt = recent_logs.map_or_else(
+                let unit_specific_logs = per_unit_logs
+                    .and_then(|m| m.get(&unit.name))
+                    .map(Vec::as_slice)
+                    .or(fallback_logs);
+                let log_excerpt = unit_specific_logs.map_or_else(
                     || {
                         format!(
                             "Unit {} entered failed state ({})",
@@ -186,27 +210,27 @@ pub async fn scan_and_record_failed_units<S: std::hash::BuildHasher>(
             SystemdScope::User => "user",
         };
         if let Ok(units) = registry.systemd().list_units(scope).await {
-            // Check if any newly failed unit needs journal logs fetched before snapshot processing
-            let mut unit_logs: Option<Vec<String>> = None;
+            // Fetch distinct journal logs for each newly failed unit in this scope
+            let mut per_unit_logs: HashMap<String, Vec<String>> = HashMap::new();
             for u in &units {
                 if u.active_state == "failed" {
                     let key = format!("{scope_str}:{}", u.name);
                     if !known_failed.contains(&key) {
                         if let Ok(logs) = registry.systemd().get_unit_logs(scope, &u.name, 15).await
                         {
-                            unit_logs = Some(logs);
-                            break;
+                            per_unit_logs.insert(u.name.clone(), logs);
                         }
                     }
                 }
             }
 
-            recorded += process_unit_snapshot(
+            recorded += process_unit_snapshot_with_log_map(
                 registry.timeline(),
                 scope,
                 &units,
                 known_failed,
-                unit_logs.as_deref(),
+                None,
+                Some(&per_unit_logs),
             );
         }
     }
@@ -341,6 +365,82 @@ mod tests {
             None,
         );
         assert_eq!(count4, 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_multi_unit_failure_isolates_per_unit_logs(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let store = TimelineStore::open_in_memory()?;
+        let mut known_failed = HashSet::new();
+
+        let units = vec![
+            UnitSummary {
+                name: "nginx.service".to_string(),
+                description: "Nginx Web Server".to_string(),
+                load_state: "loaded".to_string(),
+                active_state: "failed".to_string(),
+                sub_state: "failed".to_string(),
+                unit_path: "/org/freedesktop/systemd1/unit/nginx_2eservice".to_string(),
+            },
+            UnitSummary {
+                name: "redis.service".to_string(),
+                description: "Redis In-Memory Store".to_string(),
+                load_state: "loaded".to_string(),
+                active_state: "failed".to_string(),
+                sub_state: "oom-kill".to_string(),
+                unit_path: "/org/freedesktop/systemd1/unit/redis_2eservice".to_string(),
+            },
+        ];
+
+        let mut log_map = HashMap::new();
+        log_map.insert(
+            "nginx.service".to_string(),
+            vec!["nginx: bind() to 0.0.0.0:80 failed (address already in use)".to_string()],
+        );
+        log_map.insert(
+            "redis.service".to_string(),
+            vec!["redis-server: Out of memory: Killed process 9123".to_string()],
+        );
+
+        let recorded = process_unit_snapshot_with_log_map(
+            &store,
+            SystemdScope::System,
+            &units,
+            &mut known_failed,
+            None,
+            Some(&log_map),
+        );
+        assert_eq!(recorded, 2);
+
+        let events = store.query_events(&TimelineFilter {
+            only_errors: true,
+            ..Default::default()
+        })?;
+        assert_eq!(events.len(), 2);
+
+        let nginx_ev = events
+            .iter()
+            .find(|e| e.action == "systemd_unit_failed:nginx.service")
+            .ok_or("missing nginx event")?;
+        let redis_ev = events
+            .iter()
+            .find(|e| e.action == "systemd_unit_failed:redis.service")
+            .ok_or("missing redis event")?;
+
+        assert!(nginx_ev.details["hypothesis"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Socket bind conflict"));
+        assert!(redis_ev.details["hypothesis"]
+            .as_str()
+            .unwrap_or("")
+            .contains("OOM killer"));
+        assert!(!redis_ev.details["output"]
+            .as_str()
+            .unwrap_or("")
+            .contains("nginx"));
 
         Ok(())
     }

@@ -27,7 +27,7 @@ pub struct SandboxProfilesConfig {
     pub profiles: HashMap<String, ProfileConfig>,
 }
 
-fn default_profile_timeout() -> u64 {
+const fn default_profile_timeout() -> u64 {
     120
 }
 
@@ -68,8 +68,8 @@ mod tests {
     use tempfile::NamedTempFile;
 
     #[test]
-    fn test_load_profile_from_file() {
-        let mut file = NamedTempFile::new().unwrap();
+    fn test_load_profile_from_file() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let mut file = NamedTempFile::new()?;
         let content = r#"{
             "dev": {
                 "network": true,
@@ -77,20 +77,21 @@ mod tests {
                 "allowed_directories": ["/tmp/work"]
             }
         }"#;
-        file.write_all(content.as_bytes()).unwrap();
+        file.write_all(content.as_bytes())?;
 
-        let profile = load_profile_from_file(file.path(), "dev").unwrap();
+        let profile = load_profile_from_file(file.path(), "dev")?;
         assert!(profile.network);
         assert_eq!(profile.timeout_secs, 300);
         assert_eq!(profile.allowed_directories, vec!["/tmp/work"]);
 
         let missing = load_profile_from_file(file.path(), "nonexistent");
         assert!(missing.is_err());
+        Ok(())
     }
 
     #[test]
-    fn test_load_nixos_camel_case_profile() {
-        let mut file = NamedTempFile::new().unwrap();
+    fn test_load_nixos_camel_case_profile() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let mut file = NamedTempFile::new()?;
         let content = r#"{
             "dev": {
                 "network": true,
@@ -98,11 +99,12 @@ mod tests {
                 "allowedDirectories": ["/tmp"]
             }
         }"#;
-        file.write_all(content.as_bytes()).unwrap();
+        file.write_all(content.as_bytes())?;
 
-        let profile = load_profile_from_file(file.path(), "dev").unwrap();
+        let profile = load_profile_from_file(file.path(), "dev")?;
         assert!(profile.network);
         assert_eq!(profile.timeout_secs, 300);
         assert_eq!(profile.allowed_directories, vec!["/tmp"]);
+        Ok(())
     }
 }

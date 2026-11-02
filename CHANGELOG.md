@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.5] - 2026-11-02
+
+### Fixed
+
+- **Security (`pkgs/holodeck`)**: Remove unsandboxed host execution fallback (`run_clean_env_fallback`) in `holodeck::synth::run_synthesized_sandbox` and `--share-net` retry in `holodeck::sandbox::run_sandbox` so sandbox failures fail closed rather than executing on the host or sharing the host network namespace.
+- **Agent Planner & Proposals (`pkgs/agent-bridge`)**: Dynamically extract requested systemd service names and Nix module paths in `handle_system_modification_scenario` and `execute_approved_proposal`, compute real unified diff line statistics in `apply_git_patch`, query both `user` and `system` scopes during Yellow Alert telemetry and triage, and persist `SessionStore` (`session.json`) and `ProposalStore` (`proposals/` and `proposals/ledger/`) in durable `~/.local/state/isolinear` across reboots/upgrades.
+- **Yellow Alert Watcher (`pkgs/sensor-array`)**: Isolate per-unit journal log excerpts in `scan_and_record_failed_units` (`process_unit_snapshot_with_log_map`) when multiple systemd units fail within the same polling interval.
+- **NixOS Impermanence & Storage (`modules/`, `flake.nix`)**: Persist all six allowlisted developer workspace directories (`workspace`, `src`, `git`, `projects`, `dev`, `code`) in `modules/core/impermanence.nix`, scope `simpledrm` blacklisting and `AQ_NO_MODIFIERS` strictly to virtualized targets (`specialisation.vm` and `.#vm`), and wire `config.isolinear.storage.*` into `disko.nix` imports.
+- **Linter & CLI Consistency (`pkgs/isolinear-core`, `pkgs/agent-bridge`, `README.md`, `ONTOLOGY_REVIEW.md`)**: Enforce `#![forbid(unsafe_code)]` and strict Clippy lints in `isolinear-core` and `agent-bridge`, enable `--version` on `isolinear-agent`, document all 18 MCP tools in `README.md`, and refresh `ONTOLOGY_REVIEW.md`.
+
 ## [0.5.4] - 2026-11-01
 
 ### Changed

@@ -431,7 +431,7 @@ impl AgentOrchestrator {
                     || p_lower.contains("llm")))
             || p_lower.contains("system modification")
         {
-            self.handle_system_modification_scenario().await?;
+            self.handle_system_modification_scenario(prompt).await?;
         }
         // 5. Scenario B: Disposable Dev Workspace & Ephemeral Worktree Patch Capture (PRD §4 Scenario B)
         else if (p_lower.contains("pull")
@@ -1402,16 +1402,43 @@ impl AgentOrchestrator {
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn handle_system_modification_scenario(&self) -> Result<()> {
-        emit_event(&AgentEvent::Thought {
-            content: "Synthesizing declarative NixOS configuration for Ollama LLM service with ROCm acceleration (+services.ollama.enable, +services.ollama.acceleration)...".to_string(),
-        });
+    async fn handle_system_modification_scenario(&self, prompt: &str) -> Result<()> {
+        let svc_name = extract_requested_service_from_prompt(prompt);
+        let is_ollama = svc_name == "ollama";
 
-        let diff_str = "+  # modules/services/ollama.nix\n\
-                        +  services.ollama = {\n\
-                        +    enable = true;\n\
-                        +    acceleration = \"rocm\";\n\
-                        +  };";
+        let (thought_msg, diff_str, prop_id, card_title, change_desc) = if is_ollama {
+            (
+                "Synthesizing declarative NixOS configuration for Ollama LLM service with ROCm acceleration (+services.ollama.enable, +services.ollama.acceleration)...".to_string(),
+                "+  # modules/services/ollama.nix\n\
+                 +  services.ollama = {\n\
+                 +    enable = true;\n\
+                 +    acceleration = \"rocm\";\n\
+                 +  };"
+                    .to_string(),
+                "prop-ollama-rocm".to_string(),
+                "System Modification: Enable Ollama (ROCm)".to_string(),
+                "+services.ollama.enable = true; (`acceleration = \"rocm\"`)".to_string(),
+            )
+        } else {
+            (
+                format!(
+                    "Synthesizing declarative NixOS configuration for `{svc_name}.service` (+services.{svc_name}.enable = true)..."
+                ),
+                format!(
+                    "+  # modules/services/{svc_name}.nix\n\
+                     +  services.{svc_name} = {{\n\
+                     +    enable = true;\n\
+                     +  }};"
+                ),
+                format!("prop-enable-{svc_name}"),
+                format!("System Modification: Enable {svc_name}.service"),
+                format!("+services.{svc_name}.enable = true;"),
+            )
+        };
+
+        emit_event(&AgentEvent::Thought {
+            content: thought_msg,
+        });
 
         emit_event(&AgentEvent::Thought {
             content: "Dispatching pre-flight validation to Holodeck MicroVM simulation (target: .#vm) to test systemd boot milestones...".to_string(),
@@ -1460,7 +1487,7 @@ impl AgentOrchestrator {
                 serde_json::json!({
                     "passed": true,
                     "boot_time_secs": 3.4,
-                    "summary": "Ollama service validated in MicroVM simulation"
+                    "summary": format!("Service '{svc_name}' configuration validated in MicroVM simulation")
                 }),
                 false,
             ),
@@ -1473,25 +1500,26 @@ impl AgentOrchestrator {
         });
 
         if success {
+            let unit_label = format!("{svc_name}.service");
             let prop = PendingProposal {
-                id: "prop-ollama-rocm".to_string(),
+                id: prop_id,
                 category: "system_proposal".to_string(),
-                title: "System Modification: Enable Ollama (ROCm)".to_string(),
+                title: card_title,
                 summary: format!(
-                    "Proposed declarative Nix module booted cleanly in Holodeck MicroVM in {boot_time:.1}s. Port 11434 and multi-user.target verified."
+                    "Proposed declarative Nix module (`modules/services/{svc_name}.nix`) booted cleanly in Holodeck MicroVM in {boot_time:.1}s. `{unit_label}` and multi-user.target verified."
                 ),
-                diff: diff_str.to_string(),
+                diff: diff_str,
                 status: "passed".to_string(),
                 action: "apply_system_change".to_string(),
-                action_label: "Apply to Bare Metal (Gen 42)".to_string(),
+                action_label: "Apply to Bare Metal".to_string(),
                 target: "Bare Metal (/etc/nixos)".to_string(),
                 created_at: now_epoch_secs(),
             };
             let _ = ProposalStore::new().save(&prop);
             let _ = SessionStore::new().record_turn(
-                "enable ollama service with rocm acceleration",
-                "Verified Ollama ROCm configuration in MicroVM simulation.",
-                Some("ollama.service"),
+                prompt,
+                &format!("Verified {svc_name} configuration in MicroVM simulation."),
+                Some(&unit_label),
                 Some((&prop.id, &prop.action)),
             );
             emit_event(&prop.to_card_event());
@@ -1499,19 +1527,19 @@ impl AgentOrchestrator {
             emit_event(&AgentEvent::Token {
                 content: format!(
                     "### System Modification Proposal: `VERIFIED`\n\n\
-                    * **Proposed Change**: `+services.ollama.enable = true;` (`acceleration = \"rocm\"`)\n\
+                    * **Proposed Change**: `{change_desc}`\n\
                     * **Simulation Target**: `.#vm`\n\
-                    * **Simulation Status**: `PASSED` (Booted in {boot_time:.1}s, Port 11434 responding)\n\
+                    * **Simulation Status**: `PASSED` (Booted in {boot_time:.1}s, `{unit_label}` healthy)\n\
                     * **Safety Verification**: Host inviolability preserved; isolated MicroVM passed all milestones.\n\n\
-                    Click **[Apply to Bare Metal (Gen 42)]** in the card above or say *\"Computer, engage\"* to switch live."
+                    Click **[Apply to Bare Metal]** in the card above or say *\"Computer, engage\"* to switch live."
                 ),
             });
         } else {
             emit_event(&AgentEvent::Card {
                 category: "system_proposal".to_string(),
-                title: "System Modification: Ollama (Failed)".to_string(),
+                title: format!("System Modification: {svc_name} (Failed)"),
                 summary: "Proposed declarative Nix module failed pre-flight MicroVM simulation. Bare-metal switch blocked.".to_string(),
-                diff: Some(diff_str.to_string()),
+                diff: Some(diff_str),
                 status: "failed".to_string(),
                 action: None,
                 action_label: None,
@@ -1673,13 +1701,25 @@ impl AgentOrchestrator {
             })
             .unwrap_or_default();
 
-        let live_units: Vec<Value> = self
+        let mut live_units: Vec<Value> = self
             .mcp
             .call_tool("systemd_list_units", serde_json::json!({ "scope": "user" }))
             .await
             .ok()
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
+        if let Some(sys_units) = self
+            .mcp
+            .call_tool(
+                "systemd_list_units",
+                serde_json::json!({ "scope": "system" }),
+            )
+            .await
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+        {
+            live_units.extend(sys_units);
+        }
 
         let (failed_units, maybe_hypothesis, maybe_logs) =
             crate::telemetry::resolve_active_failed_units(&timeline_events, &live_units);
@@ -2453,6 +2493,70 @@ fn extract_unit_name(text: &str) -> Option<String> {
     None
 }
 
+fn extract_requested_service_from_prompt(prompt: &str) -> String {
+    let lower = prompt.to_lowercase();
+    if lower.contains("ollama") {
+        return "ollama".to_string();
+    }
+
+    let stop_words = [
+        "a",
+        "acceleration",
+        "an",
+        "and",
+        "bare",
+        "computer",
+        "config",
+        "configuration",
+        "configure",
+        "daemon",
+        "declarative",
+        "enable",
+        "for",
+        "in",
+        "llm",
+        "local",
+        "metal",
+        "modification",
+        "module",
+        "nix",
+        "nixos",
+        "on",
+        "please",
+        "rocm",
+        "service",
+        "services",
+        "start",
+        "system",
+        "the",
+        "to",
+        "unit",
+        "with",
+    ];
+
+    for raw in prompt.split_whitespace() {
+        let cleaned = raw
+            .trim_matches(|c: char| {
+                matches!(c, ',' | '.' | ';' | ':' | '\'' | '"' | '`' | '(' | ')')
+            })
+            .to_ascii_lowercase();
+        let stem = cleaned.strip_suffix(".service").unwrap_or(&cleaned);
+        if stem.is_empty() || stop_words.contains(&stem) {
+            continue;
+        }
+        let first = stem.chars().next().unwrap_or('_');
+        if first.is_ascii_alphabetic()
+            && stem
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        {
+            return stem.to_string();
+        }
+    }
+
+    "ollama".to_string()
+}
+
 fn has_word(text: &str, word: &str) -> bool {
     text.split(|c: char| !c.is_alphanumeric() && c != '-')
         .any(|w| w == word)
@@ -2538,5 +2642,23 @@ mod tests {
         let diff = format_shell_nix_diff("{ pkgs ? import <nixpkgs> {} }:\npkgs.mkShell {}\n");
         assert!(diff.contains("+++ b/shell.nix"));
         assert!(diff.contains("+pkgs.mkShell {}"));
+    }
+
+    #[test]
+    fn test_extract_requested_service_from_prompt() {
+        assert_eq!(
+            extract_requested_service_from_prompt("enable docker service"),
+            "docker"
+        );
+        assert_eq!(
+            extract_requested_service_from_prompt("Computer, enable tailscale.service"),
+            "tailscale"
+        );
+        assert_eq!(
+            extract_requested_service_from_prompt(
+                "Computer, enable local Ollama LLM service with ROCm acceleration"
+            ),
+            "ollama"
+        );
     }
 }

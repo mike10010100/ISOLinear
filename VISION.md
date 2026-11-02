@@ -48,7 +48,7 @@ From these failure modes, ISOLinear derives four non-negotiable architectural ax
 | :--- | :--- | :--- |
 | **Axiom I: Pure-Functional Host** | *Mutable state is a liability; the OS must be a pure function of declarative source code.* | NixOS Flake ($\text{Flake}(\text{inputs}) \to \text{Generation}_N$), Disko LUKS2/Btrfs, Stage-1 Initrd ephemeral root wipe (`erase-root.service`), and opt-in `/persist` bind-mounts. |
 | **Axiom II: Speculative Quarantine** | *Untrusted code and unverified OS changes must execute in zero-trust sandboxes before touching reality.* | **The Holodeck**: Rootless Bubblewrap (`--unshare-all`) containers, detached Git worktrees (`EphemeralWorktree`), and headless QEMU MicroVMs (`holodeck test-vm`). |
-| **Axiom III: Typed Telemetry Bus** | *OS introspection and control must occur over strongly-typed RPC schemas, never fragile CLI scraping.* | **The Sensor Array**: Pure safe-Rust daemon exposing 17+ Model Context Protocol (MCP) tools backed by native `zbus` D-Bus proxies and Wayland IPC sockets. |
+| **Axiom III: Typed Telemetry Bus** | *OS introspection and control must occur over strongly-typed RPC schemas, never fragile CLI scraping.* | **The Sensor Array**: Pure safe-Rust daemon exposing 18 Model Context Protocol (MCP) tools backed by native `zbus` D-Bus proxies and Wayland IPC sockets. |
 | **Axiom IV: Ambient Symbiosis & Memory** | *The interface must be an ambient compositor layer backed by an omniscient local black-box recorder.* | **The Ambient HUD & Universal Memory**: Quickshell Wayland Layer-Shell overlay, multi-turn session memory, transactional approval cards, and SQLite FTS5 `timeline.db`. |
 
 ---

@@ -41,16 +41,14 @@ in
   # remains tty0 (the physical/virtual display). In the Linux kernel, the LAST
   # console= argument becomes /dev/console and receives interactive initrd
   # prompts (such as the LUKS passphrase). Listing tty0 last ensures the prompt
-  # is visible on the screen, while ttyS0 still receives kernel logs and spawns
-  # serial-getty@ttyS0.
-  #
-  # Additionally, blacklist simpledrm initcall so virtio_gpu in virtualized
-  # environments (QEMU / KVM with OVMF) claims /dev/dri/card0 instead of being
-  # displaced by simpledrm, preventing black screens under Wayland/KMS.
+  # Listing tty0 last ensures the prompt is visible on the screen, while ttyS0
+  # still receives kernel logs and spawns serial-getty@ttyS0.
+  # Note: QEMU/KVM guests blacklist simpledrm via specialisation.vm / .#vm so
+  # virtio_gpu claims /dev/dri/card0, while bare metal preserves simpledrm for
+  # early initrd LUKS passphrase entry.
   boot.kernelParams = [
     "console=ttyS0,115200"
     "console=tty0"
-    "initcall_blacklist=simpledrm_platform_driver_init"
   ];
 
   # --- Nix daemon ----------------------------------------------------------
