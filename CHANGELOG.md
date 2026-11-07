@@ -1,3 +1,11 @@
+## [0.5.7] - 2026-11-07
+
+### Dependencies
+
+- Bump `rusqlite` from 0.40.2 to 0.41.1.
+
+---
+
 # Changelog
 
 All notable changes to this project will be documented in this file.
