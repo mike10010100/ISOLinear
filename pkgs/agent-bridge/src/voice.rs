@@ -12,10 +12,11 @@ use crate::error::{AgentError, Result};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-/// Configuration for the voice pipeline.
+/// Configuration for the push-to-talk voice pipeline (`SUPER + C`).
 #[derive(Debug, Clone)]
 pub struct VoiceConfig {
-    /// Hotkey / wake-word label (defaults to "Computer").
+    /// Display label for the push-to-talk voice trigger (defaults to `"computer"`).
+    /// Note: `ISOLinear` uses hotkey push-to-talk (`SUPER + C`), not continuous acoustic wake-word detection.
     pub wake_word: String,
     /// Maximum recording duration in seconds when listening for commands (default: 15s).
     pub max_record_seconds: u32,
@@ -182,8 +183,22 @@ pub async fn trigger_voice_command(config: &VoiceConfig) -> Result<()> {
                     // Stopped early via toggle (SIGINT)
                 }
                 () = tokio::time::sleep(max_dur) => {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
+                    // Send SIGINT first so pw-record flushes and finalizes the WAV header cleanly
+                    if let Some(pid) = child.id() {
+                        let _ = Command::new("kill")
+                            .args(["-INT", &pid.to_string()])
+                            .status()
+                            .await;
+                    }
+                    let graceful = tokio::time::timeout(
+                        tokio::time::Duration::from_secs(1),
+                        child.wait(),
+                    )
+                    .await;
+                    if graceful.is_err() {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                    }
                 }
             }
 

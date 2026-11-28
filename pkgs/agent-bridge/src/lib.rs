@@ -26,7 +26,7 @@ pub mod voice;
 
 pub use error::{AgentError, Result};
 pub use llm::{ChatMessage, LlmClient, LlmConfig, LlmProvider, LlmToolCall, LlmTurnOutcome};
-pub use mcp_client::McpClient;
+pub use mcp_client::{McpClient, McpSession};
 pub use planner::{AgentEvent, AgentOrchestrator};
 pub use proposal::{
     apply_unified_diff_to_repo, execute_approved_proposal, reverse_unified_diff_in_repo,

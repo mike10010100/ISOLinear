@@ -11,6 +11,7 @@ use std::path::PathBuf;
 #[test]
 fn test_agent_event_card_serialization_roundtrip_system_proposal() {
     let card = AgentEvent::Card {
+        proposal_id: Some("prop-ollama-rocm".to_string()),
         category: "system_proposal".to_string(),
         title: "System Modification: Enable Ollama (ROCm)".to_string(),
         summary: "Proposed declarative Nix module booted cleanly in Holodeck MicroVM in 3.4s."
@@ -64,6 +65,7 @@ fn test_agent_event_card_serialization_roundtrip_system_proposal() {
 fn test_agent_event_card_serialization_roundtrip_diff_inspector() {
     let diff_content = "--- a/src/main.cpp\n+++ b/src/main.cpp\n@@ -42,7 +42,7 @@\n-    char* buffer = (char*)malloc(1024);\n+    std::vector<uint8_t> buffer(1024);";
     let card = AgentEvent::Card {
+        proposal_id: Some("prop-worktree-patch".to_string()),
         category: "diff_inspector".to_string(),
         title: "Disposable Dev Workspace: Patch Review".to_string(),
         summary: "Hermetic Bubblewrap container in throwaway Git worktree isolated memory leak."

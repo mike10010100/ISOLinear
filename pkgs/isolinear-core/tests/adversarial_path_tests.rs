@@ -417,3 +417,19 @@ fn test_adversarial_temp_path_and_error_classification() {
         );
     }
 }
+
+#[test]
+fn test_nix_store_and_other_user_home_rejected() {
+    for forbidden in [
+        "/nix",
+        "/nix/store",
+        "/home/another_user/git/project",
+        "/home/victim/workspace/app",
+    ] {
+        let res = validate_workspace_path(Path::new(forbidden));
+        assert!(
+            matches!(res, Err(IsolinearError::SecurityViolation(_))),
+            "Path '{forbidden}' must be rejected with SecurityViolation, got: {res:?}"
+        );
+    }
+}

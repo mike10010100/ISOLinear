@@ -117,8 +117,25 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
     let mut audio_muted = None;
     let mut active_workspace = None;
 
+    // Reuse a single persistent Unix socket connection & MCP handshake across all 7 telemetry calls
+    let Ok(mut session) = mcp.connect().await else {
+        return Ok(HudTelemetry {
+            network_state,
+            interface,
+            ip_address,
+            battery_percentage,
+            ac_online,
+            audio_volume,
+            audio_muted,
+            active_workspace,
+            alert_level: "nominal".to_string(),
+            failed_units: Vec::new(),
+            alert_summary: None,
+        });
+    };
+
     // 1. Query network status
-    if let Ok(net) = mcp
+    if let Ok(net) = session
         .call_tool("network_get_status", serde_json::json!({}))
         .await
     {
@@ -144,7 +161,7 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
     }
 
     // 2. Query power status
-    if let Ok(power) = mcp
+    if let Ok(power) = session
         .call_tool("power_get_status", serde_json::json!({}))
         .await
     {
@@ -163,7 +180,7 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
     }
 
     // 3. Query audio status
-    if let Ok(audio) = mcp
+    if let Ok(audio) = session
         .call_tool("audio_get_status", serde_json::json!({}))
         .await
     {
@@ -172,7 +189,7 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
     }
 
     // 4. Query active Hyprland workspace
-    if let Ok(ws_list) = mcp
+    if let Ok(ws_list) = session
         .call_tool("hyprland_get_workspaces", serde_json::json!({}))
         .await
     {
@@ -188,14 +205,14 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
         }
     }
 
-    // 5. Query Yellow Alert posture from live systemd units (user + system scopes) + Universal Memory timeline
-    let mut live_units = mcp
+    // 5. Query Yellow Alert posture from live systemd units (user + system scopes) + filtered Universal Memory events
+    let mut live_units = session
         .call_tool("systemd_list_units", serde_json::json!({ "scope": "user" }))
         .await
         .ok()
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
-    if let Some(sys_units) = mcp
+    if let Some(sys_units) = session
         .call_tool(
             "systemd_list_units",
             serde_json::json!({ "scope": "system" }),
@@ -207,8 +224,14 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
         live_units.extend(sys_units);
     }
 
-    let timeline_events = mcp
-        .call_tool("timeline_query", serde_json::json!({ "limit": 20 }))
+    let timeline_events = session
+        .call_tool(
+            "timeline_query",
+            serde_json::json!({
+                "event_types": ["service_failure", "service_recovery"],
+                "limit": 50
+            }),
+        )
         .await
         .ok()
         .and_then(|v| {

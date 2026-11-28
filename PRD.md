@@ -104,8 +104,8 @@ ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a slee
     * E.g., *"Set up my full-stack debugging environment"* -> creates a dedicated workspace, opens Neovim with the relevant project, splits a terminal with live server logs, and tiles a browser window pointed at `localhost:3000`.
 
 ### 3.5. Layer 5: Universal Memory & Audit Trail
-* **Local Event Store**: An encrypted, local SQLite + vector database logging key system interactions, git activities, terminal histories, and error occurrences.
-* **Contextual Recall**: When the user asks, *"Why did my build fail 20 minutes ago?"*, the agent queries the local timeline without needing the user to copy-paste terminal logs.
+* **Local Event Store**: A local SQLite WAL + FTS5 + BM25 database (protected at rest by Layer 1 LUKS2 full-disk encryption, bounded to 10,000 rows) logging auditable MCP actions, background systemd failures, failed shell commands, and transactional rollbacks.
+* **Contextual Recall**: When the user asks, *"Why did my build fail 20 minutes ago?"*, the agent queries the local timeline using Porter stemming and domain intent expansion without needing the user to copy-paste terminal logs.
 * **Privacy-First**: No system telemetry, user logs, or workspace context ever leaves the machine without explicit human consent.
 
 ---

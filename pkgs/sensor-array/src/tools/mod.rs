@@ -102,8 +102,11 @@ impl ToolRegistry {
         };
         let duration_ms = u64::try_from(start_time.elapsed().as_millis()).unwrap_or(u64::MAX);
 
-        // Auto-record tool execution into Universal Memory (skip timeline_query to avoid feedback loops)
-        if name != "timeline_query" {
+        // Auto-record only discrete auditable/mutating tool executions into Universal Memory.
+        // High-frequency read-only telemetry polls (`network_get_status`, `systemd_list_units`, etc.)
+        // and explicit timeline operations (`timeline_query`, `timeline_record_event`) are excluded
+        // so periodic HUD polling cannot flood `timeline.db` or evict real diagnostic alerts.
+        if is_audit_worthy_tool(name) {
             let status = match &res {
                 Ok(r) if r.is_error => "error",
                 Ok(_) => "success",
@@ -112,11 +115,11 @@ impl ToolRegistry {
             let details = match &res {
                 Ok(r) => json!({
                     "arguments": &args,
-                    "output": r.content.first().map(|c| &c.text),
+                    "output": r.content.first().map(|c| truncate_utf8(&c.text, 8192)),
                 }),
                 Err(e) => json!({
                     "arguments": &args,
-                    "error": e.to_string(),
+                    "error": truncate_utf8(&e.to_string(), 8192),
                 }),
             };
             let now = now_epoch_secs();
@@ -186,6 +189,12 @@ impl ToolRegistry {
             .get("name")
             .and_then(Value::as_str)
             .ok_or_else(|| SensorError::InvalidRequest("Missing 'name' argument".to_string()))?;
+
+        if !is_unit_allowed_for_restart(name) {
+            return Err(SensorError::InvalidRequest(format!(
+                "Unit '{name}' is blocked by restart safety policy (must be a valid non-critical .service, .socket, or .timer unit)"
+            )));
+        }
 
         let scope = match args.get("scope").and_then(Value::as_str) {
             Some("system") => SystemdScope::System,
@@ -404,11 +413,8 @@ impl ToolRegistry {
         let mut env = std::collections::HashMap::new();
         if let Some(env_obj) = args.get("env").and_then(Value::as_object) {
             for (k, v) in env_obj {
-                if !is_valid_env_key(k) {
-                    return Err(SensorError::InvalidRequest(format!(
-                        "Invalid environment variable name '{k}': must match [A-Za-z_][A-Za-z0-9_]*"
-                    )));
-                }
+                holodeck::sandbox::validate_env_key(k)
+                    .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
                 if let Some(val_str) = v.as_str() {
                     env.insert(k.clone(), val_str.to_string());
                 }
@@ -567,6 +573,17 @@ impl ToolRegistry {
     }
 
     async fn handle_timeline_query(&self, args: Value) -> Result<CallToolResult> {
+        let event_types = args
+            .get("event_types")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty());
+
         let filter = TimelineFilter {
             since_seconds_ago: args.get("since_seconds_ago").and_then(Value::as_u64),
             only_errors: args
@@ -577,6 +594,7 @@ impl ToolRegistry {
                 .get("event_type")
                 .and_then(Value::as_str)
                 .map(String::from),
+            event_types,
             action: args.get("action").and_then(Value::as_str).map(String::from),
             status: args.get("status").and_then(Value::as_str).map(String::from),
             search: args.get("search").and_then(Value::as_str).map(String::from),
@@ -648,13 +666,88 @@ impl ToolRegistry {
     }
 }
 
-fn is_valid_env_key(key: &str) -> bool {
-    let mut chars = key.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_alphabetic() || c == '_' => (),
-        _ => return false,
+/// Returns `true` if executing this MCP tool represents a discrete mutating or execution event
+/// that should be automatically recorded into Layer 5 Universal Memory (`timeline.db`).
+///
+/// High-frequency read-only telemetry polls (`network_get_status`, `power_get_status`,
+/// `audio_get_status`, `hyprland_get_*`, `systemd_list_units`, etc.) and explicit timeline
+/// operations (`timeline_query`, `timeline_record_event`) are excluded to prevent polling floods
+/// and duplicate records.
+#[must_use]
+pub fn is_audit_worthy_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "systemd_restart_unit"
+            | "audio_set_volume"
+            | "media_control"
+            | "hyprland_dispatch"
+            | "holodeck_exec"
+            | "holodeck_synthesize"
+            | "holodeck_test_vm"
+    )
+}
+
+/// Validates whether a systemd unit may be restarted via MCP `systemd_restart_unit`.
+///
+/// Enforces strict unit identifier syntax, limits restarts to `.service`, `.socket`, and `.timer`
+/// units, and blocks critical boot/session/security infrastructure units.
+#[must_use]
+pub fn is_unit_allowed_for_restart(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.starts_with('-') {
+        return false;
     }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@' | ':'))
+    {
+        return false;
+    }
+
+    let valid_suffix = std::path::Path::new(trimmed)
+        .extension()
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("service")
+                || ext.eq_ignore_ascii_case("socket")
+                || ext.eq_ignore_ascii_case("timer")
+        });
+    if !valid_suffix {
+        return false;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("user@") || lower.starts_with("systemd-cryptsetup@") {
+        return false;
+    }
+
+    let blocked = [
+        "dbus.service",
+        "dbus.socket",
+        "dbus-broker.service",
+        "systemd-logind.service",
+        "systemd-udevd.service",
+        "systemd-journald.service",
+        "systemd-journald.socket",
+        "systemd-networkd.service",
+        "polkit.service",
+        "greetd.service",
+        "display-manager.service",
+        "sshd.service",
+        "nix-daemon.service",
+        "nix-daemon.socket",
+    ];
+    !blocked.contains(&lower.as_str())
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}... [truncated]", &s[..end])
 }
 
 fn validate_workspace_path_str(ws: &str) -> Result<std::path::PathBuf> {
@@ -1003,7 +1096,12 @@ fn timeline_tools() -> Vec<Tool> {
                     },
                     "event_type": {
                         "type": "string",
-                        "description": "Filter by event category (e.g. 'tool_execution', 'user_prompt', 'service_event')"
+                        "description": "Filter by exact event category (e.g. 'tool_execution', 'user_prompt', 'service_failure')"
+                    },
+                    "event_types": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Filter by any of the specified event categories (e.g. ['service_failure', 'service_recovery'])"
                     },
                     "action": {
                         "type": "string",

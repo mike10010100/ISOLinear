@@ -74,6 +74,9 @@ pub struct TimelineEntry {
 
 pub mod semantic;
 
+/// Default maximum number of rows retained in Universal Memory (`timeline.db`) before pruning oldest rows.
+pub const MAX_TIMELINE_ROWS: usize = 10_000;
+
 /// Query filter options for retrieving timeline events.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TimelineFilter {
@@ -81,6 +84,9 @@ pub struct TimelineFilter {
     pub since_seconds_ago: Option<u64>,
     /// Filter by exact event type.
     pub event_type: Option<String>,
+    /// Filter by any of the specified event types (`event_type IN (...)`).
+    #[serde(default)]
+    pub event_types: Option<Vec<String>>,
     /// Filter by specific action or tool name.
     pub action: Option<String>,
     /// Filter by status (`success`, `error`, etc.).
@@ -275,13 +281,16 @@ impl TimelineStore {
     }
 
     /// Records an event into the timeline and returns the newly generated record ID.
+    ///
+    /// Automatically enforces the `MAX_TIMELINE_ROWS` retention ceiling so `timeline.db`
+    /// cannot grow unbounded over long-lived workstation sessions.
     pub fn record_event(&self, entry: &TimelineEntry) -> Result<i64> {
+        let details_str = serde_json::to_string(&entry.details)?;
+        let tags_str = entry.tags.join(",");
+
         let conn = self.conn.lock().map_err(|e| {
             SensorError::ServiceUnavailable(format!("Failed to acquire database lock: {e}"))
         })?;
-
-        let details_str = serde_json::to_string(&entry.details)?;
-        let tags_str = entry.tags.join(",");
 
         conn.execute(
             "INSERT INTO timeline_events (
@@ -302,22 +311,45 @@ impl TimelineStore {
             ),
         )?;
 
-        Ok(conn.last_insert_rowid())
+        let row_id = conn.last_insert_rowid();
+        let _ = Self::prune_excess_rows_inner(&conn, MAX_TIMELINE_ROWS);
+        drop(conn);
+        Ok(row_id)
     }
 
-    fn query_events_fts(
-        conn: &Connection,
-        filter: &TimelineFilter,
-        fts_query: &str,
-    ) -> Result<Vec<TimelineEntry>> {
-        let mut sql = String::from(
-            "SELECT e.id, e.timestamp, e.iso_timestamp, e.event_type, e.source, e.action, e.status, e.duration_ms, e.details, e.tags
-             FROM timeline_events_fts
-             JOIN timeline_events e ON e.id = timeline_events_fts.rowid
-             WHERE timeline_events_fts MATCH ?",
-        );
-        let mut params: Vec<Box<dyn ToSql>> = vec![Box::new(fts_query.to_string())];
+    /// Prunes the oldest events whenever total stored rows exceed `max_rows`.
+    /// Returns the number of deleted rows.
+    pub fn prune_excess_rows(&self, max_rows: usize) -> Result<usize> {
+        let conn = self.conn.lock().map_err(|e| {
+            SensorError::ServiceUnavailable(format!("Failed to acquire database lock: {e}"))
+        })?;
+        Self::prune_excess_rows_inner(&conn, max_rows)
+    }
 
+    fn prune_excess_rows_inner(conn: &Connection, max_rows: usize) -> Result<usize> {
+        let keep = i64::try_from(max_rows.max(1)).unwrap_or(i64::MAX);
+        let count: i64 =
+            conn.query_row("SELECT count(*) FROM timeline_events", [], |r| r.get(0))?;
+        if count <= keep {
+            return Ok(0);
+        }
+        let deleted = conn.execute(
+            "DELETE FROM timeline_events
+             WHERE id NOT IN (
+                 SELECT id FROM timeline_events
+                 ORDER BY timestamp DESC, id DESC
+                 LIMIT ?1
+             )",
+            [keep],
+        )?;
+        Ok(deleted)
+    }
+
+    fn append_common_filters(
+        sql: &mut String,
+        params: &mut Vec<Box<dyn ToSql>>,
+        filter: &TimelineFilter,
+    ) {
         if let Some(since_secs) = filter.since_seconds_ago {
             let current = now_epoch_secs();
             let min_ts = i64::try_from(current.saturating_sub(since_secs)).unwrap_or(0);
@@ -337,10 +369,38 @@ impl TimelineStore {
             params.push(Box::new(et.clone()));
         }
 
+        if let Some(ref ets) = filter.event_types {
+            let clean: Vec<&String> = ets.iter().filter(|s| !s.trim().is_empty()).collect();
+            if !clean.is_empty() {
+                let placeholders = vec!["?"; clean.len()].join(", ");
+                sql.push_str(" AND e.event_type IN (");
+                sql.push_str(&placeholders);
+                sql.push(')');
+                for et in clean {
+                    params.push(Box::new(et.clone()));
+                }
+            }
+        }
+
         if let Some(ref act) = filter.action {
             sql.push_str(" AND e.action = ?");
             params.push(Box::new(act.clone()));
         }
+    }
+
+    fn query_events_fts(
+        conn: &Connection,
+        filter: &TimelineFilter,
+        fts_query: &str,
+    ) -> Result<Vec<TimelineEntry>> {
+        let mut sql = String::from(
+            "SELECT e.id, e.timestamp, e.iso_timestamp, e.event_type, e.source, e.action, e.status, e.duration_ms, e.details, e.tags
+             FROM timeline_events_fts
+             JOIN timeline_events e ON e.id = timeline_events_fts.rowid
+             WHERE timeline_events_fts MATCH ?",
+        );
+        let mut params: Vec<Box<dyn ToSql>> = vec![Box::new(fts_query.to_string())];
+        Self::append_common_filters(&mut sql, &mut params, filter);
 
         sql.push_str(
             " ORDER BY bm25(timeline_events_fts, 5.0, 2.0, 1.0) ASC, e.timestamp DESC, e.id DESC LIMIT ?",
@@ -369,30 +429,7 @@ impl TimelineStore {
             Box::new(pattern.clone()),
             Box::new(pattern),
         ];
-
-        if let Some(since_secs) = filter.since_seconds_ago {
-            let current = now_epoch_secs();
-            let min_ts = i64::try_from(current.saturating_sub(since_secs)).unwrap_or(0);
-            sql.push_str(" AND e.timestamp >= ?");
-            params.push(Box::new(min_ts));
-        }
-
-        if filter.only_errors {
-            sql.push_str(" AND e.status = 'error'");
-        } else if let Some(ref st) = filter.status {
-            sql.push_str(" AND e.status = ?");
-            params.push(Box::new(st.clone()));
-        }
-
-        if let Some(ref et) = filter.event_type {
-            sql.push_str(" AND e.event_type = ?");
-            params.push(Box::new(et.clone()));
-        }
-
-        if let Some(ref act) = filter.action {
-            sql.push_str(" AND e.action = ?");
-            params.push(Box::new(act.clone()));
-        }
+        Self::append_common_filters(&mut sql, &mut params, filter);
 
         sql.push_str(" ORDER BY e.timestamp DESC, e.id DESC LIMIT ?");
         let limit = i64::from(filter.limit.unwrap_or(20).clamp(1, 100));
@@ -410,30 +447,7 @@ impl TimelineStore {
              WHERE 1=1",
         );
         let mut params: Vec<Box<dyn ToSql>> = Vec::new();
-
-        if let Some(since_secs) = filter.since_seconds_ago {
-            let current = now_epoch_secs();
-            let min_ts = i64::try_from(current.saturating_sub(since_secs)).unwrap_or(0);
-            sql.push_str(" AND e.timestamp >= ?");
-            params.push(Box::new(min_ts));
-        }
-
-        if filter.only_errors {
-            sql.push_str(" AND e.status = 'error'");
-        } else if let Some(ref st) = filter.status {
-            sql.push_str(" AND e.status = ?");
-            params.push(Box::new(st.clone()));
-        }
-
-        if let Some(ref et) = filter.event_type {
-            sql.push_str(" AND e.event_type = ?");
-            params.push(Box::new(et.clone()));
-        }
-
-        if let Some(ref act) = filter.action {
-            sql.push_str(" AND e.action = ?");
-            params.push(Box::new(act.clone()));
-        }
+        Self::append_common_filters(&mut sql, &mut params, filter);
 
         sql.push_str(" ORDER BY e.timestamp DESC, e.id DESC LIMIT ?");
         let limit = i64::from(filter.limit.unwrap_or(20).clamp(1, 100));

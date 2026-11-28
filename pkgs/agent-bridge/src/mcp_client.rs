@@ -47,6 +47,119 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Persistent, already-initialized MCP session over a single Unix domain socket.
+///
+/// Reuses one connection and handshake across bursts of tool calls (such as HUD telemetry polling).
+pub struct McpSession {
+    reader: BufReader<tokio::net::unix::OwnedReadHalf>,
+    writer: tokio::net::unix::OwnedWriteHalf,
+}
+
+impl McpSession {
+    /// Invokes an MCP tool call over the existing session.
+    pub async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value> {
+        let req_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
+        let request = JsonRpcRequest {
+            jsonrpc: "2.0",
+            id: req_id,
+            method: "tools/call",
+            params: serde_json::json!({
+                "name": name,
+                "arguments": arguments,
+            }),
+        };
+
+        let mut req_bytes = serde_json::to_vec(&request)?;
+        req_bytes.push(b'\n');
+
+        self.writer.write_all(&req_bytes).await?;
+        self.writer.flush().await?;
+
+        let mut line = String::new();
+        self.reader.read_line(&mut line).await?;
+
+        if line.trim().is_empty() {
+            return Err(AgentError::Mcp(
+                "Received empty response from sensor-array socket".to_string(),
+            ));
+        }
+
+        let resp: JsonRpcResponse = serde_json::from_str(&line)?;
+        if let Some(err) = resp.error {
+            return Err(AgentError::Mcp(err.message));
+        }
+
+        let result = resp
+            .result
+            .ok_or_else(|| AgentError::Mcp("Missing result in MCP response".to_string()))?;
+
+        let is_error = result
+            .get("isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let content_text = result
+            .get("content")
+            .and_then(|c| c.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|item| item.get("text"))
+            .and_then(|t| t.as_str());
+
+        if is_error {
+            let err_msg = content_text.unwrap_or("MCP tool execution failed");
+            return Err(AgentError::Mcp(err_msg.to_string()));
+        }
+
+        if let Some(text) = content_text {
+            if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                return Ok(parsed);
+            }
+            return Ok(Value::String(text.to_string()));
+        }
+
+        Ok(result)
+    }
+
+    /// Lists available tools exposed by `sensor-array` over the existing session.
+    pub async fn list_tools(&mut self) -> Result<Vec<Value>> {
+        let req_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
+        let request = JsonRpcRequest {
+            jsonrpc: "2.0",
+            id: req_id,
+            method: "tools/list",
+            params: serde_json::json!({}),
+        };
+
+        let mut req_bytes = serde_json::to_vec(&request)?;
+        req_bytes.push(b'\n');
+
+        self.writer.write_all(&req_bytes).await?;
+        self.writer.flush().await?;
+
+        let mut line = String::new();
+        self.reader.read_line(&mut line).await?;
+
+        if line.trim().is_empty() {
+            return Err(AgentError::Mcp(
+                "Received empty response from sensor-array socket".to_string(),
+            ));
+        }
+
+        let resp: JsonRpcResponse = serde_json::from_str(&line)?;
+        if let Some(err) = resp.error {
+            return Err(AgentError::Mcp(err.message));
+        }
+
+        let tools = resp
+            .result
+            .and_then(|r| r.get("tools").cloned())
+            .and_then(|t| t.as_array().cloned())
+            .unwrap_or_default();
+
+        Ok(tools)
+    }
+}
+
 impl McpClient {
     /// Discovers the sensor-array socket from the environment or default XDG runtime directory.
     #[must_use]
@@ -81,6 +194,12 @@ impl McpClient {
     #[must_use]
     pub fn is_available(&self) -> bool {
         self.socket_path.exists()
+    }
+
+    /// Opens a persistent MCP session and completes the `initialize` handshake once.
+    pub async fn connect(&self) -> Result<McpSession> {
+        let (reader, writer) = self.connect_and_handshake().await?;
+        Ok(McpSession { reader, writer })
     }
 
     async fn connect_and_handshake(
@@ -152,111 +271,14 @@ impl McpClient {
 
     /// Invokes an MCP tool call on the `sensor-array` daemon.
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value> {
-        let (mut reader, mut writer) = self.connect_and_handshake().await?;
-
-        let req_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
-        let request = JsonRpcRequest {
-            jsonrpc: "2.0",
-            id: req_id,
-            method: "tools/call",
-            params: serde_json::json!({
-                "name": name,
-                "arguments": arguments,
-            }),
-        };
-
-        let mut req_bytes = serde_json::to_vec(&request)?;
-        req_bytes.push(b'\n');
-
-        writer.write_all(&req_bytes).await?;
-        writer.flush().await?;
-
-        let mut line = String::new();
-        reader.read_line(&mut line).await?;
-
-        if line.trim().is_empty() {
-            return Err(AgentError::Mcp(
-                "Received empty response from sensor-array socket".to_string(),
-            ));
-        }
-
-        let resp: JsonRpcResponse = serde_json::from_str(&line)?;
-        if let Some(err) = resp.error {
-            return Err(AgentError::Mcp(err.message));
-        }
-
-        let result = resp
-            .result
-            .ok_or_else(|| AgentError::Mcp("Missing result in MCP response".to_string()))?;
-
-        let is_error = result
-            .get("isError")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        // Extract inner text from MCP tool result content array if present
-        let content_text = result
-            .get("content")
-            .and_then(|c| c.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|item| item.get("text"))
-            .and_then(|t| t.as_str());
-
-        if is_error {
-            let err_msg = content_text.unwrap_or("MCP tool execution failed");
-            return Err(AgentError::Mcp(err_msg.to_string()));
-        }
-
-        if let Some(text) = content_text {
-            // Try parsing the text content as JSON; fallback to raw string value
-            if let Ok(parsed) = serde_json::from_str::<Value>(text) {
-                return Ok(parsed);
-            }
-            return Ok(Value::String(text.to_string()));
-        }
-
-        Ok(result)
+        let mut session = self.connect().await?;
+        session.call_tool(name, arguments).await
     }
 
     /// Lists the available tools exposed by the `sensor-array` daemon.
     pub async fn list_tools(&self) -> Result<Vec<Value>> {
-        let (mut reader, mut writer) = self.connect_and_handshake().await?;
-
-        let req_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
-        let request = JsonRpcRequest {
-            jsonrpc: "2.0",
-            id: req_id,
-            method: "tools/list",
-            params: serde_json::json!({}),
-        };
-
-        let mut req_bytes = serde_json::to_vec(&request)?;
-        req_bytes.push(b'\n');
-
-        writer.write_all(&req_bytes).await?;
-        writer.flush().await?;
-
-        let mut line = String::new();
-        reader.read_line(&mut line).await?;
-
-        if line.trim().is_empty() {
-            return Err(AgentError::Mcp(
-                "Received empty response from sensor-array socket".to_string(),
-            ));
-        }
-
-        let resp: JsonRpcResponse = serde_json::from_str(&line)?;
-        if let Some(err) = resp.error {
-            return Err(AgentError::Mcp(err.message));
-        }
-
-        let tools = resp
-            .result
-            .and_then(|r| r.get("tools").cloned())
-            .and_then(|t| t.as_array().cloned())
-            .unwrap_or_default();
-
-        Ok(tools)
+        let mut session = self.connect().await?;
+        session.list_tools().await
     }
 }
 

@@ -232,6 +232,11 @@ impl HyprlandClient {
             )
         } else if let Some(cmd_arg) = trimmed.strip_prefix("exec ") {
             let arg = cmd_arg.trim();
+            if !is_allowed_hyprland_exec(arg) {
+                return Err(SensorError::InvalidRequest(format!(
+                    "Blocked Hyprland exec command '{arg}': only allowlisted desktop applications without shell metacharacters are permitted via hyprland_dispatch; use holodeck_exec for arbitrary command execution"
+                )));
+            }
             let escaped = escape_lua_string(arg);
             format!("j/dispatch hl.dsp.exec_cmd(\"{escaped}\")")
         } else if trimmed == "killactive" || trimmed == "close" {
@@ -266,6 +271,64 @@ impl HyprlandClient {
         } else {
             Ok(response)
         }
+    }
+}
+
+/// Validates an `exec <cmd>` argument for `hyprland_dispatch`.
+///
+/// Permits only explicitly allowlisted desktop launchers without shell breakout
+/// or arbitrary command execution (preserving Layer 2 Holodeck quarantine).
+#[must_use]
+pub fn is_allowed_hyprland_exec(cmd_arg: &str) -> bool {
+    let trimmed = cmd_arg.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return false;
+    }
+
+    // Reject shell metacharacters, command substitution, quotes, redirections, and control chars
+    if trimmed.chars().any(|c| {
+        matches!(
+            c,
+            ';' | '&' | '|' | '`' | '$' | '(' | ')' | '<' | '>' | '\\' | '\'' | '"' | '\n' | '\r'
+        ) || c.is_control()
+    }) {
+        return false;
+    }
+
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let Some(&program) = tokens.first() else {
+        return false;
+    };
+
+    // Require a bare application binary name (prevent arbitrary path execution like /tmp/evil)
+    if program.contains('/') {
+        return false;
+    }
+
+    let args = &tokens[1..];
+    match program {
+        "kitty" | "alacritty" | "foot" | "wezterm" => {
+            if args.is_empty() {
+                return true;
+            }
+            // Only permit launching allowlisted interactive TUI tools via `-e <tool>`
+            if args.len() == 2 && args[0] == "-e" {
+                matches!(args[1], "nvim" | "vim" | "htop" | "btop")
+            } else {
+                false
+            }
+        }
+        "xdg-open" => {
+            args.len() == 1 && (args[0].starts_with("http://") || args[0].starts_with("https://"))
+        }
+        "firefox"
+        | "chromium"
+        | "brave"
+        | "code"
+        | "pavucontrol"
+        | "nm-connection-editor"
+        | "quickshell" => args.is_empty(),
+        _ => false,
     }
 }
 

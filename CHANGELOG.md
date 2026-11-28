@@ -1,17 +1,43 @@
-## [0.5.7] - 2026-11-07
-
-### Dependencies
-
-- Bump `rusqlite` from 0.40.2 to 0.41.1.
-
----
-
 # Changelog
 
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.5.8] - 2026-12-04
+
+### Fixed
+
+- **Layer 3 / Layer 5 Telemetry Separation & Bounded Retention (`pkgs/sensor-array`, `pkgs/agent-bridge`)**:
+  - Excluded high-frequency read-only telemetry tools (`network_get_status`, `power_get_status`, `audio_get_status`, `hyprland_get_*`, `systemd_list_units`, etc.) and explicit `timeline_record_event` calls from automatic `tool_execution` logging (`is_audit_worthy_tool`) so 5-second HUD polling no longer floods `timeline.db` or evicts Yellow Alert events.
+  - Implemented bounded row pruning (`MAX_TIMELINE_ROWS = 10_000`, `TimelineStore::prune_excess_rows`), 8 KiB UTF-8 output truncation, and `event_types` array filtering on `timeline_query`.
+  - Added reusable `McpSession` connection pooling (`McpClient::connect`) for `query_hud_telemetry` and filtered Yellow Alert queries explicitly to `["service_failure", "service_recovery"]`.
+- **Trust-Boundary & Sandbox Hardening (`pkgs/isolinear-core`, `pkgs/holodeck`, `pkgs/sensor-array`, `modules/`, `hosts/`)**:
+  - Enforced an explicit desktop-launcher allowlist on `hyprland_dispatch` `exec <cmd>` (`is_allowed_hyprland_exec`) blocking arbitrary shell/host command execution outside Holodeck.
+  - Guarded `systemd_restart_unit` with `is_unit_allowed_for_restart` blocking critical session/boot/security infrastructure units.
+  - Switched `holodeck::sandbox` to pass `--clearenv` and `--setenv` directly to `bwrap`, blocked all `LD_*` and glibc/shell-startup overrides (`GCONV_PATH`, `GLIBC_TUNABLES`, `HOSTALIASES`, `LOCPATH`, `MALLOC_TRACE`, `PROMPT_COMMAND`, `IFS`), and rejected bare `/tmp`/`/var/tmp` bind sources and protected sandbox mount destinations.
+  - Added `/nix` to `is_forbidden_root` and restricted `is_within_allowed_project_dir` to `$HOME` and `/home/iso` (blocking other users' home trees).
+  - Removed `"/tmp"` from `dev.allowedDirectories` in `hosts/workstation/default.nix`, restricted `nix.settings.trusted-users` to `["root"]` (with `allowed-users = ["root" "@wheel"]` and `sandbox = true`), stopped writing plaintext initial passwords to `/persist/secrets/`, and wired `isolinear.services.agent-bridge.enable`.
+- **Elimination of Verification Theater (`pkgs/holodeck`, `pkgs/agent-bridge`)**:
+  - Fixed `holodeck::synth` default verification command to fail closed (exit 1 with `[MISSING]`) when requested packages are absent from the local Nix store, and added `nix build` resolution when `--network` is explicitly enabled.
+  - Fixed Scenario A to check `nix-instantiate --parse` results, resolve real allowlisted flake targets (`ISOLINEAR_FLAKE_DIR`), refuse to fabricate `PASSED (3.4s)` when `sensor-array` is offline, and report `STAGED` or `SKIPPED` honestly in `apply_system_change` instead of `SUCCESS` on no-ops.
+  - Fixed Scenario B by removing in-sandbox `git status --short` (which exited 128 because host `.git` is unmounted inside `bwrap`), preventing silent fallback to a hardcoded mock diff when `sensor-array` is online.
+  - Stopped `handle_holodeck_synthesize` from fabricating mock `exit_code: 0` success when `sensor-array` is online and synthesis fails; labeled offline `shell.nix` generation honestly as `offline_draft`.
+- **Layer 4 Runtime & UI Correctness (`pkgs/agent-bridge`, `home/modules/desktop/hud/shell.qml`)**:
+  - Fixed OpenAI SSE streaming in `llm.rs` to accumulate fragmented `tool_calls` deltas by `index` and format OpenAI assistant `tool_calls` and `role: "tool"` `tool_call_id` fields properly.
+  - Added direct `isolinear-agent dispatch --command <CMD>` subcommand and heuristic `"switch to workspace N"` routing; wired Quickshell top-bar workspace pills directly to `dispatch`.
+  - Fixed `shell.qml` card badges to wait for `applyProc` exit status instead of optimistically marking `APPLIED`/`REVERTED` on click, and wired `[ ↺ UNDO ]` to target the clicked card's `proposal_id`.
+  - Updated `voice.rs` timeout handling to send `SIGINT` before `SIGKILL` so `pw-record` finalizes WAV headers cleanly.
+- **Release & Documentation Truthfulness (`scripts/check_version_bump.sh`, `ONTOLOGY_REVIEW.md`, `README.md`, `VISION.md`, `PRD.md`)**:
+  - Extended `scripts/check_version_bump.sh` to enforce version parity across all `pkgs/*/default.nix` derivations.
+  - Replaced inaccurate claims in `ONTOLOGY_REVIEW.md`, `README.md`, `VISION.md`, and `PRD.md` with verified ground-truth behavior.
+
+## [0.5.7] - 2026-11-07
+
+### Dependencies
+
+- Bump `rusqlite` from 0.40.2 to 0.41.1.
 
 ## [0.5.6] - 2026-11-02
 

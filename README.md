@@ -35,10 +35,10 @@ Most "developer-focused" Linux spins are essentially collections of bash scripts
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
 │                   Ambient HUD / Compositor Layer                       │
-│      (Hyprland Wayland IPC + Quickshell Ambient HUD + Voice Wake)      │
+│   (Hyprland Wayland IPC + Quickshell Ambient HUD + Push-to-Talk Voice) │
 ├────────────────────────────────────────────────────────────────────────┤
 │                     Agent Core & Context Engine                        │
-│          (Local/Remote LLM Orchestrator + Local Event Vector/DB)       │
+│        (Local/Remote LLM Orchestrator + Local SQLite FTS5 Store)       │
 ├────────────────────────────────────────────────────────────────────────┤
 │                 The Sensor Array (OS Telemetry via MCP)                │
 │    (Structured JSON-RPC over D-Bus, systemd, PipeWire, NetworkManager) │
@@ -197,7 +197,7 @@ The Ambient HUD is a Wayland Layer Shell overlay built with Quickshell (Qt6/QML)
 
 ISOLinear features a local, durable, structured SQLite event log (`timeline.db`) managed by `sensor-array` with WAL mode and zero ambient cloud telemetry:
 
-* **Automatic Tool Auditing**: Every tool execution across systemd, NetworkManager, UPower, PipeWire, Hyprland, and Holodeck is automatically recorded with duration in milliseconds, arguments, exit statuses, and diagnostic excerpts.
+* **Automatic Tool Auditing**: Discrete mutating and execution actions across systemd restarts, audio/media controls, Hyprland dispatches, and Holodeck sandboxes are automatically recorded with duration in milliseconds, arguments, exit statuses, and diagnostic excerpts (bounded to 10,000 rows; high-frequency read-only telemetry polls are excluded to preserve signal quality).
 * **Retrospective Contextual Recall**: Query past events and diagnostic failures naturally without copy-pasting logs:
   - *"Why did my build fail?"*
   - *"Show recent failures from the last 20 minutes"*
@@ -213,7 +213,7 @@ ISOLinear features a local, durable, structured SQLite event log (`timeline.db`)
   # Search event logs for holodeck or sandbox sessions
   isolinear-agent timeline --search holodeck
   ```
-* **Durable Storage**: Located at `~/.local/share/isolinear/timeline.db` (persisted across ephemeral reboots via Btrfs impermanence bind-mount).
+* **Durable Storage**: Located at `/persist/var/lib/isolinear/timeline.db` on NixOS (persisted across ephemeral reboots via Btrfs impermanence), falling back to `~/.local/share/isolinear/timeline.db` on non-NixOS hosts.
 
 ---
 
