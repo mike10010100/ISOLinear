@@ -17,6 +17,7 @@ pub fn is_forbidden_root(p: &Path) -> bool {
         || p == Path::new("/dev")
         || p == Path::new("/run")
         || p == Path::new("/persist")
+        || p == Path::new("/nix")
         || p.starts_with("/persist")
         || p.starts_with("/etc")
         || p.starts_with("/root")
@@ -25,6 +26,7 @@ pub fn is_forbidden_root(p: &Path) -> bool {
         || p.starts_with("/dev")
         || p.starts_with("/boot")
         || p.starts_with("/run")
+        || p.starts_with("/nix")
 }
 
 /// Validates a single path component against sensitive and hidden patterns.
@@ -300,6 +302,10 @@ pub fn is_temp_path(path: &Path) -> bool {
 }
 
 /// Checks if a path is within allowed user development project directories.
+///
+/// Permits subdirectories under `$HOME/{workspace,src,git,projects,dev,code}` or the
+/// canonical `ISOLinear` operator home `/home/iso/{workspace,src,git,projects,dev,code}`
+/// (never arbitrary other users' `/home/<other>` trees).
 #[must_use]
 pub fn is_within_allowed_project_dir(path: &Path) -> bool {
     if let Ok(home) = std::env::var("HOME") {
@@ -314,10 +320,8 @@ pub fn is_within_allowed_project_dir(path: &Path) -> bool {
         }
     }
 
-    if let Ok(rel) = path.strip_prefix("/home") {
-        let mut comps = rel.components();
-        let _user = comps.next();
-        if let Some(project_root) = comps.next() {
+    if let Ok(rel) = path.strip_prefix("/home/iso") {
+        if let Some(project_root) = rel.components().next() {
             let root_str = project_root.as_os_str().to_string_lossy();
             if ALLOWED_SUBDIRS.iter().any(|&d| d == root_str) {
                 return true;

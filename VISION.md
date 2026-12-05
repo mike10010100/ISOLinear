@@ -121,17 +121,17 @@ Each architectural layer in ISOLinear is constructed directly upon the cryptogra
   * Connects to streaming Ollama (`/api/chat`) or OpenAI-compatible (`/v1/chat/completions`) endpoints for autonomous multi-turn tool execution (`MAX_LLM_TURNS = 5`), with seamless fallback to the deterministic heuristic engine when offline.
   * Exposes both Sensor Array MCP tools and client-side proposal synthesis (`propose_action_card`) so both LLM and heuristic modes can emit interactive HUD verification cards.
 * **Stateful Multi-Turn Session Memory (`SessionStore`)**:
-  * Persists conversation turns, active subject context (`last_unit`, `last_repo`), and pending proposal IDs in `$XDG_RUNTIME_DIR/isolinear/session.json`, enabling natural follow-up commands (*"Show me its logs"*, *"Restart it"*, *"Computer, engage"*).
+  * Persists conversation turns, active subject context (`last_unit`, `last_repo`), and pending proposal IDs in `~/.local/state/isolinear/session.json` (persisted across reboots via Btrfs impermanence), enabling natural follow-up commands (*"Show me its logs"*, *"Restart it"*, *"Computer, engage"*).
 * **Transactional Proposal Store (`ProposalStore`)**:
-  * Every `system_proposal` or `diff_inspector` card is backed by a cryptographically/uniquely identified `PendingProposal` persisted on disk with its exact unified diff, target path, and verification status.
+  * Every `system_proposal` or `diff_inspector` card is backed by a uniquely identified `PendingProposal` persisted under `~/.local/state/isolinear/proposals/` with its exact unified diff, target path, and verification status.
 
 ### 3.5. Layer 5: Universal Memory & Omniscient Audit Trail
 * **Implementation**: [`pkgs/sensor-array/src/timeline/mod.rs`](file:///home/mike10010100/git/ISOLinear/pkgs/sensor-array/src/timeline/mod.rs), [`pkgs/sensor-array/src/watcher.rs`](file:///home/mike10010100/git/ISOLinear/pkgs/sensor-array/src/watcher.rs), [`home/modules/default.nix`](file:///home/mike10010100/git/ISOLinear/home/modules/default.nix)
 * **Local SQLite WAL + FTS5 + Semantic Recall**:
-  * Stored durably at `/persist/var/lib/isolinear/timeline.db` (or `~/.local/share/isolinear/timeline.db`).
-  * Combines SQLite FTS5 full-text indexing with semantic synonym expansion and token-overlap scoring ([`semantic.rs`](file:///home/mike10010100/git/ISOLinear/pkgs/sensor-array/src/timeline/semantic.rs)).
+  * Stored durably at `/persist/var/lib/isolinear/timeline.db` (falling back to `~/.local/share/isolinear/timeline.db`), automatically pruned to 10,000 rows.
+  * Combines SQLite FTS5 full-text indexing with BM25 ranking and 10 domain intent expansion rules ([`semantic.rs`](file:///home/mike10010100/git/ISOLinear/pkgs/sensor-array/src/timeline/semantic.rs)).
 * **Three-Pronged Omniscient Ingestion**:
-  1. **MCP Tool Auditing**: Every tool execution in `ToolRegistry::call_tool` is automatically logged with latency (`duration_ms`), arguments, status, and output excerpts.
+  1. **Auditable MCP Action Logging**: Discrete mutating and sandbox tool executions in `ToolRegistry::call_tool` (`is_audit_worthy_tool`) are automatically logged with latency (`duration_ms`), arguments, status, and truncated output excerpts, while high-frequency read-only telemetry polls are excluded.
   2. **Background D-Bus Systemd Failure Watcher**: `sensor-array` continuously monitors system and user systemd units in the background, automatically recording any service that transitions into a `failed` state into `timeline.db`.
   3. **Ambient Shell Command Failure Hook**: A lightweight, non-blocking Bash `PROMPT_COMMAND` hook in Home-Manager automatically dispatches `isolinear-agent record-shell-failure` in the background whenever an interactive terminal command exits non-zero (excluding `Ctrl+C` SIGINT `130` or when `ISOLINEAR_NO_RECORD=1` is set).
 
@@ -207,7 +207,7 @@ Each architectural layer in ISOLinear is constructed directly upon the cryptogra
 [Speak command: "Check network status and active VPN tunnels"]
        │
 [Press SUPER + C again (or click Transmit / press Enter)]
-  ├─► Sends SIGTERM to active `pw-record` PID immediately (or auto-stops at 15s)
+  ├─► Sends SIGINT to active `pw-record` PID immediately (or gracefully on 15s timeout)
   ├─► Transcribes audio locally via `whisper-cli` + GGML weights
   └─► Submits transcribed prompt directly into the HUD execution pipeline
 ```

@@ -235,4 +235,36 @@ async fn test_run_sandbox_rejects_forbidden_rw_binds_and_dangerous_env_keys() {
         env_res.is_err(),
         "run_sandbox must reject LD_PRELOAD in config.env"
     );
+
+    // 3. Bare /tmp bind mount (which would override --tmpfs /tmp) must be rejected
+    let bare_tmp_bind_cfg = SandboxConfig {
+        rw_binds: vec![(PathBuf::from("/tmp"), PathBuf::from("/tmp"))],
+        command: vec!["/bin/true".to_string()],
+        ..Default::default()
+    };
+    let tmp_res = run_sandbox(bare_tmp_bind_cfg).await;
+    assert!(
+        tmp_res.is_err(),
+        "run_sandbox must reject binding bare host /tmp over sandbox /tmp"
+    );
+
+    // 4. Additional glibc / dynamic-linker env overrides (GCONV_PATH, GLIBC_TUNABLES, LD_PROFILE)
+    for key in [
+        "GCONV_PATH",
+        "GLIBC_TUNABLES",
+        "LD_PROFILE",
+        "PROMPT_COMMAND",
+    ] {
+        let mut bad_glibc_env = HashMap::new();
+        bad_glibc_env.insert(key.to_string(), "/tmp/pwn".to_string());
+        let cfg = SandboxConfig {
+            env: bad_glibc_env,
+            command: vec!["/bin/true".to_string()],
+            ..Default::default()
+        };
+        assert!(
+            run_sandbox(cfg).await.is_err(),
+            "run_sandbox must reject dangerous env key '{key}'"
+        );
+    }
 }

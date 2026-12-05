@@ -32,8 +32,8 @@ pub mod watcher;
 
 pub use error::{Result, SensorError};
 pub use mcp::{run_socket, run_stdio, McpServer};
-pub use timeline::{TimelineEntry, TimelineFilter, TimelineStore};
-pub use tools::ToolRegistry;
+pub use timeline::{TimelineEntry, TimelineFilter, TimelineStore, MAX_TIMELINE_ROWS};
+pub use tools::{is_audit_worthy_tool, is_unit_allowed_for_restart, ToolRegistry};
 pub use watcher::{
     process_unit_snapshot, scan_and_record_failed_units, spawn_systemd_failure_watcher,
 };

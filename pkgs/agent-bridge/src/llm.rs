@@ -4,6 +4,7 @@ use crate::error::{AgentError, Result};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// Provider protocol flavor for LLM inference.
@@ -80,8 +81,11 @@ pub struct ChatMessage {
     /// Text content of the message.
     pub content: String,
     /// Optional tool calls initiated by the assistant.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<LlmToolCall>>,
+    /// Optional tool call identifier pairing a `role: "tool"` result to an assistant tool call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
 }
 
 impl ChatMessage {
@@ -92,6 +96,7 @@ impl ChatMessage {
             role: "system".to_string(),
             content: content.into(),
             tool_calls: None,
+            tool_call_id: None,
         }
     }
 
@@ -102,6 +107,7 @@ impl ChatMessage {
             role: "user".to_string(),
             content: content.into(),
             tool_calls: None,
+            tool_call_id: None,
         }
     }
 
@@ -112,16 +118,24 @@ impl ChatMessage {
             role: "assistant".to_string(),
             content: content.into(),
             tool_calls,
+            tool_call_id: None,
         }
     }
 
     /// Creates a tool response message with execution output.
     #[must_use]
     pub fn tool(content: impl Into<String>) -> Self {
+        Self::tool_with_id(None, content)
+    }
+
+    /// Creates a tool response message paired with an explicit `tool_call_id`.
+    #[must_use]
+    pub fn tool_with_id(tool_call_id: Option<String>, content: impl Into<String>) -> Self {
         Self {
             role: "tool".to_string(),
             content: content.into(),
             tool_calls: None,
+            tool_call_id,
         }
     }
 }
@@ -129,10 +143,20 @@ impl ChatMessage {
 /// An individual tool call requested by the model.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LlmToolCall {
+    /// Optional provider-assigned call ID (required by `OpenAI` tool-result correlation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Target tool name.
     pub name: String,
     /// Arguments provided as structured JSON.
     pub arguments: Value,
+}
+
+#[derive(Debug, Default)]
+struct PendingOpenAiToolCall {
+    id: Option<String>,
+    name: String,
+    arguments_raw: String,
 }
 
 /// The result of an LLM turn stream.
@@ -320,6 +344,10 @@ impl LlmClient {
                 }
                 if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
                     for call in calls {
+                        let id = call
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string);
                         if let Some(func) = call.get("function") {
                             let name = func
                                 .get("name")
@@ -329,13 +357,64 @@ impl LlmClient {
                             let arguments =
                                 func.get("arguments").cloned().unwrap_or_else(|| json!({}));
                             if !name.is_empty() {
-                                tool_calls.push(LlmToolCall { name, arguments });
+                                tool_calls.push(LlmToolCall {
+                                    id,
+                                    name,
+                                    arguments,
+                                });
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    /// Formats conversation messages into strict `OpenAI` Chat Completions JSON schema,
+    /// wrapping assistant `tool_calls` with `type: "function"` + stringified arguments and
+    /// attaching `tool_call_id` to `role: "tool"` messages.
+    #[must_use]
+    pub fn format_openai_messages(messages: &[ChatMessage]) -> Vec<Value> {
+        messages
+            .iter()
+            .map(|m| {
+                let mut obj = json!({
+                    "role": m.role,
+                    "content": m.content,
+                });
+                if m.role == "assistant" {
+                    if let Some(ref calls) = m.tool_calls {
+                        let formatted_calls: Vec<Value> = calls
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, tc)| {
+                                let call_id =
+                                    tc.id.clone().unwrap_or_else(|| format!("call_{idx}"));
+                                let args_str = serde_json::to_string(&tc.arguments)
+                                    .unwrap_or_else(|_| "{}".to_string());
+                                json!({
+                                    "id": call_id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": tc.name,
+                                        "arguments": args_str,
+                                    }
+                                })
+                            })
+                            .collect();
+                        obj["tool_calls"] = Value::Array(formatted_calls);
+                    }
+                }
+                if m.role == "tool" {
+                    let call_id = m
+                        .tool_call_id
+                        .clone()
+                        .unwrap_or_else(|| "call_0".to_string());
+                    obj["tool_call_id"] = Value::String(call_id);
+                }
+                obj
+            })
+            .collect()
     }
 
     async fn stream_openai<F>(
@@ -362,9 +441,10 @@ impl LlmClient {
             }
         }
 
+        let formatted_messages = Self::format_openai_messages(messages);
         let mut body = json!({
             "model": self.config.model,
-            "messages": messages,
+            "messages": formatted_messages,
             "stream": true,
         });
 
@@ -387,7 +467,7 @@ impl LlmClient {
         }
 
         let mut full_text = String::new();
-        let mut tool_calls = Vec::new();
+        let mut pending_calls: BTreeMap<usize, PendingOpenAiToolCall> = BTreeMap::new();
         let mut byte_buffer = Vec::new();
 
         while let Some(chunk) = res.chunk().await? {
@@ -397,10 +477,10 @@ impl LlmClient {
                 if let Ok(line_str) = std::str::from_utf8(&line_bytes) {
                     let trimmed = line_str.trim();
                     if !trimmed.is_empty() {
-                        Self::process_openai_sse_line(
+                        Self::process_openai_sse_line_accum(
                             trimmed,
                             &mut full_text,
-                            &mut tool_calls,
+                            &mut pending_calls,
                             on_token,
                         );
                     }
@@ -412,15 +492,17 @@ impl LlmClient {
             if let Ok(line_str) = std::str::from_utf8(&byte_buffer) {
                 let trimmed = line_str.trim();
                 if !trimmed.is_empty() {
-                    Self::process_openai_sse_line(
+                    Self::process_openai_sse_line_accum(
                         trimmed,
                         &mut full_text,
-                        &mut tool_calls,
+                        &mut pending_calls,
                         on_token,
                     );
                 }
             }
         }
+
+        let tool_calls = Self::finalize_openai_tool_calls(pending_calls);
 
         if tool_calls.is_empty() {
             Ok(LlmTurnOutcome::Finished { full_text })
@@ -432,10 +514,31 @@ impl LlmClient {
         }
     }
 
-    fn process_openai_sse_line<F>(
+    fn finalize_openai_tool_calls(
+        pending: BTreeMap<usize, PendingOpenAiToolCall>,
+    ) -> Vec<LlmToolCall> {
+        pending
+            .into_values()
+            .filter(|p| !p.name.is_empty())
+            .map(|p| {
+                let arguments = if p.arguments_raw.trim().is_empty() {
+                    json!({})
+                } else {
+                    serde_json::from_str::<Value>(&p.arguments_raw).unwrap_or_else(|_| json!({}))
+                };
+                LlmToolCall {
+                    id: p.id,
+                    name: p.name,
+                    arguments,
+                }
+            })
+            .collect()
+    }
+
+    fn process_openai_sse_line_accum<F>(
         line: &str,
         full_text: &mut String,
-        tool_calls: &mut Vec<LlmToolCall>,
+        pending_calls: &mut BTreeMap<usize, PendingOpenAiToolCall>,
         on_token: &mut F,
     ) where
         F: FnMut(&str),
@@ -459,21 +562,34 @@ impl LlmClient {
                             }
                         }
                         if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
-                            for call in calls {
+                            for (pos, call) in calls.iter().enumerate() {
+                                let idx = call
+                                    .get("index")
+                                    .and_then(Value::as_u64)
+                                    .and_then(|v| usize::try_from(v).ok())
+                                    .unwrap_or(pos);
+                                let entry = pending_calls.entry(idx).or_default();
+                                if let Some(id) = call.get("id").and_then(Value::as_str) {
+                                    if !id.is_empty() {
+                                        entry.id = Some(id.to_string());
+                                    }
+                                }
                                 if let Some(func) = call.get("function") {
-                                    let name = func
-                                        .get("name")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or_default()
-                                        .to_string();
-                                    let arguments = match func.get("arguments") {
-                                        Some(Value::String(s)) => serde_json::from_str::<Value>(s)
-                                            .unwrap_or_else(|_| json!({})),
-                                        Some(val) => val.clone(),
-                                        None => json!({}),
-                                    };
-                                    if !name.is_empty() {
-                                        tool_calls.push(LlmToolCall { name, arguments });
+                                    if let Some(name) = func.get("name").and_then(Value::as_str) {
+                                        if !name.is_empty() {
+                                            entry.name.push_str(name);
+                                        }
+                                    }
+                                    match func.get("arguments") {
+                                        Some(Value::String(fragment)) => {
+                                            entry.arguments_raw.push_str(fragment);
+                                        }
+                                        Some(val) if !val.is_null() => {
+                                            if let Ok(s) = serde_json::to_string(val) {
+                                                entry.arguments_raw.push_str(&s);
+                                            }
+                                        }
+                                        _ => {}
                                     }
                                 }
                             }
@@ -482,6 +598,22 @@ impl LlmClient {
                 }
             }
         }
+    }
+
+    /// Parses a sequence of `OpenAI` SSE `data: ...` lines into accumulated text and tool calls.
+    #[must_use]
+    pub fn parse_openai_sse_stream(lines: &[&str]) -> (String, Vec<LlmToolCall>) {
+        let mut full_text = String::new();
+        let mut pending = BTreeMap::new();
+        for line in lines {
+            Self::process_openai_sse_line_accum(
+                line.trim(),
+                &mut full_text,
+                &mut pending,
+                &mut |_| {},
+            );
+        }
+        (full_text, Self::finalize_openai_tool_calls(pending))
     }
 }
 
@@ -570,14 +702,44 @@ mod tests {
     fn test_process_openai_sse_line() {
         let line = r#"data: {"choices":[{"delta":{"content":"Hello world"}}]}"#;
         let mut full_text = String::new();
-        let mut tool_calls = Vec::new();
+        let mut pending = BTreeMap::new();
         let mut tokens = Vec::new();
 
-        LlmClient::process_openai_sse_line(line, &mut full_text, &mut tool_calls, &mut |tok| {
+        LlmClient::process_openai_sse_line_accum(line, &mut full_text, &mut pending, &mut |tok| {
             tokens.push(tok.to_string());
         });
 
         assert_eq!(full_text, "Hello world");
         assert_eq!(tokens, vec!["Hello world".to_string()]);
+    }
+
+    #[test]
+    fn test_openai_sse_fragmented_tool_calls_and_message_formatting() {
+        let lines = [
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_abc123","type":"function","function":{"name":"systemd_get_unit_logs","arguments":"{\"name\":"}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"nginx.service\",\"lines\":10}"}}]}}]}"#,
+            "data: [DONE]",
+        ];
+
+        let (_text, calls) = LlmClient::parse_openai_sse_stream(&lines);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id.as_deref(), Some("call_abc123"));
+        assert_eq!(calls[0].name, "systemd_get_unit_logs");
+        assert_eq!(calls[0].arguments["name"], "nginx.service");
+        assert_eq!(calls[0].arguments["lines"], 10);
+
+        let history = vec![
+            ChatMessage::assistant("", Some(calls)),
+            ChatMessage::tool_with_id(Some("call_abc123".to_string()), r#"["ok"]"#),
+        ];
+        let formatted = LlmClient::format_openai_messages(&history);
+        assert_eq!(formatted[0]["tool_calls"][0]["id"], "call_abc123");
+        assert_eq!(formatted[0]["tool_calls"][0]["type"], "function");
+        assert_eq!(
+            formatted[0]["tool_calls"][0]["function"]["name"],
+            "systemd_get_unit_logs"
+        );
+        assert_eq!(formatted[1]["role"], "tool");
+        assert_eq!(formatted[1]["tool_call_id"], "call_abc123");
     }
 }

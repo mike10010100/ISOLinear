@@ -41,8 +41,12 @@ impl PendingProposal {
     /// Converts this `PendingProposal` into a streamable `AgentEvent::Card`.
     #[must_use]
     pub fn to_card_event(&self) -> AgentEvent {
-        let actionable = self.status == "passed" || self.status == "verified";
+        let actionable = matches!(
+            self.status.as_str(),
+            "passed" | "verified" | "offline_draft"
+        );
         AgentEvent::Card {
+            proposal_id: Some(self.id.clone()),
             category: self.category.clone(),
             title: self.title.clone(),
             summary: self.summary.clone(),
@@ -554,8 +558,11 @@ pub async fn execute_approved_proposal(
                                     .map(|l| l.strip_prefix('+').unwrap_or(l))
                                     .collect::<Vec<_>>()
                                     .join("\n");
-                                if std::fs::write(&target_nix, format!("{{\n{nix_body}\n}}\n"))
-                                    .is_ok()
+                                if std::fs::write(
+                                    &target_nix,
+                                    format!("{{ ... }}:\n{{\n{nix_body}\n}}\n"),
+                                )
+                                .is_ok()
                                 {
                                     patch_applied = true;
                                     previous_file_snapshot =
@@ -587,21 +594,31 @@ pub async fn execute_approved_proposal(
                 now_epoch_millis(),
                 sanitize_filename_id(&prop_id)
             );
-            let ledger_entry = ExecutionLedgerEntry {
-                ledger_id: ledger_id.clone(),
-                proposal_id: prop_id.clone(),
-                action: "apply_system_change".to_string(),
-                target: target_str.clone(),
-                diff: diff_text,
-                patch_applied,
-                files_modified: files_modified.clone(),
-                previous_file_snapshot,
-                previous_generation: Some(active_gen.clone()),
-                switched_live,
-                applied_at: now_epoch_secs(),
-                reverted_at: None,
+            if patch_applied || switched_live {
+                let ledger_entry = ExecutionLedgerEntry {
+                    ledger_id: ledger_id.clone(),
+                    proposal_id: prop_id.clone(),
+                    action: "apply_system_change".to_string(),
+                    target: target_str.clone(),
+                    diff: diff_text,
+                    patch_applied,
+                    files_modified: files_modified.clone(),
+                    previous_file_snapshot,
+                    previous_generation: Some(active_gen.clone()),
+                    switched_live,
+                    applied_at: now_epoch_secs(),
+                    reverted_at: None,
+                };
+                let _ = store.record_ledger_entry(&ledger_entry);
+            }
+
+            let audit_status = if switched_live {
+                "success"
+            } else if patch_applied {
+                "info"
+            } else {
+                "warning"
             };
-            let _ = store.record_ledger_entry(&ledger_entry);
 
             if mcp.is_available() {
                 let _ = mcp
@@ -610,7 +627,7 @@ pub async fn execute_approved_proposal(
                         json!({
                             "event_type": "audit_milestone",
                             "action": "apply_system_change",
-                            "status": "success",
+                            "status": audit_status,
                             "details": {
                                 "ledger_id": ledger_id,
                                 "proposal_id": prop_id,
@@ -626,15 +643,36 @@ pub async fn execute_approved_proposal(
                     .await;
             }
 
-            let markdown_summary = format!(
-                "### Bare Metal Generation Switch: `SUCCESS`\n\n\
-                * **Proposal ID**: `{prop_id}` (`{ledger_id}`)\n\
-                * **Target**: `{target_str}`\n\
-                * **Switched Generation**: `{active_gen}`\n\
-                * **Configured Service**: `{service_name}` (module staged: `{patch_applied}`, live switch: `{switched_live}`)\n\
-                * **Time-Travel Safeguard**: Recorded in Execution Ledger — say *\"Computer, undo that\"* or run `isolinear-agent undo` to revert\n\n\
-                System configuration updated with host inviolability intact."
-            );
+            let markdown_summary = if switched_live {
+                format!(
+                    "### Bare Metal Generation Switch: `SUCCESS`\n\n\
+                    * **Proposal ID**: `{prop_id}` (`{ledger_id}`)\n\
+                    * **Target**: `{target_str}`\n\
+                    * **Previous Generation**: `{active_gen}`\n\
+                    * **Configured Service**: `{service_name}` (module staged: `{patch_applied}`, live switch: `true`)\n\
+                    * **Time-Travel Safeguard**: Recorded in Execution Ledger — say *\"Computer, undo that\"* or run `isolinear-agent undo` to revert\n\n\
+                    System configuration switched live with host inviolability intact."
+                )
+            } else if patch_applied {
+                format!(
+                    "### NixOS Module Staged (Live Switch Not Executed): `STAGED`\n\n\
+                    * **Proposal ID**: `{prop_id}` (`{ledger_id}`)\n\
+                    * **Target**: `{target_str}`\n\
+                    * **Current Generation**: `{active_gen}` (unchanged)\n\
+                    * **Configured Service**: `{service_name}` (module staged: `true`, live switch: `false`)\n\
+                    * **Time-Travel Safeguard**: Recorded in Execution Ledger — say *\"Computer, undo that\"* or run `isolinear-agent undo` to remove the staged module\n\n\
+                    NixOS module file was written to the flake workspace; import it into your host configuration and run `nixos-rebuild switch` to activate live."
+                )
+            } else {
+                format!(
+                    "### Bare Metal Generation Switch: `SKIPPED (No Valid Flake Workspace)`\n\n\
+                    * **Proposal ID**: `{prop_id}`\n\
+                    * **Target**: `{target_str}` (not an allowlisted mutable flake directory)\n\
+                    * **Current Generation**: `{active_gen}` (unchanged)\n\
+                    * **Configured Service**: `{service_name}` (module staged: `false`, live switch: `false`)\n\n\
+                    No host files or NixOS generations were modified. Set `ISOLINEAR_FLAKE_DIR` or pass `--target ~/git/ISOLinear` pointing to a writable flake checkout."
+                )
+            };
 
             Ok(ApplyOutcome {
                 proposal_id: prop_id,
@@ -688,21 +726,29 @@ pub async fn execute_approved_proposal(
                 now_epoch_millis(),
                 sanitize_filename_id(&prop_id)
             );
-            let ledger_entry = ExecutionLedgerEntry {
-                ledger_id: ledger_id.clone(),
-                proposal_id: prop_id.clone(),
-                action: "apply_git_patch".to_string(),
-                target: target_str.clone(),
-                diff: diff_text,
-                patch_applied: applied_real_patch,
-                files_modified: files_modified.clone(),
-                previous_file_snapshot: None,
-                previous_generation: None,
-                switched_live: false,
-                applied_at: now_epoch_secs(),
-                reverted_at: None,
+            if applied_real_patch {
+                let ledger_entry = ExecutionLedgerEntry {
+                    ledger_id: ledger_id.clone(),
+                    proposal_id: prop_id.clone(),
+                    action: "apply_git_patch".to_string(),
+                    target: target_str.clone(),
+                    diff: diff_text,
+                    patch_applied: applied_real_patch,
+                    files_modified: files_modified.clone(),
+                    previous_file_snapshot: None,
+                    previous_generation: None,
+                    switched_live: false,
+                    applied_at: now_epoch_secs(),
+                    reverted_at: None,
+                };
+                let _ = store.record_ledger_entry(&ledger_entry);
+            }
+
+            let audit_status = if applied_real_patch {
+                "success"
+            } else {
+                "warning"
             };
-            let _ = store.record_ledger_entry(&ledger_entry);
 
             if mcp.is_available() {
                 let _ = mcp
@@ -711,7 +757,7 @@ pub async fn execute_approved_proposal(
                         json!({
                             "event_type": "audit_milestone",
                             "action": "apply_git_patch",
-                            "status": "success",
+                            "status": audit_status,
                             "details": {
                                 "ledger_id": ledger_id,
                                 "proposal_id": prop_id,

@@ -46,6 +46,22 @@ check_changelog_entry() {
     fi
 }
 
+check_nix_package_versions() {
+    local version="$1"
+    local nix_file pkg_ver
+    for nix_file in pkgs/*/default.nix; do
+        if [[ -f "${nix_file}" ]]; then
+            pkg_ver="$(grep -m1 '^[[:space:]]*version[[:space:]]*=' "${nix_file}" | awk -F'"' '{print $2}' || true)"
+            if [[ "${pkg_ver}" != "${version}" ]]; then
+                echo -e "${RED}❌ Nix Package Version Skew Detected!${NC}"
+                echo -e "${RED}${nix_file} has version '${pkg_ver}', expected '${version}' (from Cargo.toml).${NC}"
+                exit 1
+            fi
+        fi
+    done
+    echo -e "${GREEN}✓ All pkgs/*/default.nix derivations match version [${version}]${NC}"
+}
+
 if [[ ! -f "Cargo.toml" ]]; then
     echo -e "${RED}Error: Cargo.toml not found in working directory!${NC}"
     exit 1
@@ -72,8 +88,9 @@ elif [[ "${CURRENT_BRANCH}" != "main" ]] && git rev-parse --verify main >/dev/nu
 fi
 
 if [[ -z "${BASE_REF}" ]]; then
-    echo -e "${YELLOW}Notice: On main branch or no base branch to compare against. Validating current CHANGELOG entry only.${NC}"
+    echo -e "${YELLOW}Notice: On main branch or no base branch to compare against. Validating current CHANGELOG & Nix package versions only.${NC}"
     check_changelog_entry "${CURRENT_VERSION}"
+    check_nix_package_versions "${CURRENT_VERSION}"
     echo -e "${GREEN}✓ CHANGELOG.md contains entry for [${CURRENT_VERSION}]${NC}"
     exit 0
 fi
@@ -139,6 +156,7 @@ fi
 echo -e "${GREEN}✓ Version bump valid: ${CURRENT_VERSION} > ${BASE_VERSION}${NC}"
 
 check_changelog_entry "${CURRENT_VERSION}"
+check_nix_package_versions "${CURRENT_VERSION}"
 
 echo -e "${GREEN}✓ CHANGELOG.md contains entry for [${CURRENT_VERSION}]${NC}"
 echo -e "${GREEN}=== 🚀 All Version & Changelog Quality Gates Passed! ===${NC}"

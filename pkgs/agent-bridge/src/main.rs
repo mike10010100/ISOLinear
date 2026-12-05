@@ -137,6 +137,12 @@ enum Commands {
         #[arg(short, long)]
         list: bool,
     },
+    /// Directly dispatches a Hyprland compositor command via `sensor-array` MCP without LLM routing.
+    Dispatch {
+        /// Dispatch command (e.g. `workspace 2`, `close`, `fullscreen`, `float`).
+        #[arg(short, long)]
+        command: String,
+    },
 }
 
 fn safe_println(s: &str) {
@@ -462,6 +468,24 @@ async fn main() -> Result<()> {
                         });
                         emit_event(&AgentEvent::Done);
                     }
+                }
+            }
+        }
+        Commands::Dispatch { command } => {
+            match mcp
+                .call_tool(
+                    "hyprland_dispatch",
+                    serde_json::json!({ "command": command }),
+                )
+                .await
+            {
+                Ok(output) => {
+                    let json = serde_json::to_string(&output)?;
+                    safe_println(&json);
+                }
+                Err(e) => {
+                    safe_eprintln(&format!("Hyprland dispatch failed: {e}"));
+                    std::process::exit(1);
                 }
             }
         }

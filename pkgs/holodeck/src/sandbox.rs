@@ -123,7 +123,7 @@ pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
 }
 
 /// Validates that an environment variable key is syntactically safe (`[A-Za-z_][A-Za-z0-9_]*`)
-/// and does not override dangerous dynamic-linker or shell-startup variables.
+/// and does not override dangerous dynamic-linker, glibc, or shell-startup variables.
 pub fn validate_env_key(key: &str) -> Result<()> {
     let mut chars = key.chars();
     match chars.next() {
@@ -139,20 +139,65 @@ pub fn validate_env_key(key: &str) -> Result<()> {
             "Invalid environment variable name '{key}': must match [A-Za-z_][A-Za-z0-9_]*"
         )));
     }
+    let upper = key.to_ascii_uppercase();
+    if upper.starts_with("LD_") {
+        return Err(HolodeckError::InvalidConfig(format!(
+            "Forbidden environment variable '{key}': dynamic linker LD_* overrides are blocked"
+        )));
+    }
     let blocked = [
-        "LD_PRELOAD",
-        "LD_LIBRARY_PATH",
-        "LD_AUDIT",
-        "LD_DEBUG",
+        "GCONV_PATH",
+        "GLIBC_TUNABLES",
+        "HOSTALIASES",
+        "LOCPATH",
+        "MALLOC_TRACE",
         "BASH_ENV",
         "ENV",
+        "PROMPT_COMMAND",
+        "IFS",
     ];
-    if blocked.iter().any(|b| key.eq_ignore_ascii_case(b)) {
+    if blocked.contains(&upper.as_str()) {
         return Err(HolodeckError::InvalidConfig(format!(
-            "Forbidden environment variable '{key}': dynamic linker and shell startup overrides are blocked"
+            "Forbidden environment variable '{key}': dynamic linker, glibc, and shell startup overrides are blocked"
         )));
     }
     Ok(())
+}
+
+/// Validates a host-to-sandbox bind mount `(src, dest)` pair.
+///
+/// Rejects forbidden host paths, bare host temporary roots (`/tmp`, `/var/tmp`) that would
+/// expose unrelated host session files, and protected container mount destinations.
+pub fn validate_bind_mount(src: &Path, dest: &Path) -> Result<PathBuf> {
+    let valid_src = validate_workspace_path(src)?;
+    if valid_src == Path::new("/tmp") || valid_src == Path::new("/var/tmp") {
+        return Err(HolodeckError::SecurityViolation(format!(
+            "Refusing to bind bare host temp root '{}' into sandbox; bind a dedicated subdirectory instead",
+            valid_src.display()
+        )));
+    }
+    let protected_dests = [
+        "/",
+        "/tmp",
+        "/run",
+        "/var",
+        "/etc",
+        "/proc",
+        "/dev",
+        "/nix",
+        "/nix/store",
+        "/usr",
+        "/bin",
+        "/lib",
+        "/lib64",
+    ];
+    if protected_dests.iter().any(|&p| dest == Path::new(p)) {
+        return Err(HolodeckError::SecurityViolation(format!(
+            "Refusing to bind over protected sandbox mount destination '{}'",
+            dest.display()
+        )));
+    }
+    Ok(valid_src)
 }
 
 fn prepare_workspace(workspace: Option<PathBuf>) -> Result<(PathBuf, Option<TempDir>)> {
@@ -275,21 +320,25 @@ fn configure_bwrap_cmd(
         cmd.arg("--share-net");
     }
 
+    // Clear the host bwrap process environment completely AND use bwrap's `--clearenv` + `--setenv`
+    // so caller-supplied variables are injected strictly inside the isolated guest namespace and
+    // never influence bwrap itself on the host.
     cmd.env_clear();
-    cmd.env("PATH", "/bin:/usr/bin:/run/current-system/sw/bin");
-    cmd.env(
-        "TERM",
-        std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string()),
-    );
-    cmd.env(
-        "LANG",
-        std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".to_string()),
-    );
-    cmd.env("USER", "holodeck");
-    cmd.env("HOME", "/workspace");
+    cmd.arg("--clearenv");
+    let term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string());
+    let lang = std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".to_string());
+    cmd.args([
+        "--setenv",
+        "PATH",
+        "/bin:/usr/bin:/run/current-system/sw/bin",
+    ]);
+    cmd.args(["--setenv", "TERM", &term]);
+    cmd.args(["--setenv", "LANG", &lang]);
+    cmd.args(["--setenv", "USER", "holodeck"]);
+    cmd.args(["--setenv", "HOME", "/workspace"]);
 
     for (k, v) in &config.env {
-        cmd.env(k, v);
+        cmd.args(["--setenv", k, v]);
     }
 
     cmd.arg("--");
@@ -311,20 +360,25 @@ pub async fn run_sandbox(mut config: SandboxConfig) -> Result<SandboxOutput> {
         ));
     }
 
-    for k in config.env.keys() {
+    for (k, v) in &config.env {
         validate_env_key(k)?;
+        if v.contains('\0') {
+            return Err(HolodeckError::InvalidConfig(format!(
+                "Environment variable '{k}' value cannot contain NUL bytes"
+            )));
+        }
     }
 
     let mut clean_read_only_binds = Vec::with_capacity(config.ro_binds.len());
     for (src, dest) in &config.ro_binds {
-        let valid_src = validate_workspace_path(src)?;
+        let valid_src = validate_bind_mount(src, dest)?;
         clean_read_only_binds.push((valid_src, dest.clone()));
     }
     config.ro_binds = clean_read_only_binds;
 
     let mut clean_read_write_binds = Vec::with_capacity(config.rw_binds.len());
     for (src, dest) in &config.rw_binds {
-        let valid_src = validate_workspace_path(src)?;
+        let valid_src = validate_bind_mount(src, dest)?;
         clean_read_write_binds.push((valid_src, dest.clone()));
     }
     config.rw_binds = clean_read_write_binds;

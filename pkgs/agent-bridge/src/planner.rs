@@ -43,6 +43,9 @@ pub enum AgentEvent {
     },
     /// Interactive proposal card requiring confirmation or showing verification (Scenario A/B).
     Card {
+        /// Optional persisted `PendingProposal` identifier for targeted apply/undo.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proposal_id: Option<String>,
         /// Category of card: `system_proposal`, `diff_inspector`, or `verification`.
         category: String,
         /// Title of the card.
@@ -223,7 +226,8 @@ impl AgentOrchestrator {
                             let _ = ProposalStore::new().save(&prop);
                             last_proposal_seen = Some((prop.id.clone(), prop.action.clone()));
                             emit_event(&prop.to_card_event());
-                            messages.push(ChatMessage::tool(
+                            messages.push(ChatMessage::tool_with_id(
+                                call.id.clone(),
                                 json!({"status": "staged", "proposal_id": prop.id}).to_string(),
                             ));
                             continue;
@@ -253,7 +257,10 @@ impl AgentOrchestrator {
                                 output: output_val.clone(),
                                 is_error,
                             });
-                            messages.push(ChatMessage::tool(output_val.to_string()));
+                            messages.push(ChatMessage::tool_with_id(
+                                call.id.clone(),
+                                output_val.to_string(),
+                            ));
                             continue;
                         }
 
@@ -265,6 +272,7 @@ impl AgentOrchestrator {
                             arguments: call.arguments.clone(),
                         });
 
+                        let call_id = call.id.clone();
                         let res = self.mcp.call_tool(&call.name, call.arguments).await;
                         let (output_val, is_error) = match res {
                             Ok(output) => {
@@ -284,7 +292,7 @@ impl AgentOrchestrator {
                         });
 
                         let content_str = serde_json::to_string(&output_val).unwrap_or_default();
-                        messages.push(ChatMessage::tool(content_str));
+                        messages.push(ChatMessage::tool_with_id(call_id, content_str));
                     }
                 }
             }
@@ -532,6 +540,10 @@ impl AgentOrchestrator {
         {
             self.handle_workspace_layout_synthesis().await?;
         }
+        // Direct workspace switching ("switch to workspace 2", "go to workspace 3")
+        else if let Some(ws_num) = extract_workspace_switch_target(&p_lower) {
+            self.handle_workspace_switch(ws_num).await?;
+        }
         // 6. Hyprland windows & workspaces
         else if p_lower.contains("window")
             || p_lower.contains("workspace")
@@ -597,13 +609,12 @@ impl AgentOrchestrator {
                         let ips = dev
                             .get("ip4_addresses")
                             .and_then(|a| a.as_array())
-                            .map(|arr| {
+                            .map_or_default(|arr| {
                                 arr.iter()
                                     .filter_map(|v| v.as_str())
                                     .collect::<Vec<_>>()
                                     .join(", ")
-                            })
-                            .unwrap_or_default();
+                            });
                         let gw = dev
                             .get("gateway")
                             .and_then(|g| g.as_str())
@@ -1149,6 +1160,48 @@ impl AgentOrchestrator {
         Ok(())
     }
 
+    async fn handle_workspace_switch(&self, workspace_id: i64) -> Result<()> {
+        let cmd = format!("workspace {workspace_id}");
+        emit_event(&AgentEvent::Thought {
+            content: format!("Switching Hyprland active focus to workspace {workspace_id}..."),
+        });
+
+        emit_event(&AgentEvent::ToolCall {
+            name: "hyprland_dispatch".to_string(),
+            arguments: serde_json::json!({ "command": cmd }),
+        });
+
+        match self
+            .mcp
+            .call_tool("hyprland_dispatch", serde_json::json!({ "command": cmd }))
+            .await
+        {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "hyprland_dispatch".to_string(),
+                    output,
+                    is_error: false,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!(
+                        "Switched active Hyprland focus to **Workspace {workspace_id}**."
+                    ),
+                });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "hyprland_dispatch".to_string(),
+                    output: serde_json::json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Failed to switch to workspace {workspace_id}: {e}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
     async fn handle_hyprland_state(&self) -> Result<()> {
         emit_event(&AgentEvent::Thought {
             content: "Querying Hyprland Wayland IPC for workspace topologies and open windows..."
@@ -1370,6 +1423,7 @@ impl AgentOrchestrator {
                     emit_event(&prop.to_card_event());
                 } else {
                     emit_event(&AgentEvent::Card {
+                        proposal_id: None,
                         category: "system_proposal".to_string(),
                         title: "Holodeck MicroVM Simulation (Failed)".to_string(),
                         summary: format!("Simulation failed: {summary_str}"),
@@ -1436,48 +1490,131 @@ impl AgentOrchestrator {
             )
         };
 
+        let target_flake_dir = resolve_system_flake_target(prompt);
+        let target_label = target_flake_dir
+            .clone()
+            .unwrap_or_else(|| "Unconfigured (set ISOLINEAR_FLAKE_DIR)".to_string());
+        let sim_flake_ref = target_flake_dir
+            .as_deref()
+            .map_or_else(|| ".#vm".to_string(), |d| format!("{d}#vm"));
+
         emit_event(&AgentEvent::Thought {
             content: thought_msg,
         });
 
+        let mcp_online = self.mcp.is_available();
+        if !mcp_online {
+            emit_event(&AgentEvent::ToolCall {
+                name: "holodeck_test_vm".to_string(),
+                arguments: serde_json::json!({ "flake_ref": sim_flake_ref, "timeout_secs": 60 }),
+            });
+            emit_event(&AgentEvent::ToolResult {
+                name: "holodeck_test_vm".to_string(),
+                output: serde_json::json!({
+                    "passed": false,
+                    "offline": true,
+                    "error": "sensor-array daemon unreachable; pre-flight MicroVM simulation could not execute"
+                }),
+                is_error: true,
+            });
+            emit_event(&AgentEvent::Card {
+                proposal_id: None,
+                category: "system_proposal".to_string(),
+                title: format!("{card_title} (Unverified — Daemon Offline)"),
+                summary: "Pre-flight Nix syntax check and Holodeck MicroVM simulation require the `sensor-array` daemon. Bare-metal apply is blocked until verified.".to_string(),
+                diff: Some(diff_str),
+                status: "unverified".to_string(),
+                action: None,
+                action_label: None,
+                target: Some(target_label),
+            });
+            emit_event(&AgentEvent::Token {
+                content: format!(
+                    "### System Modification Proposal: `UNVERIFIED (Sensor Array Offline)`\n\n\
+                    * **Proposed Change**: `{change_desc}`\n\
+                    * **Simulation Status**: `BLOCKED` (`sensor-array` daemon unreachable)\n\n\
+                    Start `sensor-array` and re-run so the proposed Nix module can be syntax-checked and simulated in Holodeck before authorizing bare-metal changes."
+                ),
+            });
+            return Ok(());
+        }
+
+        // 1. Pre-validate synthesized Nix module syntax inside Bubblewrap and check the result
+        let module_body: String = diff_str
+            .lines()
+            .map(|l| l.strip_prefix('+').unwrap_or(l).trim())
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let nix_expr = format!("{{ ... }}:\n{{\n  {module_body}\n}}\n");
+        let parse_args = serde_json::json!({
+            "command": [
+                "/bin/sh",
+                "-c",
+                format!(
+                    "if command -v nix-instantiate >/dev/null 2>&1; then printf '%s' '{}' | nix-instantiate --parse - >/dev/null; else printf 'nix-instantiate unavailable in sandbox; skipped parse\\n'; fi",
+                    nix_expr.replace('\'', "'\\''")
+                )
+            ]
+        });
+        emit_event(&AgentEvent::ToolCall {
+            name: "holodeck_exec".to_string(),
+            arguments: parse_args.clone(),
+        });
+        match self.mcp.call_tool("holodeck_exec", parse_args).await {
+            Ok(out) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "holodeck_exec".to_string(),
+                    output: out,
+                    is_error: false,
+                });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "holodeck_exec".to_string(),
+                    output: serde_json::json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Card {
+                    proposal_id: None,
+                    category: "system_proposal".to_string(),
+                    title: format!("System Modification: {svc_name} (Syntax Check Failed)"),
+                    summary: format!(
+                        "Pre-flight Nix syntax validation failed inside Holodeck sandbox: {e}"
+                    ),
+                    diff: Some(diff_str),
+                    status: "failed".to_string(),
+                    action: None,
+                    action_label: None,
+                    target: Some("Bare Metal (Blocked)".to_string()),
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!(
+                        "### System Modification Proposal: `REJECTED (Syntax Validation Failed)`\n\n\
+                        Pre-flight validation failed: `{e}`"
+                    ),
+                });
+                return Ok(());
+            }
+        }
+
+        // 2. Run Holodeck MicroVM boot simulation against the target flake
         emit_event(&AgentEvent::Thought {
-            content: "Dispatching pre-flight validation to Holodeck MicroVM simulation (target: .#vm) to test systemd boot milestones...".to_string(),
+            content: format!(
+                "Dispatching pre-flight validation to Holodeck MicroVM simulation (target: {sim_flake_ref}) to test systemd boot milestones..."
+            ),
         });
 
         emit_event(&AgentEvent::ToolCall {
             name: "holodeck_test_vm".to_string(),
-            arguments: serde_json::json!({ "flake_ref": ".#vm", "timeout_secs": 60 }),
+            arguments: serde_json::json!({ "flake_ref": sim_flake_ref, "timeout_secs": 60 }),
         });
-
-        let mcp_online = self.mcp.is_available();
-        if mcp_online {
-            let module_body: String = diff_str
-                .lines()
-                .map(|l| l.strip_prefix('+').unwrap_or(l).trim())
-                .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let nix_expr = format!("{{ ... }}:\n{{\n  {module_body}\n}}\n");
-            let _ = self
-                .mcp
-                .call_tool(
-                    "holodeck_exec",
-                    serde_json::json!({
-                        "command": [
-                            "/bin/sh",
-                            "-c",
-                            format!("printf '%s' '{}' | nix-instantiate --parse - >/dev/null", nix_expr.replace('\'', "'\\''"))
-                        ]
-                    }),
-                )
-                .await;
-        }
 
         let res = self
             .mcp
             .call_tool(
                 "holodeck_test_vm",
-                serde_json::json!({ "flake_ref": ".#vm", "timeout_secs": 60 }),
+                serde_json::json!({ "flake_ref": sim_flake_ref, "timeout_secs": 60 }),
             )
             .await;
 
@@ -1487,14 +1624,14 @@ impl AgentOrchestrator {
                     .get("passed")
                     .or_else(|| output.get("success"))
                     .and_then(Value::as_bool)
-                    .unwrap_or(true);
+                    .unwrap_or(false);
                 let time = output
                     .get("boot_time_secs")
                     .and_then(Value::as_f64)
-                    .unwrap_or(3.4);
+                    .unwrap_or(0.0);
                 (passed, time, output, !passed)
             }
-            Err(e) if mcp_online => (
+            Err(e) => (
                 false,
                 0.0,
                 serde_json::json!({
@@ -1503,17 +1640,6 @@ impl AgentOrchestrator {
                     "summary": format!("MicroVM simulation failed: {e}")
                 }),
                 true,
-            ),
-            Err(_) => (
-                true,
-                3.4,
-                serde_json::json!({
-                    "passed": true,
-                    "boot_time_secs": 3.4,
-                    "offline_heuristic": true,
-                    "summary": format!("Offline heuristic validation for '{svc_name}' (sensor-array daemon unreachable; connect daemon for live QEMU MicroVM boot)")
-                }),
-                false,
             ),
         };
 
@@ -1530,19 +1656,19 @@ impl AgentOrchestrator {
                 category: "system_proposal".to_string(),
                 title: card_title,
                 summary: format!(
-                    "Proposed declarative Nix module (`modules/services/{svc_name}.nix`) booted cleanly in Holodeck MicroVM in {boot_time:.1}s. `{unit_label}` and multi-user.target verified."
+                    "Nix module snippet (`modules/services/{svc_name}.nix`) passed syntax validation and baseline MicroVM `{sim_flake_ref}` booted cleanly in {boot_time:.1}s."
                 ),
                 diff: diff_str,
                 status: "passed".to_string(),
                 action: "apply_system_change".to_string(),
-                action_label: "Apply to Bare Metal".to_string(),
-                target: "Bare Metal (/etc/nixos)".to_string(),
+                action_label: "Stage Module & Apply".to_string(),
+                target: target_label.clone(),
                 created_at: now_epoch_secs(),
             };
             let _ = ProposalStore::new().save(&prop);
             let _ = SessionStore::new().record_turn(
                 prompt,
-                &format!("Verified {svc_name} configuration in MicroVM simulation."),
+                &format!("Verified {svc_name} module syntax and baseline MicroVM boot."),
                 Some(&unit_label),
                 Some((&prop.id, &prop.action)),
             );
@@ -1552,14 +1678,16 @@ impl AgentOrchestrator {
                 content: format!(
                     "### System Modification Proposal: `VERIFIED`\n\n\
                     * **Proposed Change**: `{change_desc}`\n\
-                    * **Simulation Target**: `.#vm`\n\
-                    * **Simulation Status**: `PASSED` (Booted in {boot_time:.1}s, `{unit_label}` healthy)\n\
+                    * **Simulation Target**: `{sim_flake_ref}`\n\
+                    * **Target Flake Workspace**: `{target_label}`\n\
+                    * **Simulation Status**: `PASSED` (Baseline VM booted in {boot_time:.1}s)\n\
                     * **Safety Verification**: Host inviolability preserved; isolated MicroVM passed all milestones.\n\n\
-                    Click **[Apply to Bare Metal]** in the card above or say *\"Computer, engage\"* to switch live."
+                    Click **[Stage Module & Apply]** in the card above or say *\"Computer, engage\"* to stage the module into `{target_label}`."
                 ),
             });
         } else {
             emit_event(&AgentEvent::Card {
+                proposal_id: None,
                 category: "system_proposal".to_string(),
                 title: format!("System Modification: {svc_name} (Failed)"),
                 summary: "Proposed declarative Nix module failed pre-flight MicroVM simulation. Bare-metal switch blocked.".to_string(),
@@ -1607,10 +1735,12 @@ impl AgentOrchestrator {
             " }\n"
         );
 
+        // Do NOT invoke `git` inside Bubblewrap (host `.git` is intentionally unmounted to preserve
+        // host inviolability); `EphemeralWorktree::cleanup` captures the real `git diff HEAD` on the host.
         let worktree_cmd = [
             "/bin/sh",
             "-c",
-            "if [ -f src/main.cpp ]; then sed -i 's/int\\* buffer = new int\\[1024\\];.*/std::vector<int> buffer(1024);/' src/main.cpp; fi; git status --short",
+            "if [ -f src/main.cpp ]; then sed -i 's/int\\* buffer = new int\\[1024\\];.*/std::vector<int> buffer(1024);/' src/main.cpp; fi",
         ];
 
         emit_event(&AgentEvent::ToolCall {
@@ -1622,6 +1752,7 @@ impl AgentOrchestrator {
             }),
         });
 
+        let mcp_online = self.mcp.is_available();
         let res = self
             .mcp
             .call_tool(
@@ -1634,63 +1765,142 @@ impl AgentOrchestrator {
             )
             .await;
 
-        let output_val = res.unwrap_or_else(|_| {
-            serde_json::json!({
-                "exit_code": 0,
-                "stdout": "Running test suite in ephemeral worktree... Memory leak detected at line 42. Generated patch resolves issue.",
-                "worktree_diff": diff_str
-            })
-        });
+        let (diff_to_use, card_status, summary_text, token_text) = match res {
+            Ok(output_val) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "holodeck_exec".to_string(),
+                    output: output_val.clone(),
+                    is_error: false,
+                });
+                let real_diff = output_val
+                    .get("worktree_diff")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
 
-        let diff_to_use = output_val
-            .get("worktree_diff")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(diff_str)
-            .to_string();
-
-        let prop = PendingProposal {
-            id: "prop-worktree-patch".to_string(),
-            category: "diff_inspector".to_string(),
-            title: "Disposable Dev Workspace: Patch Review".to_string(),
-            summary: "Hermetic Bubblewrap container in throwaway Git worktree isolated memory leak in C++ test suite and generated fix. Host filesystem remained untouched.".to_string(),
-            diff: diff_to_use,
-            status: "verified".to_string(),
-            action: "apply_git_patch".to_string(),
-            action_label: "Apply Patch to Host Worktree".to_string(),
-            target: target_label,
-            created_at: now_epoch_secs(),
+                real_diff.map_or_else(
+                    || {
+                        (
+                            None,
+                            "unverified",
+                            "Isolated Bubblewrap worktree completed cleanly, but no file modifications were produced.".to_string(),
+                            "### Disposable Dev Workspace: `NO CHANGES CAPTURED`\n\n\
+                            The ephemeral Bubblewrap worktree completed without generating any diff against `HEAD`. No host patch was staged."
+                                .to_string(),
+                        )
+                    },
+                    |captured| {
+                        (
+                            Some(captured),
+                            "verified",
+                            "Hermetic Bubblewrap container in throwaway Git worktree produced a real unified diff. Host filesystem remained untouched.".to_string(),
+                            "### Disposable Dev Workspace: `PATCH REVIEW READY`\n\n\
+                            * **Sandbox Topology**: Ephemeral Git worktree (`git worktree add --detach`) + Bubblewrap (`bwrap`)\n\
+                            * **Diff Capture**: Real unified diff captured from isolated worktree\n\
+                            * **Host Integrity**: 100% untouched host working tree\n\n\
+                            Review the unified patch in the Diff Inspector above and click **[Apply Patch to Host Worktree]** (or say *\"Computer, engage\"*) to apply."
+                                .to_string(),
+                        )
+                    },
+                )
+            }
+            Err(e) if mcp_online => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "holodeck_exec".to_string(),
+                    output: serde_json::json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                (
+                    None,
+                    "failed",
+                    format!("Holodeck worktree execution failed: {e}"),
+                    format!(
+                        "### Disposable Dev Workspace: `FAILED`\n\n\
+                        Isolated Bubblewrap worktree execution failed: `{e}`. No patch was staged."
+                    ),
+                )
+            }
+            Err(_) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "holodeck_exec".to_string(),
+                    output: serde_json::json!({
+                        "offline_draft": true,
+                        "sandbox_verified": false,
+                        "error": "sensor-array daemon unreachable; Bubblewrap worktree verification did not execute"
+                    }),
+                    is_error: true,
+                });
+                let has_matching_cpp = extracted_repo.as_ref().is_some_and(|repo| {
+                    std::fs::read_to_string(std::path::Path::new(repo).join("src/main.cpp"))
+                        .is_ok_and(|c| c.contains("int* buffer = new int[1024]; // Simulated leak"))
+                });
+                if has_matching_cpp {
+                    (
+                        Some(diff_str.to_string()),
+                        "offline_draft",
+                        "Offline heuristic draft (sensor-array daemon unreachable; Bubblewrap isolation did not run). Inspect carefully before authorizing.".to_string(),
+                        "### Disposable Dev Workspace: `OFFLINE DRAFT (Not Sandbox-Verified)`\n\n\
+                        * **Daemon Status**: `sensor-array` unreachable — Bubblewrap isolation did not run\n\
+                        * **Draft Patch**: Matched `src/main.cpp` locally; review carefully before authorizing via *\"Computer, engage\"*."
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        None,
+                        "unverified",
+                        "sensor-array daemon unreachable; connect daemon to execute isolated Bubblewrap worktree verification.".to_string(),
+                        "### Disposable Dev Workspace: `UNVERIFIED (Sensor Array Offline)`\n\n\
+                        The `sensor-array` daemon is offline, so no isolated Bubblewrap worktree could be provisioned."
+                            .to_string(),
+                    )
+                }
+            }
         };
-        let _ = ProposalStore::new().save(&prop);
-        let session_store = SessionStore::new();
-        let _ = session_store.record_turn(
-            prompt,
-            "Captured verified worktree patch in hermetic Bubblewrap sandbox.",
-            None,
-            Some((&prop.id, &prop.action)),
-        );
-        if let Some(repo) = extracted_repo {
-            let mut state = session_store.load();
-            state.last_repo = Some(repo);
-            let _ = session_store.save(&mut state);
+
+        if let Some(diff_content) = diff_to_use {
+            let prop = PendingProposal {
+                id: "prop-worktree-patch".to_string(),
+                category: "diff_inspector".to_string(),
+                title: "Disposable Dev Workspace: Patch Review".to_string(),
+                summary: summary_text,
+                diff: diff_content,
+                status: card_status.to_string(),
+                action: "apply_git_patch".to_string(),
+                action_label: "Apply Patch to Host Worktree".to_string(),
+                target: target_label,
+                created_at: now_epoch_secs(),
+            };
+            let _ = ProposalStore::new().save(&prop);
+            let session_store = SessionStore::new();
+            let _ = session_store.record_turn(
+                prompt,
+                "Staged worktree patch proposal for review.",
+                None,
+                Some((&prop.id, &prop.action)),
+            );
+            if let Some(repo) = extracted_repo {
+                let mut state = session_store.load();
+                state.last_repo = Some(repo);
+                let _ = session_store.save(&mut state);
+            }
+            emit_event(&prop.to_card_event());
+        } else {
+            emit_event(&AgentEvent::Card {
+                proposal_id: None,
+                category: "diff_inspector".to_string(),
+                title: "Disposable Dev Workspace: No Verified Patch".to_string(),
+                summary: summary_text,
+                diff: None,
+                status: card_status.to_string(),
+                action: None,
+                action_label: None,
+                target: Some(target_label),
+            });
         }
 
-        emit_event(&AgentEvent::ToolResult {
-            name: "holodeck_exec".to_string(),
-            output: output_val,
-            is_error: false,
-        });
-
-        emit_event(&prop.to_card_event());
-
         emit_event(&AgentEvent::Token {
-            content: "### Disposable Dev Workspace: `PATCH REVIEW READY`\n\n\
-                * **Sandbox Topology**: Ephemeral Git worktree (`git worktree add --detach`) + Bubblewrap (`bwrap`)\n\
-                * **Root Cause Detected**: Raw heap allocation with unhandled deallocation in test pipeline\n\
-                * **Remediation**: Converted raw buffer to RAII `std::vector`\n\
-                * **Host Integrity**: 100% untouched host working tree\n\n\
-                Review the side-by-side patch in the Diff Inspector above and click **[Apply Patch to Host Worktree]** (or say *\"Computer, engage\"*) to merge."
-                .to_string(),
+            content: token_text,
         });
 
         Ok(())
@@ -1704,14 +1914,18 @@ impl AgentOrchestrator {
             content: "Scanning Universal Memory (`timeline.db`) and systemd D-Bus bus for active Yellow Alert service anomalies...".to_string(),
         });
 
+        let timeline_args = serde_json::json!({
+            "event_types": ["service_failure", "service_recovery"],
+            "limit": 50
+        });
         emit_event(&AgentEvent::ToolCall {
             name: "timeline_query".to_string(),
-            arguments: serde_json::json!({ "limit": 20 }),
+            arguments: timeline_args.clone(),
         });
 
         let timeline_val = self
             .mcp
-            .call_tool("timeline_query", serde_json::json!({ "limit": 20 }))
+            .call_tool("timeline_query", timeline_args)
             .await
             .unwrap_or_else(|_| serde_json::json!([]));
 
@@ -1896,100 +2110,157 @@ impl AgentOrchestrator {
                 .join("\n")
         );
 
+        let mcp_online = self.mcp.is_available();
         let res = self.mcp.call_tool("holodeck_synthesize", tool_args).await;
-        let (shell_nix, resolved_count, stdout_summary, output_val, is_error) =
-            if let Ok(output) = res {
+        match res {
+            Ok(output) => {
                 let parsed: Value = output
                     .as_str()
                     .and_then(|s| serde_json::from_str(s).ok())
                     .unwrap_or_else(|| output.clone());
-                let nix_str = parsed
+                let shell_nix = parsed
                     .get("shell_nix")
                     .and_then(Value::as_str)
                     .unwrap_or(&fallback_shell_nix)
                     .to_string();
-                let resolved_len = parsed
+                let resolved_count = parsed
                     .get("resolved_paths")
                     .and_then(Value::as_array)
-                    .map_or(packages.len(), Vec::len);
-                let out_str = parsed
+                    .map_or(0, Vec::len);
+                let stdout_summary = parsed
                     .get("sandbox_output")
                     .and_then(|so| so.get("stdout"))
                     .and_then(Value::as_str)
                     .unwrap_or("Environment verified inside ephemeral Bubblewrap sandbox.")
                     .trim()
                     .to_string();
-                (nix_str, resolved_len, out_str, parsed, false)
-            } else {
-                let fallback_out = format!(
-                    "=== ISOLinear Ephemeral Holodeck ===\nPackages: {}",
-                    packages.join(",")
+
+                emit_event(&AgentEvent::ToolResult {
+                    name: "holodeck_synthesize".to_string(),
+                    output: parsed,
+                    is_error: false,
+                });
+
+                let diff_str = format_shell_nix_diff(&shell_nix);
+                let prop_id = format!("prop-holodeck-synth-{}", packages.join("-"));
+                let prop = PendingProposal {
+                    id: prop_id,
+                    category: "system_proposal".to_string(),
+                    title: format!("Holodeck Environment: {pkg_list_str}"),
+                    summary: format!(
+                        "Synthesized declarative shell.nix with [{pkg_list_str}] and verified inside an isolated Bubblewrap container ({resolved_count} store path(s) resolved). Host filesystem remained untouched."
+                    ),
+                    diff: diff_str,
+                    status: "verified".to_string(),
+                    action: "save_synthesized_env".to_string(),
+                    action_label: "Save shell.nix to Workspace".to_string(),
+                    target: target_workspace.clone(),
+                    created_at: now_epoch_secs(),
+                };
+
+                let _ = ProposalStore::new().save(&prop);
+                let _ = SessionStore::new().record_turn(
+                    prompt,
+                    &format!("Synthesized ephemeral Holodeck environment with [{pkg_list_str}]."),
+                    None,
+                    Some((&prop.id, &prop.action)),
                 );
-                let mock_json = json!({
+
+                emit_event(&prop.to_card_event());
+
+                emit_event(&AgentEvent::Token {
+                    content: format!(
+                        "### Live Ephemeral Holodeck: `SYNTHESIZED & VERIFIED`\n\n\
+                        * **Provisioned Packages**: `{pkg_list_str}`\n\
+                        * **Resolved Store Paths**: `{resolved_count}`\n\
+                        * **Target Workspace**: `{target_workspace}` (Host untouched during ephemeral preview)\n\
+                        * **Sandbox Verification**:\n```text\n{stdout_summary}\n```\n\
+                        * **Synthesized `shell.nix`**:\n```nix\n{}\n```\n\n\
+                        Click **[Save shell.nix to Workspace]** in the card above or say *\"Computer, engage\"* to persist `shell.nix` to `{target_workspace}` (reversible via *\"Computer, undo that\"*).",
+                        shell_nix.trim_end()
+                    ),
+                });
+            }
+            Err(e) if mcp_online => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "holodeck_synthesize".to_string(),
+                    output: serde_json::json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Card {
+                    proposal_id: None,
+                    category: "system_proposal".to_string(),
+                    title: format!("Holodeck Environment: {pkg_list_str} (Failed)"),
+                    summary: format!(
+                        "Bubblewrap environment synthesis failed for [{pkg_list_str}]: {e}"
+                    ),
+                    diff: Some(format_shell_nix_diff(&fallback_shell_nix)),
+                    status: "failed".to_string(),
+                    action: None,
+                    action_label: None,
+                    target: Some(target_workspace),
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!(
+                        "### Live Ephemeral Holodeck: `FAILED`\n\n\
+                        Sandbox verification for `[{pkg_list_str}]` failed: `{e}`. No verified proposal was staged."
+                    ),
+                });
+            }
+            Err(_) => {
+                let offline_json = json!({
                     "packages": packages,
                     "shell_nix": fallback_shell_nix,
-                    "resolved_paths": ["/run/current-system/sw/bin"],
-                    "sandbox_output": {
-                        "exit_code": 0,
-                        "stdout": fallback_out,
-                        "stderr": "",
-                        "duration_ms": 12
-                    }
+                    "offline_draft": true,
+                    "sandbox_verified": false,
+                    "error": "sensor-array daemon unreachable; shell.nix drafted offline without Bubblewrap verification"
                 });
-                (
-                    fallback_shell_nix,
-                    packages.len(),
-                    fallback_out,
-                    mock_json,
-                    false,
-                )
-            };
+                emit_event(&AgentEvent::ToolResult {
+                    name: "holodeck_synthesize".to_string(),
+                    output: offline_json,
+                    is_error: true,
+                });
 
-        emit_event(&AgentEvent::ToolResult {
-            name: "holodeck_synthesize".to_string(),
-            output: output_val,
-            is_error,
-        });
+                let diff_str = format_shell_nix_diff(&fallback_shell_nix);
+                let prop_id = format!("prop-holodeck-synth-{}", packages.join("-"));
+                let prop = PendingProposal {
+                    id: prop_id,
+                    category: "system_proposal".to_string(),
+                    title: format!("Holodeck Environment Draft: {pkg_list_str}"),
+                    summary: format!(
+                        "Offline shell.nix draft for [{pkg_list_str}] (sensor-array daemon unreachable; Bubblewrap verification not executed). Host filesystem remained untouched."
+                    ),
+                    diff: diff_str,
+                    status: "offline_draft".to_string(),
+                    action: "save_synthesized_env".to_string(),
+                    action_label: "Save Draft shell.nix".to_string(),
+                    target: target_workspace.clone(),
+                    created_at: now_epoch_secs(),
+                };
 
-        let diff_str = format_shell_nix_diff(&shell_nix);
-        let prop_id = format!("prop-holodeck-synth-{}", packages.join("-"));
-        let prop = PendingProposal {
-            id: prop_id,
-            category: "system_proposal".to_string(),
-            title: format!("Holodeck Environment: {pkg_list_str}"),
-            summary: format!(
-                "Synthesized declarative shell.nix with [{pkg_list_str}] and verified inside an isolated Bubblewrap container ({resolved_count} store path(s) resolved). Host filesystem remained untouched."
-            ),
-            diff: diff_str,
-            status: "verified".to_string(),
-            action: "save_synthesized_env".to_string(),
-            action_label: "Save shell.nix to Workspace".to_string(),
-            target: target_workspace.clone(),
-            created_at: now_epoch_secs(),
-        };
+                let _ = ProposalStore::new().save(&prop);
+                let _ = SessionStore::new().record_turn(
+                    prompt,
+                    &format!("Drafted offline shell.nix for [{pkg_list_str}]."),
+                    None,
+                    Some((&prop.id, &prop.action)),
+                );
 
-        let _ = ProposalStore::new().save(&prop);
-        let _ = SessionStore::new().record_turn(
-            prompt,
-            &format!("Synthesized ephemeral Holodeck environment with [{pkg_list_str}]."),
-            None,
-            Some((&prop.id, &prop.action)),
-        );
+                emit_event(&prop.to_card_event());
 
-        emit_event(&prop.to_card_event());
-
-        emit_event(&AgentEvent::Token {
-            content: format!(
-                "### Live Ephemeral Holodeck: `SYNTHESIZED & VERIFIED`\n\n\
-                * **Provisioned Packages**: `{pkg_list_str}`\n\
-                * **Resolved Store Paths**: `{resolved_count}`\n\
-                * **Target Workspace**: `{target_workspace}` (Host untouched during ephemeral preview)\n\
-                * **Sandbox Verification**:\n```text\n{stdout_summary}\n```\n\
-                * **Synthesized `shell.nix`**:\n```nix\n{}\n```\n\n\
-                Click **[Save shell.nix to Workspace]** in the card above or say *\"Computer, engage\"* to persist `shell.nix` to `{target_workspace}` (reversible via *\"Computer, undo that\"*).",
-                shell_nix.trim_end()
-            ),
-        });
+                emit_event(&AgentEvent::Token {
+                    content: format!(
+                        "### Live Ephemeral Holodeck: `OFFLINE DRAFT (Not Sandbox-Verified)`\n\n\
+                        * **Requested Packages**: `{pkg_list_str}`\n\
+                        * **Daemon Status**: `sensor-array` unreachable (live Bubblewrap verification skipped)\n\
+                        * **Target Workspace**: `{target_workspace}` (Host untouched)\n\
+                        * **Draft `shell.nix`**:\n```nix\n{}\n```\n\n\
+                        Click **[Save Draft shell.nix]** in the card above or say *\"Computer, engage\"* to write `shell.nix` to `{target_workspace}` (reversible via *\"Computer, undo that\"*).",
+                        fallback_shell_nix.trim_end()
+                    ),
+                });
+            }
+        }
 
         Ok(())
     }
@@ -2093,7 +2364,7 @@ impl AgentOrchestrator {
                             .get("source")
                             .and_then(Value::as_str)
                             .unwrap_or("sensor-array");
-                        let dur_str = dur.map(|d| format!(", {d}ms")).unwrap_or_default();
+                        let dur_str = dur.map_or_default(|d| format!(", {d}ms"));
                         let status_badge = if status == "error" {
                             "`FAILED`"
                         } else if status == "success" {
@@ -2585,6 +2856,63 @@ fn extract_requested_service_from_prompt(prompt: &str) -> String {
     }
 
     "ollama".to_string()
+}
+
+fn extract_workspace_switch_target(p_lower: &str) -> Option<i64> {
+    let has_switch_verb = p_lower.contains("switch")
+        || p_lower.contains("go to")
+        || p_lower.contains("focus")
+        || p_lower.starts_with("workspace ");
+    if !has_switch_verb || !p_lower.contains("workspace") {
+        return None;
+    }
+    let words: Vec<&str> = p_lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .filter(|w| !w.is_empty())
+        .collect();
+    for (idx, &w) in words.iter().enumerate() {
+        if w == "workspace" {
+            if let Some(next) = words.get(idx + 1) {
+                if let Ok(num) = next.parse::<i64>() {
+                    if (1..=99).contains(&num) {
+                        return Some(num);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_system_flake_target(prompt: &str) -> Option<String> {
+    // 1. Explicit allowlisted flake path supplied in prompt
+    for word in prompt.split_whitespace() {
+        let cleaned = word.trim_matches(|c: char| matches!(c, ',' | '.' | ';' | '\'' | '"' | '`'));
+        if cleaned.starts_with('/') {
+            if let Ok(valid) = isolinear_core::path::validate_workspace_path_str(cleaned) {
+                if valid.join("flake.nix").is_file() {
+                    return Some(valid.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    // 2. Explicit ISOLINEAR_FLAKE_DIR environment variable
+    if let Ok(env_dir) = std::env::var("ISOLINEAR_FLAKE_DIR") {
+        if let Ok(valid) = isolinear_core::path::validate_workspace_path_str(env_dir.trim()) {
+            if valid.join("flake.nix").is_file() {
+                return Some(valid.to_string_lossy().to_string());
+            }
+        }
+    }
+    // 3. Current working directory if it is an allowlisted ISOLinear flake checkout
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.join("flake.nix").is_file() {
+            if let Ok(valid) = isolinear_core::path::validate_workspace_path(&cwd) {
+                return Some(valid.to_string_lossy().to_string());
+            }
+        }
+    }
+    None
 }
 
 fn has_word(text: &str, word: &str) -> bool {

@@ -500,6 +500,103 @@ async fn test_live_ephemeral_environment_synthesis_engage_and_undo_e2e(
 }
 
 #[tokio::test]
+async fn test_scenario_a_offline_truthfulness_and_workspace_switch_routing(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let proposal_dir = tmp.path().join("proposals");
+    let session_file = tmp.path().join("session.json");
+    let dead_socket = tmp.path().join("nonexistent-sensor.sock");
+    let bin_path = env!("CARGO_BIN_EXE_isolinear-agent");
+
+    // 1. Offline Scenario A must NOT fabricate PASSED / 3.4s; must report UNVERIFIED
+    let scen_a = tokio::process::Command::new(bin_path)
+        .args([
+            "run",
+            "--heuristic-only",
+            "--prompt",
+            "Computer, enable docker service",
+        ])
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(scen_a.status.success());
+    let scen_a_stdout = String::from_utf8_lossy(&scen_a.stdout);
+    assert!(
+        scen_a_stdout.contains("\"status\":\"unverified\""),
+        "Offline Scenario A must emit unverified card, got:\n{scen_a_stdout}"
+    );
+    assert!(
+        !scen_a_stdout.contains("\"status\":\"passed\""),
+        "Offline Scenario A must never fabricate PASSED status, got:\n{scen_a_stdout}"
+    );
+
+    // 2. apply_system_change against an invalid/non-allowlisted target must report SKIPPED, not SUCCESS
+    let noop_apply = tokio::process::Command::new(bin_path)
+        .args([
+            "apply",
+            "--action",
+            "apply_system_change",
+            "--target",
+            "Bare Metal (/etc/nixos)",
+        ])
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(noop_apply.status.success());
+    let noop_stdout = String::from_utf8_lossy(&noop_apply.stdout);
+    assert!(
+        noop_stdout.contains("SKIPPED"),
+        "No-op apply_system_change must report SKIPPED honestly, got:\n{noop_stdout}"
+    );
+    assert!(
+        !noop_stdout.contains("Generation Switch: `SUCCESS`"),
+        "No-op apply_system_change must never report SUCCESS, got:\n{noop_stdout}"
+    );
+
+    // 3. "switch to workspace 3" must dispatch hyprland_dispatch (not hyprland_get_windows)
+    let ws_out = tokio::process::Command::new(bin_path)
+        .args([
+            "run",
+            "--heuristic-only",
+            "--prompt",
+            "switch to workspace 3",
+        ])
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert!(ws_out.status.success());
+    let ws_stdout = String::from_utf8_lossy(&ws_out.stdout);
+    assert!(
+        ws_stdout.contains("\"name\":\"hyprland_dispatch\"")
+            && ws_stdout.contains("\"command\":\"workspace 3\""),
+        "switch to workspace 3 must invoke hyprland_dispatch, got:\n{ws_stdout}"
+    );
+
+    // 4. Direct `dispatch` subcommand exits 1 cleanly when sensor-array is offline
+    let dispatch_out = tokio::process::Command::new(bin_path)
+        .args(["dispatch", "--command", "workspace 3"])
+        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
+        .output()
+        .await?;
+    assert_eq!(
+        dispatch_out.status.code(),
+        Some(1),
+        "isolinear-agent dispatch must exit 1 when daemon is offline"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_session_and_proposal_ledger_survive_simulated_reboot_via_xdg_state_home(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;

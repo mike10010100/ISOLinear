@@ -110,3 +110,33 @@ fn test_synth_cli_fails_closed_on_eperm_and_never_runs_unsandboxed_on_host() {
         "holodeck synthesize must fail closed with non-zero exit status when guest command exits 1"
     );
 }
+
+#[test]
+fn test_synth_cli_fails_closed_on_missing_package() {
+    let bin = env!("CARGO_BIN_EXE_holodeck");
+
+    let out = std::process::Command::new(bin)
+        .args([
+            "synthesize",
+            "--packages",
+            "totallyNonexistentNixPkg999",
+            "--json",
+        ])
+        .output()
+        .expect("execute holodeck synthesize");
+
+    assert!(
+        !out.status.success(),
+        "holodeck synthesize must fail closed (non-zero exit) when a requested package is missing from the local Nix store"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let combined = format!("{stdout}\n{stderr}");
+    let hermetic_or_non_nix_bwrap_failure = combined.contains("BubblewrapNotFound")
+        || combined.contains("Operation not permitted")
+        || combined.contains("bwrap: Can't find source path /nix/store");
+    assert!(
+        combined.contains("[MISSING]") || hermetic_or_non_nix_bwrap_failure,
+        "Expected [MISSING] diagnostic (or fail-closed bwrap unavailability in hermetic/non-Nix CI); stdout={stdout}, stderr={stderr}"
+    );
+}

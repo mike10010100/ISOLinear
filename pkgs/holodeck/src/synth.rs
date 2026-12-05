@@ -214,8 +214,7 @@ pub fn resolve_package_bin_dirs(packages: &[String]) -> Vec<String> {
 
     let path_dirs: Vec<PathBuf> = std::env::var("PATH")
         .ok()
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
+        .map_or_default(|p| std::env::split_paths(&p).collect());
 
     for pkg in packages {
         let bin_name = canonical_binary_for_package(pkg);
@@ -287,18 +286,23 @@ pub fn resolve_package_bin_dirs(packages: &[String]) -> Vec<String> {
 }
 
 /// Builds the default verification command when no explicit command is supplied to `SynthConfig`.
+///
+/// Fails closed (exits non-zero) if any requested package binary could not be resolved into
+/// the synthesized sandbox environment.
 fn default_verification_command(packages: &[String]) -> Vec<String> {
     let mut script_parts = vec![
         "printf '=== ISOLinear Ephemeral Holodeck ===\\n'".to_string(),
         "printf 'Packages: %s\\n' \"$ISOLINEAR_HOLODECK_PACKAGES\"".to_string(),
+        "missing=0".to_string(),
     ];
 
     for pkg in packages {
         let bin = canonical_binary_for_package(pkg);
         script_parts.push(format!(
-            "if command -v {bin} >/dev/null 2>&1; then printf '  [OK] {pkg} (%s) -> %s\\n' '{bin}' \"$(command -v {bin})\"; else printf '  [PENDING] {pkg} (%s) declared in shell.nix\\n' '{bin}'; fi"
+            "if command -v {bin} >/dev/null 2>&1; then printf '  [OK] {pkg} (%s) -> %s\\n' '{bin}' \"$(command -v {bin})\"; else printf '  [MISSING] {pkg} (%s) not available in local Nix store\\n' '{bin}' >&2; missing=1; fi"
         ));
     }
+    script_parts.push("exit \"$missing\"".to_string());
 
     vec![
         "/bin/sh".to_string(),
@@ -307,11 +311,52 @@ fn default_verification_command(packages: &[String]) -> Vec<String> {
     ]
 }
 
+/// Resolves any still-missing packages using `nix build --no-link --print-out-paths`
+/// when outbound network mode is explicitly enabled.
+async fn resolve_missing_via_nix_build(packages: &[String], resolved: &mut Vec<String>) {
+    let Ok(nix_bin) = crate::simulation::discover_nix() else {
+        return;
+    };
+
+    for pkg in packages {
+        let bin_name = canonical_binary_for_package(pkg);
+        let already_found = resolved
+            .iter()
+            .any(|dir| Path::new(dir).join(bin_name).is_file());
+        if already_found {
+            continue;
+        }
+
+        let attr = format!("nixpkgs#{pkg}");
+        let out = tokio::process::Command::new(&nix_bin)
+            .args(["build", &attr, "--no-link", "--print-out-paths"])
+            .output()
+            .await;
+
+        if let Ok(output) = out {
+            if output.status.success() {
+                for line in String::from_utf8_lossy(&output.stdout).lines() {
+                    let bin_dir = PathBuf::from(line.trim()).join("bin");
+                    if bin_dir.is_dir() && is_hermetic_store_or_system_bin_dir(&bin_dir) {
+                        let s = bin_dir.to_string_lossy().to_string();
+                        if !resolved.contains(&s) {
+                            resolved.push(s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Synthesizes a declarative `shell.nix` environment and executes the requested command
 /// inside an isolated Bubblewrap (`bwrap`) container.
 pub async fn run_synthesized_sandbox(config: SynthConfig) -> Result<SynthResult> {
     let (normalized_packages, shell_nix) = synthesize_shell_nix(&config.packages)?;
-    let resolved_paths = resolve_package_bin_dirs(&normalized_packages);
+    let mut resolved_paths = resolve_package_bin_dirs(&normalized_packages);
+    if config.network {
+        resolve_missing_via_nix_build(&normalized_packages, &mut resolved_paths).await;
+    }
 
     // Prepare workspace or temporary staging directory for shell.nix
     let (workspace_for_sandbox, persisted_path, _ephemeral_guard, ro_binds) =
@@ -501,5 +546,28 @@ mod tests {
     fn test_synthesize_shell_nix_rejects_empty_package_list() {
         let empty: Vec<String> = Vec::new();
         assert!(synthesize_shell_nix(&empty).is_err());
+    }
+
+    #[test]
+    fn test_default_verification_command_fails_closed_on_missing_package() {
+        let cmd = default_verification_command(&["totallyNonexistentNixPkg999".to_string()]);
+        assert_eq!(cmd.len(), 3);
+        let script = &cmd[2];
+        assert!(script.contains("[MISSING]"));
+        assert!(script.contains("exit \"$missing\""));
+
+        let out = std::process::Command::new(&cmd[0]).args(&cmd[1..]).output();
+        assert!(out.is_ok(), "failed to run verification shell snippet");
+        if let Ok(output) = out {
+            assert!(
+                !output.status.success(),
+                "verification command must exit non-zero for missing packages"
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains("[MISSING]"),
+                "expected [MISSING] in verification stderr, got: {stderr}"
+            );
+        }
     }
 }

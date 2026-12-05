@@ -18,24 +18,30 @@
     ../../home
   ];
 
-  services.sensor-array.enable = true;
-  programs.holodeck.enable = true;
-
   isolinear = {
     enable = true;
-    programs.holodeck.profiles = {
-      default = {
-        network = false;
-        timeoutSecs = 120;
-        allowedDirectories = [ ];
-      };
-      dev = {
-        network = true;
-        timeoutSecs = 300;
-        allowedDirectories = [ "/tmp" ];
+    services.sensor-array.enable = true;
+    services.agent-bridge = {
+      enable = true;
+      speech.enable = true;
+    };
+    programs.holodeck = {
+      enable = true;
+      profiles = {
+        default = {
+          network = false;
+          timeoutSecs = 120;
+          allowedDirectories = [ ];
+        };
+        dev = {
+          network = true;
+          timeoutSecs = 300;
+          # Never bind bare /tmp into the sandbox (would override --tmpfs /tmp and expose host sockets);
+          # pass explicit project subdirectories via --workspace instead.
+          allowedDirectories = [ ];
+        };
       };
     };
-    services.agent-bridge.speech.enable = true;
   };
 
   networking.hostName = "workstation";

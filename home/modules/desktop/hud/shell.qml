@@ -19,6 +19,9 @@ ShellRoot {
     property var actionCards: []
     property string pendingAction: ""
     property string pendingTarget: ""
+    property int activeCardIndex: -1
+    property string activeCardOp: ""
+    property bool applyHadError: false
 
     // Telemetry state
     property string telNetState: "nominal"
@@ -133,7 +136,7 @@ ShellRoot {
     Process {
         id: wsProc
         property int targetWs: 1
-        command: ["isolinear-agent", "run", "--prompt", "switch to workspace " + targetWs]
+        command: ["isolinear-agent", "dispatch", "--command", "workspace " + targetWs]
         running: false
     }
 
@@ -211,8 +214,29 @@ ShellRoot {
         }
 
         onExited: (exitCode, exitStatus) => {
+            var succeeded = (exitCode === 0 && !root.applyHadError);
+            if (root.activeCardIndex >= 0 && root.activeCardIndex < root.actionCards.length) {
+                var list = root.actionCards.slice();
+                list[root.activeCardIndex].pending = false;
+                if (succeeded) {
+                    if (root.activeCardOp === "undo") {
+                        list[root.activeCardIndex].reverted = true;
+                        list[root.activeCardIndex].apply_failed = false;
+                    } else if (root.activeCardOp === "apply") {
+                        list[root.activeCardIndex].applied = true;
+                        list[root.activeCardIndex].reverted = false;
+                        list[root.activeCardIndex].apply_failed = false;
+                    }
+                } else {
+                    list[root.activeCardIndex].apply_failed = true;
+                }
+                root.actionCards = list;
+            }
+            root.activeCardIndex = -1;
+            root.activeCardOp = "";
+            root.applyHadError = false;
             if (root.agentState === "executing" || root.agentState === "thinking") {
-                root.agentState = "done";
+                root.agentState = succeeded ? "done" : "error";
             }
             if (!telemetryProc.running) {
                 telemetryProc.running = true;
@@ -221,36 +245,47 @@ ShellRoot {
     }
 
     function executeCardAction(card: var): void {
-        if (!card || !card.action) return;
+        if (!card || !card.action || applyProc.running) return;
+        var idx = -1;
+        var list = root.actionCards.slice();
+        for (var i = 0; i < list.length; i++) {
+            if ((card.proposal_id && list[i].proposal_id === card.proposal_id) || list[i].title === card.title) {
+                list[i].pending = true;
+                list[i].apply_failed = false;
+                idx = i;
+                break;
+            }
+        }
+        root.actionCards = list;
+        root.activeCardIndex = idx;
+        root.activeCardOp = "apply";
+        root.applyHadError = false;
         root.pendingAction = card.action;
         root.pendingTarget = card.target || "";
         root.agentState = "executing";
         applyProc.running = true;
-
-        var list = root.actionCards.slice();
-        for (var i = 0; i < list.length; i++) {
-            if (list[i].title === card.title) {
-                list[i].applied = true;
-                list[i].reverted = false;
-            }
-        }
-        root.actionCards = list;
     }
 
     function undoCardAction(card: var): void {
         if (!card || applyProc.running) return;
-        root.pendingAction = "undo";
-        root.pendingTarget = "";
-        root.agentState = "executing";
-        applyProc.running = true;
-
+        var idx = -1;
         var list = root.actionCards.slice();
         for (var i = 0; i < list.length; i++) {
-            if (list[i].title === card.title) {
-                list[i].reverted = true;
+            if ((card.proposal_id && list[i].proposal_id === card.proposal_id) || list[i].title === card.title) {
+                list[i].pending = true;
+                list[i].apply_failed = false;
+                idx = i;
+                break;
             }
         }
         root.actionCards = list;
+        root.activeCardIndex = idx;
+        root.activeCardOp = "undo";
+        root.applyHadError = false;
+        root.pendingAction = "undo";
+        root.pendingTarget = card.proposal_id || "";
+        root.agentState = "executing";
+        applyProc.running = true;
     }
 
     function discardCard(card: var): void {
@@ -317,6 +352,7 @@ ShellRoot {
             case "card":
                 var cards = root.actionCards.slice();
                 cards.push({
+                    proposal_id: evt.proposal_id || "",
                     category: evt.category || "system_proposal",
                     title: evt.title || "Action Proposal",
                     summary: evt.summary || "",
@@ -325,8 +361,10 @@ ShellRoot {
                     action: evt.action || "",
                     action_label: evt.action_label || "Apply",
                     target: evt.target || "",
+                    pending: false,
                     applied: false,
                     reverted: false,
+                    apply_failed: false,
                     discarded: false
                 });
                 root.actionCards = cards;
@@ -341,6 +379,9 @@ ShellRoot {
                 break;
 
             case "error":
+                if (applyProc.running) {
+                    root.applyHadError = true;
+                }
                 root.agentState = "error";
                 root.responseText += "\n[BREACH ERROR]: " + evt.message;
                 break;
@@ -1299,17 +1340,17 @@ ShellRoot {
                                             height: 20
                                             width: statusText.implicitWidth + 12
                                             radius: 4
-                                            color: modelData.reverted ? "#2b200e" : (modelData.applied ? "#122a1b" : (modelData.status === "passed" || modelData.status === "verified" ? "#0e2b33" : "#2a1215"))
-                                            border.color: modelData.reverted ? "#f5a623" : (modelData.applied ? "#2ea043" : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b"))
+                                            color: modelData.apply_failed ? "#2a1215" : (modelData.pending ? "#1d1a2e" : (modelData.reverted || modelData.status === "offline_draft" ? "#2b200e" : (modelData.applied ? "#122a1b" : (modelData.status === "passed" || modelData.status === "verified" ? "#0e2b33" : "#2a1215"))))
+                                            border.color: modelData.apply_failed ? "#ff4b4b" : (modelData.pending ? "#a371f7" : (modelData.reverted || modelData.status === "offline_draft" ? "#f5a623" : (modelData.applied ? "#2ea043" : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b"))))
 
                                             Text {
                                                 id: statusText
                                                 anchors.centerIn: parent
-                                                text: modelData.reverted ? "↺ REVERTED" : (modelData.applied ? "✓ APPLIED" : modelData.status.toUpperCase())
+                                                text: modelData.apply_failed ? "✗ FAILED" : (modelData.pending ? "… EXECUTING" : (modelData.reverted ? "↺ REVERTED" : (modelData.applied ? "✓ APPLIED" : modelData.status.toUpperCase())))
                                                 font.family: "JetBrains Mono"
                                                 font.pixelSize: 9
                                                 font.bold: true
-                                                color: modelData.reverted ? "#f5a623" : (modelData.applied ? "#2ea043" : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b"))
+                                                color: modelData.apply_failed ? "#ff4b4b" : (modelData.pending ? "#a371f7" : (modelData.reverted || modelData.status === "offline_draft" ? "#f5a623" : (modelData.applied ? "#2ea043" : (modelData.status === "passed" || modelData.status === "verified" ? "#00e5ff" : "#ff4b4b"))))
                                             }
                                         }
                                     }

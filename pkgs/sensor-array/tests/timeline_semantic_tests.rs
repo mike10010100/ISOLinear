@@ -482,3 +482,101 @@ async fn test_mcp_real_interface_timeline_query_and_record() {
         "holodeck_exec schema must expose 'timeout_secs' parameter"
     );
 }
+
+#[test]
+fn test_timeline_pruning_event_types_filter_and_audit_classification() {
+    use sensor_array::is_audit_worthy_tool;
+
+    // 1. Read-only telemetry polling tools and explicit timeline tools must not auto-audit
+    for read_only in [
+        "network_get_status",
+        "network_scan_wifi",
+        "power_get_status",
+        "audio_get_status",
+        "hyprland_get_workspaces",
+        "hyprland_get_windows",
+        "systemd_list_units",
+        "systemd_get_unit_status",
+        "systemd_get_unit_logs",
+        "timeline_query",
+        "timeline_record_event",
+    ] {
+        assert!(
+            !is_audit_worthy_tool(read_only),
+            "Read-only or timeline tool '{read_only}' must not auto-record into timeline.db"
+        );
+    }
+
+    for auditable in [
+        "systemd_restart_unit",
+        "audio_set_volume",
+        "media_control",
+        "hyprland_dispatch",
+        "holodeck_exec",
+        "holodeck_synthesize",
+        "holodeck_test_vm",
+    ] {
+        assert!(
+            is_audit_worthy_tool(auditable),
+            "Mutating/execution tool '{auditable}' must be auto-recorded into timeline.db"
+        );
+    }
+
+    // 2. event_types filter finds service_failure even when buried under 30 newer tool events
+    let store = TimelineStore::open_in_memory().expect("open memory store");
+    store
+        .record_event(&TimelineEntry {
+            id: None,
+            timestamp: 1_700_000_001,
+            iso_timestamp: "2023-11-14T22:13:21Z".to_string(),
+            event_type: "service_failure".to_string(),
+            source: "systemd-watcher".to_string(),
+            action: "systemd_unit_failed:redis.service".to_string(),
+            status: "error".to_string(),
+            duration_ms: None,
+            details: json!({"unit": "redis.service", "hypothesis": "OOM"}),
+            tags: vec!["yellow_alert".to_string()],
+        })
+        .expect("record failure");
+
+    for i in 0..30_u64 {
+        store
+            .record_event(&TimelineEntry {
+                id: None,
+                timestamp: 1_700_000_100 + i,
+                iso_timestamp: "2023-11-14T22:15:00Z".to_string(),
+                event_type: "tool_execution".to_string(),
+                source: "sensor-array".to_string(),
+                action: "holodeck_exec".to_string(),
+                status: "success".to_string(),
+                duration_ms: Some(10),
+                details: json!({"i": i}),
+                tags: vec!["holodeck".to_string()],
+            })
+            .expect("record tool");
+    }
+
+    let alert_events = store
+        .query_events(&TimelineFilter {
+            event_types: Some(vec![
+                "service_failure".to_string(),
+                "service_recovery".to_string(),
+            ]),
+            limit: Some(20),
+            ..Default::default()
+        })
+        .expect("query filtered alerts");
+    assert_eq!(alert_events.len(), 1);
+    assert_eq!(alert_events[0].action, "systemd_unit_failed:redis.service");
+
+    // 3. prune_excess_rows bounds total stored rows to keep only newest N
+    let deleted = store.prune_excess_rows(5).expect("prune rows");
+    assert_eq!(deleted, 26);
+    let remaining = store
+        .query_events(&TimelineFilter {
+            limit: Some(100),
+            ..Default::default()
+        })
+        .expect("query remaining");
+    assert_eq!(remaining.len(), 5);
+}

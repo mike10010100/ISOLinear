@@ -505,8 +505,7 @@ impl NetworkClient {
         let ssid = ap_props
             .get("Ssid")
             .and_then(|v| Variant::from(v.clone()).downcast::<Vec<u8>>().ok())
-            .map(|b: Vec<u8>| String::from_utf8_lossy(&b).to_string())
-            .unwrap_or_default();
+            .map_or_default(|b: Vec<u8>| String::from_utf8_lossy(&b).to_string());
 
         if ssid.is_empty() {
             return None;

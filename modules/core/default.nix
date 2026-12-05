@@ -58,7 +58,13 @@ in
       "flakes"
     ];
     auto-optimise-store = true;
-    trusted-users = [
+    sandbox = true;
+    # Keep trusted-users restricted to root (trusted-users is root-equivalent on NixOS);
+    # @wheel operators use the daemon through allowed-users without bypassing build sandboxing.
+    trusted-users = lib.mkForce [
+      "root"
+    ];
+    allowed-users = [
       "root"
       "@wheel"
     ];
@@ -124,11 +130,9 @@ in
         RANDOM_PW=$(head -c 16 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 16)
         ${pkgs.openssl}/bin/openssl passwd -6 "$RANDOM_PW" > /persist/secrets/${userName}-password.hash
         chmod 600 /persist/secrets/${userName}-password.hash
-        echo "$RANDOM_PW" > /persist/secrets/${userName}-initial-password.txt
-        chmod 600 /persist/secrets/${userName}-initial-password.txt
         echo "=================================================================" >&2
         echo "GENERATED INITIAL OPERATOR PASSWORD: $RANDOM_PW" >&2
-        echo "Stored in /persist/secrets/${userName}-initial-password.txt (mode 0600)" >&2
+        echo "Hash written to /persist/secrets/${userName}-password.hash (plaintext not persisted)" >&2
         echo "=================================================================" >&2
       fi
     '';
