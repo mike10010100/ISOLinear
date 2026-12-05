@@ -609,13 +609,12 @@ impl AgentOrchestrator {
                         let ips = dev
                             .get("ip4_addresses")
                             .and_then(|a| a.as_array())
-                            .map(|arr| {
+                            .map_or_default(|arr| {
                                 arr.iter()
                                     .filter_map(|v| v.as_str())
                                     .collect::<Vec<_>>()
                                     .join(", ")
-                            })
-                            .unwrap_or_default();
+                            });
                         let gw = dev
                             .get("gateway")
                             .and_then(|g| g.as_str())
@@ -2365,7 +2364,7 @@ impl AgentOrchestrator {
                             .get("source")
                             .and_then(Value::as_str)
                             .unwrap_or("sensor-array");
-                        let dur_str = dur.map(|d| format!(", {d}ms")).unwrap_or_default();
+                        let dur_str = dur.map_or_default(|d| format!(", {d}ms"));
                         let status_badge = if status == "error" {
                             "`FAILED`"
                         } else if status == "success" {

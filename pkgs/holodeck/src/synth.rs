@@ -214,8 +214,7 @@ pub fn resolve_package_bin_dirs(packages: &[String]) -> Vec<String> {
 
     let path_dirs: Vec<PathBuf> = std::env::var("PATH")
         .ok()
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
+        .map_or_default(|p| std::env::split_paths(&p).collect());
 
     for pkg in packages {
         let bin_name = canonical_binary_for_package(pkg);

@@ -136,11 +136,7 @@ async fn test_in_process_holodeck_exec_via_registry() {
         .await
         .expect("holodeck_exec tool call failed");
 
-    let text = result
-        .content
-        .first()
-        .map(|c| c.text.as_str())
-        .unwrap_or("");
+    let text = result.content.first().map_or("", |c| c.text.as_str());
 
     if !result.is_error {
         assert!(

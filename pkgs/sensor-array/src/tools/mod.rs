@@ -630,13 +630,12 @@ impl ToolRegistry {
         let tags: Vec<String> = args
             .get("tags")
             .and_then(Value::as_array)
-            .map(|arr| {
+            .map_or_default(|arr| {
                 arr.iter()
                     .filter_map(Value::as_str)
                     .map(String::from)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
 
         let now = now_epoch_secs();
         let entry = TimelineEntry {
