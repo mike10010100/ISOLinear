@@ -132,10 +132,11 @@ fn test_synth_cli_fails_closed_on_missing_package() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     let combined = format!("{stdout}\n{stderr}");
-    let hermetic_build_without_bwrap =
-        combined.contains("BubblewrapNotFound") || combined.contains("Operation not permitted");
+    let hermetic_or_non_nix_bwrap_failure = combined.contains("BubblewrapNotFound")
+        || combined.contains("Operation not permitted")
+        || combined.contains("bwrap: Can't find source path /nix/store");
     assert!(
-        combined.contains("[MISSING]") || hermetic_build_without_bwrap,
-        "Expected [MISSING] diagnostic (or fail-closed bwrap unavailability in hermetic build sandbox); stdout={stdout}, stderr={stderr}"
+        combined.contains("[MISSING]") || hermetic_or_non_nix_bwrap_failure,
+        "Expected [MISSING] diagnostic (or fail-closed bwrap unavailability in hermetic/non-Nix CI); stdout={stdout}, stderr={stderr}"
     );
 }
