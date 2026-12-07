@@ -1107,6 +1107,37 @@ fn count_diff_line_stats(diff: &str) -> (usize, usize) {
     (added, removed)
 }
 
+/// Records a live Dynamic Canvas or Theme mutation in the unified Time-Travel Execution Ledger
+/// so *"Computer, undo that"* and `isolinear-agent undo` revert visual changes in exact LIFO order.
+pub fn record_canvas_or_theme_ledger_entry(
+    store: &ProposalStore,
+    proposal_id: &str,
+    target: &str,
+    files_modified: Vec<String>,
+) -> Result<ExecutionLedgerEntry> {
+    let ledger_id = format!(
+        "ledger-{}-{}",
+        now_epoch_millis(),
+        sanitize_filename_id(proposal_id)
+    );
+    let entry = ExecutionLedgerEntry {
+        ledger_id,
+        proposal_id: proposal_id.to_string(),
+        action: "canvas_or_theme_change".to_string(),
+        target: target.to_string(),
+        diff: String::new(),
+        patch_applied: true,
+        files_modified,
+        previous_file_snapshot: None,
+        previous_generation: None,
+        switched_live: true,
+        applied_at: now_epoch_secs(),
+        reverted_at: None,
+    };
+    let _ = store.record_ledger_entry(&entry)?;
+    Ok(entry)
+}
+
 /// Atomically reverses the most recently applied (non-reverted) proposal in the Time-Travel Ledger.
 #[allow(clippy::too_many_lines)]
 pub async fn undo_last_proposal(
@@ -1114,11 +1145,55 @@ pub async fn undo_last_proposal(
     store: &ProposalStore,
     target_id: Option<&str>,
 ) -> Result<UndoOutcome> {
-    let entry = store.find_undo_candidate(target_id).ok_or_else(|| {
-        crate::error::AgentError::InvalidRequest(
+    let Some(entry) = store.find_undo_candidate(target_id) else {
+        // Fallback: if no proposal ledger entry is active, check if Sensor Array has a live canvas/theme snapshot to undo
+        if target_id.is_none() && mcp.is_available() {
+            if let Ok(state) = mcp.call_tool("canvas_list_panels", json!({})).await {
+                let depth = state
+                    .get("undo_depth")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                if depth > 0 {
+                    let snap = mcp.call_tool("canvas_undo", json!({})).await?;
+                    let snap_id = snap
+                        .get("snapshot_id")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("canvas-snapshot")
+                        .to_string();
+                    let kind = snap
+                        .get("kind")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("canvas")
+                        .to_string();
+                    let target = snap
+                        .get("target_path")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("canvas")
+                        .to_string();
+                    let markdown_summary = format!(
+                        "### Time-Travel Rollback: `REVERTED`\n\n\
+                        * **Canvas Snapshot**: `{snap_id}` (`{kind}`)\n\
+                        * **Restored Target**: `{target}`\n\
+                        * **On-Disk State Reversed**: `true`\n\n\
+                        Live dynamic canvas / visual theme restored to its previous snapshot."
+                    );
+                    return Ok(UndoOutcome {
+                        ledger_id: snap_id.clone(),
+                        proposal_id: snap_id,
+                        action: "canvas_or_theme_change".to_string(),
+                        target: target.clone(),
+                        patch_reversed: true,
+                        files_restored: vec![target],
+                        rolled_back_generation: None,
+                        markdown_summary,
+                    });
+                }
+            }
+        }
+        return Err(crate::error::AgentError::InvalidRequest(
             "No active applied changes found in the execution ledger to undo.".to_string(),
-        )
-    })?;
+        ));
+    };
 
     let mut patch_reversed = false;
     let mut rolled_back_generation: Option<String> = None;
@@ -1176,6 +1251,16 @@ pub async fn undo_last_proposal(
         }
         "restart_systemd_unit" => {
             patch_reversed = true;
+        }
+        "canvas_or_theme_change" if mcp.is_available() => {
+            if let Ok(output) = mcp.call_tool("canvas_undo", json!({})).await {
+                let is_err = output
+                    .get("isError")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+                    || output.get("error").is_some();
+                patch_reversed = !is_err;
+            }
         }
         _ => {}
     }

@@ -22,6 +22,7 @@
 //! Follows the Rust Best Practices Blueprint for zero production panics,
 //! strict linting, and defensive concurrency.
 
+pub mod canvas;
 pub mod dbus;
 pub mod desktop;
 pub mod display;

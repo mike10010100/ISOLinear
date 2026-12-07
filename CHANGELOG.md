@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-07
+
+### Added
+
+- **Phase 2: Dynamic QML Canvas & Live Hot-Reload Aesthetics (`pkgs/sensor-array`, 33 MCP Tools)**:
+  - **Dynamic Canvas & Theme Engine (`canvas/mod.rs`, `canvas/templates.rs`)**: Added `CanvasManager`, `ThemeConfig` (5 curated presets: `abyssal_cyan`, `warp_amber`, `nebula_violet`, `emerald_matrix`, `minimal_mono`), GPU-accelerated Qt6/QML screensaver templates (`starfield`, `orbital_clock`, `telemetry_matrix`, `minimal`), live schematic templates (`system_schematic`, `network_schematic`), and an automatic LIFO snapshot undo stack (`~/.local/state/isolinear/canvas/history/`).
+  - **6 New Canvas & Theme MCP Tools**: Registered `canvas_render_qml`, `canvas_list_panels`, `canvas_dismiss`, `canvas_undo`, `theme_get`, and `theme_set` (with automatic Universal Memory auditing on mutating tools).
+  - **Pure `QtQuick` Safety Validator (`validate_qml_source`)**: Enforces bounded 128 KiB QML payloads, `import QtQuick`, balanced braces, safe panel slug IDs, and blocks host process execution / secret exfiltration constructs (`Quickshell.Io`, `Process`, `Qt.openUrlExternally`, `XMLHttpRequest`, `.ssh/`, `.gnupg/`, `/etc`, `/persist`).
+  - **Live Hyprland Compositor Sync (`hyprland/mod.rs`)**: Added `HyprlandClient::apply_live_aesthetics` to push live border colors, rounding, gaps, and blur changes to Hyprland without restarts.
+- **Quickshell Dynamic Applet Host & Live Theme Engine (`home/modules/desktop/hud/shell.qml`)**:
+  - Bound HUD chrome, top telemetry bar, and 4 GPU-accelerated desktop wallpaper backdrop modes (`grid`, `starfield`, `orbital`, `minimal`) to live `theme.json` tokens reloaded via `isolinear-agent theme` and Quickshell IPC (`reloadTheme`).
+  - Added floating **Dynamic QML Canvas `PanelWindow`** (`WlrLayer.Top`) with live `Loader`, error boundary, `[ ↺ UNDO ]`, `[ ✕ ]` dismiss, and top-bar `◈ CANVAS` toggle pill (`reloadCanvas`, `dismissCanvas`).
+  - Added fullscreen **Live Screensaver Preview `PanelWindow`** (`WlrLayer.Overlay`) with instant Escape/click exit (`previewScreensaver`).
+- **Agent Bridge Tier-1 Visual Routing & Unified Time-Travel Undo (`pkgs/agent-bridge`)**:
+  - Added Tier-1 conversational routing for live schematics/dashboards, screensaver swapping & cycling (*"The screensaver is ugly, let's change it"*), theme/wallpaper customization, and canvas listing/dismissal.
+  - Wired `canvas_or_theme_change` into the unified Time-Travel Execution Ledger (`ProposalStore` + `undo_last_proposal`) so *"Computer, undo that"* and `isolinear-agent undo` revert live themes, screensavers, and dynamic QML panels in LIFO order.
+  - Added `isolinear-agent theme` and `isolinear-agent canvas-dismiss` CLI subcommands.
+
 ## [0.7.0] - 2026-12-07
 
 ### Added

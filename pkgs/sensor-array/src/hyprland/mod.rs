@@ -272,6 +272,49 @@ impl HyprlandClient {
             Ok(response)
         }
     }
+
+    /// Applies validated live compositor aesthetic keywords (border colors, rounding, gaps, blur)
+    /// directly via Hyprland's IPC socket with zero restarts.
+    pub async fn apply_live_aesthetics(
+        &self,
+        active_hex: &str,
+        inactive_hex: &str,
+        rounding: u32,
+        gaps_in: u32,
+        gaps_out: u32,
+        blur_enabled: bool,
+    ) -> Result<()> {
+        let active_rgb = active_hex.trim().trim_start_matches('#');
+        let inactive_rgb = inactive_hex.trim().trim_start_matches('#');
+        if active_rgb.len() != 6
+            || inactive_rgb.len() != 6
+            || !active_rgb.chars().all(|c| c.is_ascii_hexdigit())
+            || !inactive_rgb.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(SensorError::InvalidRequest(
+                "Invalid RGB hex color supplied to apply_live_aesthetics".to_string(),
+            ));
+        }
+
+        let r = rounding.min(24);
+        let gi = gaps_in.min(32);
+        let go = gaps_out.min(48);
+        let blur_val = if blur_enabled { "true" } else { "false" };
+
+        let keywords = [
+            format!("keyword general:col.active_border rgb({active_rgb})"),
+            format!("keyword general:col.inactive_border rgb({inactive_rgb})"),
+            format!("keyword decoration:rounding {r}"),
+            format!("keyword general:gaps_in {gi}"),
+            format!("keyword general:gaps_out {go}"),
+            format!("keyword decoration:blur:enabled {blur_val}"),
+        ];
+
+        for kw in &keywords {
+            Self::query_raw(kw).await?;
+        }
+        Ok(())
+    }
 }
 
 /// Shell interpreters, privilege escalators, scripting runtimes, and destructive/exfiltration

@@ -143,6 +143,10 @@ enum Commands {
         #[arg(short, long)]
         command: String,
     },
+    /// Queries the live visual theme and Dynamic QML Canvas state for Quickshell hot-reload.
+    Theme,
+    /// Dismisses the active Dynamic QML Canvas overlay via `sensor-array`.
+    CanvasDismiss,
 }
 
 fn safe_println(s: &str) {
@@ -489,9 +493,73 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Commands::Theme => {
+            let theme = mcp
+                .call_tool("theme_get", serde_json::json!({}))
+                .await
+                .unwrap_or_else(|_| read_fallback_theme_json());
+            let canvas = mcp
+                .call_tool("canvas_list_panels", serde_json::json!({}))
+                .await
+                .unwrap_or_else(|_| {
+                    serde_json::json!({
+                        "active_panel": null,
+                        "panels": [],
+                        "screensaver_path": null,
+                        "undo_depth": 0
+                    })
+                });
+            let combined = serde_json::json!({
+                "theme": theme,
+                "canvas": canvas,
+            });
+            safe_println(&serde_json::to_string(&combined)?);
+        }
+        Commands::CanvasDismiss => {
+            let _ = mcp.call_tool("canvas_dismiss", serde_json::json!({})).await;
+            safe_println(r#"{"dismissed":true}"#);
+        }
     }
 
     Ok(())
+}
+
+fn read_fallback_theme_json() -> serde_json::Value {
+    let path = std::env::var("ISOLINEAR_THEME_FILE").map_or_else(
+        |_| {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME")
+                        .filter(|v| !v.is_empty())
+                        .map(|h| std::path::PathBuf::from(h).join(".config"))
+                })
+                .unwrap_or_else(std::env::temp_dir)
+                .join("isolinear/theme.json")
+        },
+        std::path::PathBuf::from,
+    );
+    if let Ok(bytes) = std::fs::read(path) {
+        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            return val;
+        }
+    }
+    serde_json::json!({
+        "name": "abyssal_cyan",
+        "bg": "#0a0b10",
+        "bg_dark": "#06070a",
+        "surface": "#12151f",
+        "border": "#1c2132",
+        "accent": "#00e5ff",
+        "accent_alt": "#00b4d8",
+        "purple": "#a371f7",
+        "text": "#e6edf3",
+        "muted": "#8b949e",
+        "wallpaper_style": "grid",
+        "screensaver_style": "starfield",
+        "revision": 1
+    })
 }
 
 async fn handle_apply_action(mcp: &McpClient, action: &str, target: Option<&str>) -> Result<()> {

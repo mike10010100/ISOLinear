@@ -1,5 +1,6 @@
 //! MCP Tool definitions, schemas, and execution handlers.
 
+use crate::canvas::{CanvasManager, ThemePatch};
 use crate::dbus::{BluetoothClient, NetworkClient, PowerClient, SystemdClient, SystemdScope};
 use crate::desktop::DesktopClient;
 use crate::display::DisplayClient;
@@ -24,6 +25,7 @@ pub struct ToolRegistry {
     display: DisplayClient,
     system: SystemClient,
     desktop: DesktopClient,
+    canvas: CanvasManager,
     hyprland: HyprlandClient,
     media: MediaClient,
     timeline: Arc<TimelineStore>,
@@ -41,6 +43,7 @@ impl ToolRegistry {
         let display = DisplayClient::new(system_conn.clone());
         let system = SystemClient::new(system_conn);
         let desktop = DesktopClient::new(session_conn.clone());
+        let canvas = CanvasManager::new();
         let hyprland = HyprlandClient::new();
         let media = MediaClient::new(session_conn);
         let timeline = Arc::new(TimelineStore::open_default()?);
@@ -53,6 +56,7 @@ impl ToolRegistry {
             display,
             system,
             desktop,
+            canvas,
             hyprland,
             media,
             timeline,
@@ -86,6 +90,7 @@ impl ToolRegistry {
         tools.extend(display_and_system_tools());
         tools.extend(audio_tools());
         tools.extend(desktop_tools());
+        tools.extend(canvas_and_theme_tools());
         tools.extend(hyprland_tools());
         tools.extend(holodeck_tools());
         tools.extend(timeline_tools());
@@ -115,6 +120,12 @@ impl ToolRegistry {
             "notify_send" => self.handle_notify_send(args.clone()).await,
             "clipboard_get" => self.handle_clipboard_get().await,
             "clipboard_set" => self.handle_clipboard_set(args.clone()).await,
+            "canvas_render_qml" => self.handle_canvas_render_qml(args.clone()).await,
+            "canvas_list_panels" => self.handle_canvas_list_panels(),
+            "canvas_dismiss" => self.handle_canvas_dismiss(args.clone()).await,
+            "canvas_undo" => self.handle_canvas_undo().await,
+            "theme_get" => self.handle_theme_get(),
+            "theme_set" => self.handle_theme_set(args.clone()).await,
             "hyprland_get_workspaces" => self.handle_hyprland_workspaces().await,
             "hyprland_get_windows" => self.handle_hyprland_windows().await,
             "hyprland_dispatch" => self.handle_hyprland_dispatch(args.clone()).await,
@@ -400,6 +411,108 @@ impl ToolRegistry {
         });
         Ok(CallToolResult::success(serde_json::to_string_pretty(
             &resp,
+        )?))
+    }
+
+    async fn handle_canvas_render_qml(&self, args: Value) -> Result<CallToolResult> {
+        let id = args
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'id' argument".to_string()))?;
+        let title = args.get("title").and_then(Value::as_str).unwrap_or(id);
+        let kind = args.get("kind").and_then(Value::as_str).unwrap_or("panel");
+
+        let theme = self.canvas.get_theme();
+        let qml_source = if let Some(src) = args.get("qml_source").and_then(Value::as_str) {
+            src.to_string()
+        } else if let Some(template) = args.get("template").and_then(Value::as_str) {
+            if kind.eq_ignore_ascii_case("screensaver")
+                || matches!(
+                    template.trim().to_ascii_lowercase().as_str(),
+                    "starfield" | "orbital_clock" | "telemetry_matrix" | "minimal"
+                )
+            {
+                crate::canvas::templates::render_screensaver_qml(
+                    template,
+                    &theme.accent,
+                    &theme.bg_dark,
+                )
+            } else {
+                crate::canvas::templates::render_schematic_qml(template, title, &theme.accent)
+            }
+        } else {
+            return Err(SensorError::InvalidRequest(
+                "Either 'qml_source' or 'template' must be provided".to_string(),
+            ));
+        };
+
+        let meta = self.canvas.render_qml(id, title, kind, &qml_source).await?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &meta,
+        )?))
+    }
+
+    fn handle_canvas_list_panels(&self) -> Result<CallToolResult> {
+        let summary = self.canvas.list_panels();
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &summary,
+        )?))
+    }
+
+    async fn handle_canvas_dismiss(&self, args: Value) -> Result<CallToolResult> {
+        let remove_id = args.get("remove_id").and_then(Value::as_str);
+        let res = self.canvas.dismiss(remove_id).await?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
+    }
+
+    async fn handle_canvas_undo(&self) -> Result<CallToolResult> {
+        let snap = self.canvas.undo_last().await?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &snap,
+        )?))
+    }
+
+    fn handle_theme_get(&self) -> Result<CallToolResult> {
+        let theme = self.canvas.get_theme();
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &theme,
+        )?))
+    }
+
+    async fn handle_theme_set(&self, args: Value) -> Result<CallToolResult> {
+        let patch = ThemePatch {
+            preset: args.get("preset").and_then(Value::as_str).map(String::from),
+            accent: args.get("accent").and_then(Value::as_str).map(String::from),
+            bg: args.get("bg").and_then(Value::as_str).map(String::from),
+            wallpaper_style: args
+                .get("wallpaper_style")
+                .and_then(Value::as_str)
+                .map(String::from),
+            screensaver_style: args
+                .get("screensaver_style")
+                .and_then(Value::as_str)
+                .map(String::from),
+            rounding: args
+                .get("rounding")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok()),
+            gaps_in: args
+                .get("gaps_in")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok()),
+            gaps_out: args
+                .get("gaps_out")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok()),
+            blur_enabled: args.get("blur_enabled").and_then(Value::as_bool),
+            preview_screensaver: args
+                .get("preview_screensaver")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        };
+        let updated = self.canvas.set_theme(&patch).await?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &updated,
         )?))
     }
 
@@ -825,6 +938,10 @@ pub fn is_audit_worthy_tool(name: &str) -> bool {
             | "media_control"
             | "notify_send"
             | "clipboard_set"
+            | "canvas_render_qml"
+            | "canvas_dismiss"
+            | "canvas_undo"
+            | "theme_set"
             | "hyprland_dispatch"
             | "holodeck_exec"
             | "holodeck_synthesize"
@@ -1172,6 +1289,139 @@ fn desktop_tools() -> Vec<Tool> {
     ]
 }
 
+#[allow(clippy::too_many_lines)]
+fn canvas_and_theme_tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "canvas_render_qml".to_string(),
+            description: "Synthesize, validate, and hot-load a native Wayland Quickshell QML panel, live schematic, dashboard, or screensaver in under 2 seconds (with automatic LIFO undo snapshot)."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "Safe slug identifier (e.g. 'system-schematic', 'screensaver')"
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Display title shown in the dynamic canvas header"
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["panel", "schematic", "dashboard", "screensaver"],
+                        "description": "Canvas surface kind (default: 'panel')"
+                    },
+                    "qml_source": {
+                        "type": "string",
+                        "description": "Pure declarative QtQuick QML source bound to read-only `root` telemetry properties"
+                    },
+                    "template": {
+                        "type": "string",
+                        "enum": ["system_schematic", "network_schematic", "starfield", "orbital_clock", "telemetry_matrix", "minimal"],
+                        "description": "Optional built-in QML template to render instead of raw qml_source"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "canvas_list_panels".to_string(),
+            description: "List saved dynamic QML panels, currently displayed canvas state, active screensaver, and undo snapshot depth."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        Tool {
+            name: "canvas_dismiss".to_string(),
+            description: "Dismiss the active dynamic QML canvas panel or screensaver preview, optionally removing a saved panel by id."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "remove_id": {
+                        "type": "string",
+                        "description": "Optional saved panel slug to delete from disk"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "canvas_undo".to_string(),
+            description: "Atomically revert the most recent live canvas QML or theme/screensaver change in LIFO order and hot-reload Quickshell and Hyprland."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        Tool {
+            name: "theme_get".to_string(),
+            description: "Read the active live ISOLinear visual theme, wallpaper style, screensaver style, and Hyprland aesthetic settings."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        Tool {
+            name: "theme_set".to_string(),
+            description: "Live hot-reload visual theme palette, wallpaper style, screensaver style, and Hyprland borders/rounding/gaps/blur (recorded for instant undo)."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "preset": {
+                        "type": "string",
+                        "enum": ["abyssal_cyan", "warp_amber", "nebula_violet", "emerald_matrix", "minimal_mono"],
+                        "description": "Optional curated visual preset"
+                    },
+                    "accent": {
+                        "type": "string",
+                        "description": "Optional primary accent hex color (#RRGGBB)"
+                    },
+                    "bg": {
+                        "type": "string",
+                        "description": "Optional background hex color (#RRGGBB)"
+                    },
+                    "wallpaper_style": {
+                        "type": "string",
+                        "enum": ["grid", "starfield", "orbital", "minimal"],
+                        "description": "Desktop backdrop style"
+                    },
+                    "screensaver_style": {
+                        "type": "string",
+                        "enum": ["starfield", "orbital_clock", "telemetry_matrix", "minimal"],
+                        "description": "Live screensaver QML style"
+                    },
+                    "rounding": {
+                        "type": "integer",
+                        "description": "Hyprland window corner rounding (0..24)"
+                    },
+                    "gaps_in": {
+                        "type": "integer",
+                        "description": "Hyprland inner window gaps (0..32)"
+                    },
+                    "gaps_out": {
+                        "type": "integer",
+                        "description": "Hyprland outer gaps (0..48)"
+                    },
+                    "blur_enabled": {
+                        "type": "boolean",
+                        "description": "Enable or disable compositor background blur"
+                    },
+                    "preview_screensaver": {
+                        "type": "boolean",
+                        "description": "Immediately open a live preview of the updated screensaver"
+                    }
+                }
+            }),
+        },
+    ]
+}
+
 fn audio_tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -1470,6 +1720,8 @@ fn tool_category(name: &str) -> &'static str {
         "media"
     } else if name.starts_with("notify") || name.starts_with("clipboard") {
         "desktop"
+    } else if name.starts_with("canvas") || name.starts_with("theme") {
+        "canvas"
     } else if name.starts_with("hyprland") {
         "hyprland"
     } else if name.starts_with("holodeck") {

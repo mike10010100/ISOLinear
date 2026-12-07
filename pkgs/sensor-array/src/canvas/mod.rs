@@ -1,0 +1,961 @@
+//! Dynamic QML Canvas & Live Hot-Reload Aesthetics Engine (Phase 2).
+//!
+//! Enables the Ship's Computer to synthesize, validate, hot-load, and instantaneously
+//! revert native Wayland Quickshell QML panels, live schematics, dashboards,
+//! screensavers, and live visual themes in under 2 seconds.
+
+pub mod templates;
+
+use crate::error::{Result, SensorError};
+use crate::hyprland::HyprlandClient;
+use crate::timeline::now_epoch_secs;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Maximum permitted size for a generated QML source file (128 KiB).
+pub const MAX_QML_BYTES: usize = 131_072;
+
+/// Declarative live visual theme and compositor aesthetic settings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ThemeConfig {
+    /// Theme preset or custom name (e.g. `"abyssal_cyan"`, `"warp_amber"`, `"nebula_violet"`).
+    pub name: String,
+    /// Primary background color (`#RRGGBB`).
+    pub bg: String,
+    /// Secondary dark canvas backdrop (`#RRGGBB`).
+    pub bg_dark: String,
+    /// Elevated panel surface color (`#RRGGBB`).
+    pub surface: String,
+    /// Subtle structural border color (`#RRGGBB`).
+    pub border: String,
+    /// Primary interactive accent color (`#RRGGBB`).
+    pub accent: String,
+    /// Secondary accent color (`#RRGGBB`).
+    pub accent_alt: String,
+    /// Reasoning / subspace accent color (`#RRGGBB`).
+    pub purple: String,
+    /// Primary foreground text color (`#RRGGBB`).
+    pub text: String,
+    /// Muted metadata text color (`#RRGGBB`).
+    pub muted: String,
+    /// Desktop backdrop wallpaper style (`"grid"`, `"starfield"`, `"orbital"`, `"minimal"`).
+    pub wallpaper_style: String,
+    /// Active screensaver style (`"starfield"`, `"orbital_clock"`, `"telemetry_matrix"`, `"minimal"`, `"custom"`).
+    pub screensaver_style: String,
+    /// Hyprland window corner rounding in pixels (`0..=24`).
+    pub rounding: u32,
+    /// Hyprland inner gaps in pixels (`0..=32`).
+    pub gaps_in: u32,
+    /// Hyprland outer gaps in pixels (`0..=48`).
+    pub gaps_out: u32,
+    /// Whether compositor blur is enabled.
+    pub blur_enabled: bool,
+    /// Monotonic revision counter used for QML cache-busting reloads.
+    #[serde(default)]
+    pub revision: u64,
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        Self::preset("abyssal_cyan")
+    }
+}
+
+impl ThemeConfig {
+    /// Constructs a curated `ISOLinear` visual theme preset.
+    #[must_use]
+    pub fn preset(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "warp_amber" | "amber" | "lcars" | "warm" => Self {
+                name: "warp_amber".to_string(),
+                bg: "#0e0b08".to_string(),
+                bg_dark: "#080604".to_string(),
+                surface: "#1a140e".to_string(),
+                border: "#2e2217".to_string(),
+                accent: "#f5a623".to_string(),
+                accent_alt: "#ff7b54".to_string(),
+                purple: "#d48cff".to_string(),
+                text: "#f3ece4".to_string(),
+                muted: "#9e8f7e".to_string(),
+                wallpaper_style: "orbital".to_string(),
+                screensaver_style: "orbital_clock".to_string(),
+                rounding: 8,
+                gaps_in: 4,
+                gaps_out: 8,
+                blur_enabled: true,
+                revision: 1,
+            },
+            "nebula_violet" | "violet" | "purple" | "subspace" => Self {
+                name: "nebula_violet".to_string(),
+                bg: "#0c0a14".to_string(),
+                bg_dark: "#07050c".to_string(),
+                surface: "#161224".to_string(),
+                border: "#282140".to_string(),
+                accent: "#a371f7".to_string(),
+                accent_alt: "#58a6ff".to_string(),
+                purple: "#d2a8ff".to_string(),
+                text: "#ece8f6".to_string(),
+                muted: "#8f85a8".to_string(),
+                wallpaper_style: "starfield".to_string(),
+                screensaver_style: "starfield".to_string(),
+                rounding: 8,
+                gaps_in: 5,
+                gaps_out: 10,
+                blur_enabled: true,
+                revision: 1,
+            },
+            "emerald_matrix" | "emerald" | "green" | "matrix" => Self {
+                name: "emerald_matrix".to_string(),
+                bg: "#070d0a".to_string(),
+                bg_dark: "#040806".to_string(),
+                surface: "#0f1c15".to_string(),
+                border: "#1b3326".to_string(),
+                accent: "#3fb950".to_string(),
+                accent_alt: "#00e5a0".to_string(),
+                purple: "#7ee787".to_string(),
+                text: "#e6f4ea".to_string(),
+                muted: "#7c9a87".to_string(),
+                wallpaper_style: "grid".to_string(),
+                screensaver_style: "telemetry_matrix".to_string(),
+                rounding: 4,
+                gaps_in: 4,
+                gaps_out: 8,
+                blur_enabled: true,
+                revision: 1,
+            },
+            "minimal_mono" | "minimal" | "mono" | "stealth" => Self {
+                name: "minimal_mono".to_string(),
+                bg: "#0a0a0c".to_string(),
+                bg_dark: "#050507".to_string(),
+                surface: "#141418".to_string(),
+                border: "#26262e".to_string(),
+                accent: "#e6edf3".to_string(),
+                accent_alt: "#8b949e".to_string(),
+                purple: "#b1bac4".to_string(),
+                text: "#f0f6fc".to_string(),
+                muted: "#7d8590".to_string(),
+                wallpaper_style: "minimal".to_string(),
+                screensaver_style: "minimal".to_string(),
+                rounding: 2,
+                gaps_in: 3,
+                gaps_out: 6,
+                blur_enabled: false,
+                revision: 1,
+            },
+            _ => Self {
+                name: "abyssal_cyan".to_string(),
+                bg: "#0a0b10".to_string(),
+                bg_dark: "#06070a".to_string(),
+                surface: "#12151f".to_string(),
+                border: "#1c2132".to_string(),
+                accent: "#00e5ff".to_string(),
+                accent_alt: "#00b4d8".to_string(),
+                purple: "#a371f7".to_string(),
+                text: "#e6edf3".to_string(),
+                muted: "#8b949e".to_string(),
+                wallpaper_style: "grid".to_string(),
+                screensaver_style: "starfield".to_string(),
+                rounding: 6,
+                gaps_in: 4,
+                gaps_out: 8,
+                blur_enabled: true,
+                revision: 1,
+            },
+        }
+    }
+}
+
+/// Partial theme mutation request passed to `theme_set`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ThemePatch {
+    /// Optional curated preset base (`"abyssal_cyan"`, `"warp_amber"`, `"nebula_violet"`, `"emerald_matrix"`, `"minimal_mono"`).
+    pub preset: Option<String>,
+    /// Optional primary accent hex (`#RRGGBB`).
+    pub accent: Option<String>,
+    /// Optional primary background hex (`#RRGGBB`).
+    pub bg: Option<String>,
+    /// Optional desktop wallpaper style (`"grid"`, `"starfield"`, `"orbital"`, `"minimal"`).
+    pub wallpaper_style: Option<String>,
+    /// Optional screensaver style (`"starfield"`, `"orbital_clock"`, `"telemetry_matrix"`, `"minimal"`).
+    pub screensaver_style: Option<String>,
+    /// Optional Hyprland corner rounding (`0..=24`).
+    pub rounding: Option<u32>,
+    /// Optional Hyprland inner gaps (`0..=32`).
+    pub gaps_in: Option<u32>,
+    /// Optional Hyprland outer gaps (`0..=48`).
+    pub gaps_out: Option<u32>,
+    /// Optional compositor blur toggle.
+    pub blur_enabled: Option<bool>,
+    /// Whether to open a live screensaver preview after updating.
+    #[serde(default)]
+    pub preview_screensaver: bool,
+}
+
+/// Metadata for a synthesized dynamic QML panel or screensaver.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CanvasPanelMeta {
+    /// Safe slug identifier (e.g. `"network-schematic"`, `"screensaver"`).
+    pub id: String,
+    /// Display title shown in the Wayland canvas header.
+    pub title: String,
+    /// Panel classification (`"panel"`, `"schematic"`, `"dashboard"`, `"screensaver"`).
+    pub kind: String,
+    /// Absolute filesystem path to the persisted `.qml` file.
+    pub qml_path: String,
+    /// Monotonic revision used for Quickshell hot-reload cache busting.
+    pub revision: u64,
+    /// Unix epoch timestamp when updated.
+    pub updated_at: u64,
+}
+
+/// Snapshot persisted before any canvas or theme mutation for instant LIFO rollback.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CanvasSnapshot {
+    /// Unique snapshot identifier.
+    pub snapshot_id: String,
+    /// Category of mutation (`"theme"`, `"panel"`, or `"screensaver"`).
+    pub kind: String,
+    /// Target filesystem path that was modified.
+    pub target_path: String,
+    /// Previous file content (`None` if newly created).
+    pub previous_content: Option<String>,
+    /// Optional companion metadata file path and prior content.
+    pub companion_meta: Option<(String, Option<String>)>,
+    /// Optional previous `active.json` content.
+    pub previous_active: Option<String>,
+    /// Unix epoch timestamp when recorded.
+    pub recorded_at: u64,
+}
+
+/// Summary returned by `canvas_list_panels`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CanvasStateSummary {
+    /// Root directory storing dynamic canvas QML panels.
+    pub canvas_dir: String,
+    /// Currently displayed panel metadata, if any.
+    pub active_panel: Option<CanvasPanelMeta>,
+    /// All saved panels on disk.
+    pub panels: Vec<CanvasPanelMeta>,
+    /// Path to the live `screensaver.qml`, if materialized.
+    pub screensaver_path: Option<String>,
+    /// Number of reversible snapshots available in history.
+    pub undo_depth: usize,
+}
+
+/// Manages the Dynamic QML Canvas, live `theme.json`, LIFO undo history, and Quickshell/Hyprland live sync.
+#[derive(Debug, Clone)]
+pub struct CanvasManager {
+    canvas_dir: PathBuf,
+    theme_path: PathBuf,
+    disable_ipc: bool,
+}
+
+impl Default for CanvasManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CanvasManager {
+    /// Resolves default canvas and theme locations from environment variables or XDG directories.
+    #[must_use]
+    pub fn new() -> Self {
+        let canvas_dir = std::env::var("ISOLINEAR_CANVAS_DIR").map_or_else(
+            |_| default_xdg_state_dir().join("isolinear/canvas"),
+            PathBuf::from,
+        );
+        let theme_path = std::env::var("ISOLINEAR_THEME_FILE").map_or_else(
+            |_| default_xdg_config_dir().join("isolinear/theme.json"),
+            PathBuf::from,
+        );
+        let disable_ipc = std::env::var("ISOLINEAR_NO_QUICKSHELL_IPC")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        Self {
+            canvas_dir,
+            theme_path,
+            disable_ipc,
+        }
+    }
+
+    /// Creates a `CanvasManager` anchored at explicit directories (ideal for hermetic tests,
+    /// with live Quickshell IPC disabled).
+    #[must_use]
+    pub const fn with_paths(canvas_dir: PathBuf, theme_path: PathBuf) -> Self {
+        Self {
+            canvas_dir,
+            theme_path,
+            disable_ipc: true,
+        }
+    }
+
+    /// Returns the root canvas directory.
+    #[must_use]
+    pub fn canvas_dir(&self) -> &Path {
+        &self.canvas_dir
+    }
+
+    /// Returns the live theme file path.
+    #[must_use]
+    pub fn theme_path(&self) -> &Path {
+        &self.theme_path
+    }
+
+    /// Loads the current live `ThemeConfig` (or default Abyssal Cyan if unset).
+    #[must_use]
+    pub fn get_theme(&self) -> ThemeConfig {
+        std::fs::read(&self.theme_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<ThemeConfig>(&b).ok())
+            .unwrap_or_default()
+    }
+
+    /// Applies a `ThemePatch`, records an undo snapshot, writes `theme.json`, updates
+    /// `screensaver.qml` if requested, and notifies Quickshell + Hyprland live.
+    pub async fn set_theme(&self, patch: &ThemePatch) -> Result<ThemeConfig> {
+        let prior_theme_text = std::fs::read_to_string(&self.theme_path).ok();
+        let current = self.get_theme();
+        let mut next = patch
+            .preset
+            .as_deref()
+            .map_or_else(|| current.clone(), ThemeConfig::preset);
+
+        if let Some(ref accent) = patch.accent {
+            validate_hex_color(accent)?;
+            next.accent = accent.trim().to_ascii_lowercase();
+        }
+        if let Some(ref bg) = patch.bg {
+            validate_hex_color(bg)?;
+            next.bg = bg.trim().to_ascii_lowercase();
+        }
+        if let Some(ref wp) = patch.wallpaper_style {
+            next.wallpaper_style = validate_wallpaper_style(wp)?;
+        }
+        if let Some(ref ss) = patch.screensaver_style {
+            next.screensaver_style = validate_screensaver_style(ss)?;
+        }
+        if let Some(r) = patch.rounding {
+            next.rounding = r.min(24);
+        }
+        if let Some(gi) = patch.gaps_in {
+            next.gaps_in = gi.min(32);
+        }
+        if let Some(go) = patch.gaps_out {
+            next.gaps_out = go.min(48);
+        }
+        if let Some(blur) = patch.blur_enabled {
+            next.blur_enabled = blur;
+        }
+        next.revision = current.revision.saturating_add(1);
+
+        if let Some(parent) = self.theme_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        // Snapshot previous state before mutating disk
+        let saver_path = self.canvas_dir.join("screensaver.qml");
+        let prior_saver_text = std::fs::read_to_string(&saver_path).ok();
+        let companion = if patch.screensaver_style.is_some() || patch.preset.is_some() {
+            Some((saver_path.to_string_lossy().to_string(), prior_saver_text))
+        } else {
+            None
+        };
+        self.record_snapshot(&CanvasSnapshot {
+            snapshot_id: next_snapshot_id("theme"),
+            kind: "theme".to_string(),
+            target_path: self.theme_path.to_string_lossy().to_string(),
+            previous_content: prior_theme_text,
+            companion_meta: companion,
+            previous_active: None,
+            recorded_at: now_epoch_secs(),
+        })?;
+
+        let serialized = serde_json::to_vec_pretty(&next)?;
+        std::fs::write(&self.theme_path, serialized)?;
+
+        // Regenerate live screensaver.qml whenever screensaver style or preset changes
+        if patch.screensaver_style.is_some() || patch.preset.is_some() {
+            std::fs::create_dir_all(&self.canvas_dir)?;
+            let qml = templates::render_screensaver_qml(
+                &next.screensaver_style,
+                &next.accent,
+                &next.bg_dark,
+            );
+            std::fs::write(&saver_path, qml)?;
+        }
+
+        // Live sync to Hyprland compositor & Quickshell (best-effort if headless)
+        if !self.disable_ipc {
+            let _ = HyprlandClient::new()
+                .apply_live_aesthetics(
+                    &next.accent,
+                    &next.border,
+                    next.rounding,
+                    next.gaps_in,
+                    next.gaps_out,
+                    next.blur_enabled,
+                )
+                .await;
+            self.notify_quickshell(&["reloadTheme"]).await;
+            if patch.preview_screensaver {
+                self.notify_quickshell(&["previewScreensaver", "true"])
+                    .await;
+            }
+        }
+
+        Ok(next)
+    }
+
+    /// Validates, snapshots, persists, and hot-loads a dynamic QML panel or screensaver.
+    pub async fn render_qml(
+        &self,
+        id: &str,
+        title: &str,
+        kind: &str,
+        qml_source: &str,
+    ) -> Result<CanvasPanelMeta> {
+        let slug = validate_panel_id(id)?;
+        let normalized_kind = validate_panel_kind(kind)?;
+        validate_qml_source(qml_source)?;
+
+        let panels_dir = self.canvas_dir.join("panels");
+        std::fs::create_dir_all(&panels_dir)?;
+
+        let rev = next_revision();
+        let active_path = self.canvas_dir.join("active.json");
+        let prior_active = std::fs::read_to_string(&active_path).ok();
+
+        if normalized_kind == "screensaver" {
+            let saver_path = self.canvas_dir.join("screensaver.qml");
+            let prior_saver = std::fs::read_to_string(&saver_path).ok();
+            self.record_snapshot(&CanvasSnapshot {
+                snapshot_id: next_snapshot_id("screensaver"),
+                kind: "screensaver".to_string(),
+                target_path: saver_path.to_string_lossy().to_string(),
+                previous_content: prior_saver,
+                companion_meta: None,
+                previous_active: prior_active,
+                recorded_at: now_epoch_secs(),
+            })?;
+
+            std::fs::write(&saver_path, qml_source)?;
+            self.notify_quickshell(&["reloadTheme"]).await;
+            self.notify_quickshell(&["previewScreensaver", "true"])
+                .await;
+
+            return Ok(CanvasPanelMeta {
+                id: slug,
+                title: title.trim().to_string(),
+                kind: normalized_kind,
+                qml_path: saver_path.to_string_lossy().to_string(),
+                revision: rev,
+                updated_at: now_epoch_secs(),
+            });
+        }
+
+        let qml_path = panels_dir.join(format!("{slug}.qml"));
+        let meta_path = panels_dir.join(format!("{slug}.json"));
+        let prior_qml = std::fs::read_to_string(&qml_path).ok();
+        let prior_meta = std::fs::read_to_string(&meta_path).ok();
+
+        self.record_snapshot(&CanvasSnapshot {
+            snapshot_id: next_snapshot_id(&slug),
+            kind: "panel".to_string(),
+            target_path: qml_path.to_string_lossy().to_string(),
+            previous_content: prior_qml,
+            companion_meta: Some((meta_path.to_string_lossy().to_string(), prior_meta)),
+            previous_active: prior_active,
+            recorded_at: now_epoch_secs(),
+        })?;
+
+        let meta = CanvasPanelMeta {
+            id: slug,
+            title: title.trim().to_string(),
+            kind: normalized_kind,
+            qml_path: qml_path.to_string_lossy().to_string(),
+            revision: rev,
+            updated_at: now_epoch_secs(),
+        };
+
+        std::fs::write(&qml_path, qml_source)?;
+        let meta_bytes = serde_json::to_vec_pretty(&meta)?;
+        std::fs::write(&meta_path, &meta_bytes)?;
+        std::fs::write(&active_path, &meta_bytes)?;
+
+        let rev_str = rev.to_string();
+        self.notify_quickshell(&["reloadCanvas", &meta.qml_path, &meta.title, &rev_str])
+            .await;
+
+        Ok(meta)
+    }
+
+    /// Lists all saved QML panels, active panel state, screensaver presence, and undo depth.
+    #[must_use]
+    pub fn list_panels(&self) -> CanvasStateSummary {
+        let active_panel = std::fs::read(self.canvas_dir.join("active.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<CanvasPanelMeta>(&b).ok());
+
+        let mut panels = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(self.canvas_dir.join("panels")) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                    if let Ok(bytes) = std::fs::read(&path) {
+                        if let Ok(meta) = serde_json::from_slice::<CanvasPanelMeta>(&bytes) {
+                            panels.push(meta);
+                        }
+                    }
+                }
+            }
+        }
+        panels.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let saver_path = self.canvas_dir.join("screensaver.qml");
+        let screensaver_path = saver_path
+            .is_file()
+            .then(|| saver_path.to_string_lossy().to_string());
+
+        let undo_depth = self.list_snapshot_files().len();
+
+        CanvasStateSummary {
+            canvas_dir: self.canvas_dir.to_string_lossy().to_string(),
+            active_panel,
+            panels,
+            screensaver_path,
+            undo_depth,
+        }
+    }
+
+    /// Dismisses the active dynamic panel (and optionally deletes a saved panel by `id`).
+    pub async fn dismiss(&self, remove_id: Option<&str>) -> Result<serde_json::Value> {
+        let active_path = self.canvas_dir.join("active.json");
+        if active_path.exists() {
+            let _ = std::fs::remove_file(&active_path);
+        }
+
+        let removed = if let Some(raw_id) = remove_id {
+            let slug = validate_panel_id(raw_id)?;
+            let qml_path = self.canvas_dir.join("panels").join(format!("{slug}.qml"));
+            let meta_path = self.canvas_dir.join("panels").join(format!("{slug}.json"));
+            if qml_path.exists() {
+                let _ = std::fs::remove_file(&qml_path);
+            }
+            if meta_path.exists() {
+                let _ = std::fs::remove_file(&meta_path);
+            }
+            Some(slug)
+        } else {
+            None
+        };
+
+        self.notify_quickshell(&["dismissCanvas"]).await;
+        self.notify_quickshell(&["previewScreensaver", "false"])
+            .await;
+
+        Ok(serde_json::json!({
+            "dismissed": true,
+            "removed_panel": removed,
+        }))
+    }
+
+    /// Reverts the most recent live canvas or theme mutation in LIFO order.
+    pub async fn undo_last(&self) -> Result<CanvasSnapshot> {
+        let files = self.list_snapshot_files();
+        let latest_file = files.into_iter().next().ok_or_else(|| {
+            SensorError::InvalidRequest(
+                "No live canvas or theme snapshots available to undo".to_string(),
+            )
+        })?;
+
+        let bytes = std::fs::read(&latest_file)?;
+        let snapshot: CanvasSnapshot = serde_json::from_slice(&bytes)?;
+
+        restore_file_snapshot(
+            Path::new(&snapshot.target_path),
+            snapshot.previous_content.as_deref(),
+        )?;
+        if let Some((ref comp_path, ref comp_content)) = snapshot.companion_meta {
+            restore_file_snapshot(Path::new(comp_path), comp_content.as_deref())?;
+        }
+        let active_path = self.canvas_dir.join("active.json");
+        if snapshot.kind == "panel" {
+            restore_file_snapshot(&active_path, snapshot.previous_active.as_deref())?;
+        }
+
+        let _ = std::fs::remove_file(&latest_file);
+
+        // Re-sync live visuals to Quickshell & Hyprland
+        if snapshot.kind == "theme" {
+            let restored = self.get_theme();
+            if !self.disable_ipc {
+                let _ = HyprlandClient::new()
+                    .apply_live_aesthetics(
+                        &restored.accent,
+                        &restored.border,
+                        restored.rounding,
+                        restored.gaps_in,
+                        restored.gaps_out,
+                        restored.blur_enabled,
+                    )
+                    .await;
+            }
+            self.notify_quickshell(&["reloadTheme"]).await;
+        } else if snapshot.kind == "screensaver" {
+            self.notify_quickshell(&["reloadTheme"]).await;
+            self.notify_quickshell(&["previewScreensaver", "false"])
+                .await;
+        } else if let Some(ref prev_active) = snapshot.previous_active {
+            if let Ok(meta) = serde_json::from_str::<CanvasPanelMeta>(prev_active) {
+                let rev_str = next_revision().to_string();
+                self.notify_quickshell(&["reloadCanvas", &meta.qml_path, &meta.title, &rev_str])
+                    .await;
+            }
+        } else {
+            self.notify_quickshell(&["dismissCanvas"]).await;
+        }
+
+        Ok(snapshot)
+    }
+
+    async fn notify_quickshell(&self, args: &[&str]) {
+        if self.disable_ipc
+            || std::env::var("ISOLINEAR_NO_QUICKSHELL_IPC")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        {
+            return;
+        }
+        let mut cmd_args = vec!["ipc", "call", "hud"];
+        cmd_args.extend_from_slice(args);
+        let _ = tokio::process::Command::new("quickshell")
+            .args(&cmd_args)
+            .output()
+            .await;
+    }
+
+    fn record_snapshot(&self, snapshot: &CanvasSnapshot) -> Result<()> {
+        let history_dir = self.canvas_dir.join("history");
+        std::fs::create_dir_all(&history_dir)?;
+        let file_path = history_dir.join(format!("{}.json", snapshot.snapshot_id));
+        let bytes = serde_json::to_vec_pretty(snapshot)?;
+        std::fs::write(file_path, bytes)?;
+        Ok(())
+    }
+
+    fn list_snapshot_files(&self) -> Vec<PathBuf> {
+        let history_dir = self.canvas_dir.join("history");
+        let Ok(entries) = std::fs::read_dir(&history_dir) else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+            .collect();
+        files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+        files
+    }
+}
+
+fn restore_file_snapshot(path: &Path, prior: Option<&str>) -> Result<()> {
+    match prior {
+        Some(content) => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, content)?;
+        }
+        None => {
+            if path.exists() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validates a dynamic panel identifier slug (`[a-z0-9][a-z0-9_-]{0,63}`).
+pub fn validate_panel_id(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err(SensorError::InvalidRequest(format!(
+            "Panel id '{raw}' must be 1..=64 characters"
+        )));
+    }
+    let mut chars = trimmed.chars();
+    if !chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+        return Err(SensorError::InvalidRequest(format!(
+            "Panel id '{raw}' must start with an alphanumeric character"
+        )));
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')) {
+        return Err(SensorError::InvalidRequest(format!(
+            "Panel id '{raw}' may only contain lowercase letters, digits, '-' and '_'"
+        )));
+    }
+    Ok(trimmed)
+}
+
+fn validate_panel_kind(raw: &str) -> Result<String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "panel" | "schematic" | "dashboard" | "screensaver" => Ok(normalized),
+        "" => Ok("panel".to_string()),
+        other => Err(SensorError::InvalidRequest(format!(
+            "Unsupported panel kind '{other}': expected panel, schematic, dashboard, or screensaver"
+        ))),
+    }
+}
+
+/// Validates a `#RRGGBB` hex color literal.
+pub fn validate_hex_color(raw: &str) -> Result<()> {
+    let trimmed = raw.trim();
+    let Some(hex) = trimmed.strip_prefix('#') else {
+        return Err(SensorError::InvalidRequest(format!(
+            "Invalid color '{raw}': expected #RRGGBB hex format"
+        )));
+    };
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(SensorError::InvalidRequest(format!(
+            "Invalid color '{raw}': expected exactly 6 hex digits after '#'"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_wallpaper_style(raw: &str) -> Result<String> {
+    let s = raw.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "grid" | "starfield" | "orbital" | "minimal" => Ok(s),
+        other => Err(SensorError::InvalidRequest(format!(
+            "Unsupported wallpaper_style '{other}': expected grid, starfield, orbital, or minimal"
+        ))),
+    }
+}
+
+fn validate_screensaver_style(raw: &str) -> Result<String> {
+    let s = raw.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "starfield" | "orbital_clock" | "telemetry_matrix" | "minimal" => Ok(s),
+        other => Err(SensorError::InvalidRequest(format!(
+            "Unsupported screensaver_style '{other}': expected starfield, orbital_clock, telemetry_matrix, or minimal"
+        ))),
+    }
+}
+
+/// Validates synthesized QML source for syntax structure and canvas safety boundaries.
+///
+/// Generated QML renders natively via `QtQuick` bound to read-only telemetry and must not
+/// spawn arbitrary host processes (`Quickshell.Io` / `Process`) or exfiltrate host secrets.
+pub fn validate_qml_source(source: &str) -> Result<()> {
+    if source.trim().is_empty() {
+        return Err(SensorError::InvalidRequest(
+            "QML source cannot be empty".to_string(),
+        ));
+    }
+    if source.len() > MAX_QML_BYTES {
+        return Err(SensorError::InvalidRequest(format!(
+            "QML source exceeds maximum size of {MAX_QML_BYTES} bytes"
+        )));
+    }
+    if source.contains('\0') {
+        return Err(SensorError::InvalidRequest(
+            "QML source cannot contain NUL bytes".to_string(),
+        ));
+    }
+    if !source.contains("import QtQuick") {
+        return Err(SensorError::InvalidRequest(
+            "QML source must include an `import QtQuick` declaration".to_string(),
+        ));
+    }
+
+    let forbidden_patterns = [
+        "Quickshell.Io",
+        "Process {",
+        "Process{",
+        "Qt.openUrlExternally",
+        "XMLHttpRequest",
+        "file:///etc",
+        "file:///root",
+        "file:///persist",
+        ".ssh/",
+        ".gnupg/",
+    ];
+    for pat in forbidden_patterns {
+        if source.contains(pat) {
+            return Err(SensorError::InvalidRequest(format!(
+                "QML source contains blocked construct '{pat}'; dynamic canvas panels must remain pure declarative QtQuick UI"
+            )));
+        }
+    }
+
+    // Verify balanced `{` and `}` outside quotes and single-line comments
+    let mut depth: i32 = 0;
+    let mut in_double_quote = false;
+    let mut in_single_quote = false;
+    let mut escape = false;
+
+    for line in source.lines() {
+        let mut chars = line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if escape {
+                escape = false;
+                continue;
+            }
+            if (in_double_quote || in_single_quote) && ch == '\\' {
+                escape = true;
+                continue;
+            }
+            if !in_single_quote && ch == '"' {
+                in_double_quote = !in_double_quote;
+                continue;
+            }
+            if !in_double_quote && ch == '\'' {
+                in_single_quote = !in_single_quote;
+                continue;
+            }
+            if in_double_quote || in_single_quote {
+                continue;
+            }
+            if ch == '/' && chars.peek() == Some(&'/') {
+                break;
+            }
+            if ch == '{' {
+                depth += 1;
+            } else if ch == '}' {
+                depth -= 1;
+                if depth < 0 {
+                    return Err(SensorError::InvalidRequest(
+                        "QML source has unmatched closing brace '}'".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
+    if depth != 0 {
+        return Err(SensorError::InvalidRequest(format!(
+            "QML source has unbalanced braces (net depth: {depth})"
+        )));
+    }
+
+    Ok(())
+}
+
+fn next_revision() -> u64 {
+    static REV_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = REV_SEQ.fetch_add(1, Ordering::Relaxed);
+    now_epoch_secs()
+        .saturating_mul(1000)
+        .saturating_add(seq % 1000)
+}
+
+fn next_snapshot_id(tag: &str) -> String {
+    static SNAP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SNAP_SEQ.fetch_add(1, Ordering::Relaxed) % 10_000;
+    format!("snap-{:012}-{seq:04}-{tag}", now_epoch_secs())
+}
+
+fn default_xdg_state_dir() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty() && v != "/homeless-shelter")
+                .map(|h| PathBuf::from(h).join(".local/state"))
+        })
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+fn default_xdg_config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty() && v != "/homeless-shelter")
+                .map(|h| PathBuf::from(h).join(".config"))
+        })
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_qml_validator_accepts_templates_and_blocks_escapes() {
+        for style in ["starfield", "orbital_clock", "telemetry_matrix", "minimal"] {
+            let qml = templates::render_screensaver_qml(style, "#00e5ff", "#06070a");
+            assert!(
+                validate_qml_source(&qml).is_ok(),
+                "Built-in screensaver template '{style}' must pass validator"
+            );
+        }
+
+        let schematic =
+            templates::render_schematic_qml("system_schematic", "Core Schematic", "#00e5ff");
+        assert!(validate_qml_source(&schematic).is_ok());
+
+        // Block dangerous constructs
+        assert!(validate_qml_source("import QtQuick\nimport Quickshell.Io\nItem {}").is_err());
+        assert!(
+            validate_qml_source("import QtQuick\nItem { Process { command: [\"id\"] } }").is_err()
+        );
+        assert!(validate_qml_source("import QtQuick\nItem { Component.onCompleted: Qt.openUrlExternally(\"file:///etc/passwd\") }").is_err());
+        assert!(
+            validate_qml_source("import QtQuick\nItem { Text { text: \"unbalanced\" }").is_err()
+        );
+        assert!(validate_qml_source("Item {}").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_canvas_and_theme_lifecycle_with_lifo_undo(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let mgr =
+            CanvasManager::with_paths(tmp.path().join("canvas"), tmp.path().join("theme.json"));
+
+        // 1. Apply warm amber theme + orbital screensaver
+        let updated = mgr
+            .set_theme(&ThemePatch {
+                preset: Some("warp_amber".to_string()),
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(updated.name, "warp_amber");
+        assert_eq!(updated.accent, "#f5a623");
+        assert!(tmp.path().join("canvas/screensaver.qml").is_file());
+
+        // 2. Render dynamic schematic panel
+        let qml =
+            templates::render_schematic_qml("system_schematic", "Warp Core Status", "#f5a623");
+        let meta = mgr
+            .render_qml("warp-core", "Warp Core Status", "schematic", &qml)
+            .await?;
+        assert_eq!(meta.id, "warp-core");
+        assert!(Path::new(&meta.qml_path).is_file());
+
+        let summary = mgr.list_panels();
+        assert_eq!(summary.panels.len(), 1);
+        assert_eq!(summary.undo_depth, 2);
+
+        // 3. LIFO Undo #1 -> reverts dynamic panel
+        let snap1 = mgr.undo_last().await?;
+        assert_eq!(snap1.kind, "panel");
+        assert!(!Path::new(&meta.qml_path).is_file());
+
+        // 4. LIFO Undo #2 -> reverts theme.json back to default
+        let snap2 = mgr.undo_last().await?;
+        assert_eq!(snap2.kind, "theme");
+        assert_eq!(mgr.get_theme().name, "abyssal_cyan");
+        assert!(!tmp.path().join("canvas/screensaver.qml").is_file());
+
+        Ok(())
+    }
+}

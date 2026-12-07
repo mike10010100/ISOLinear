@@ -626,3 +626,186 @@ async fn test_session_and_proposal_ledger_survive_simulated_reboot_via_xdg_state
 
     Ok(())
 }
+
+#[tokio::test]
+async fn test_phase2_dynamic_canvas_screensaver_and_unified_undo_over_mcp(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let bin_path = env!("CARGO_BIN_EXE_isolinear-agent");
+    let tmp = tempfile::tempdir()?;
+    let sock_path = tmp.path().join("mock_sensor.sock");
+    let proposal_dir = tmp.path().join("proposals");
+    let session_file = tmp.path().join("session.json");
+    let fake_home = tmp.path().join("home");
+    std::fs::create_dir_all(&fake_home)?;
+
+    let listener = UnixListener::bind(&sock_path)?;
+    let calls = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+    let calls_srv = std::sync::Arc::clone(&calls);
+
+    let server_handle = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let calls_conn = std::sync::Arc::clone(&calls_srv);
+            tokio::spawn(async move {
+                let (reader, mut writer) = stream.into_split();
+                let mut lines = BufReader::new(reader).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) else {
+                        continue;
+                    };
+                    let Some(id) = req.get("id").cloned() else {
+                        // JSON-RPC notifications (e.g. notifications/initialized) expect no response
+                        continue;
+                    };
+                    let method = req
+                        .get("method")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    let result = if method == "initialize" {
+                        serde_json::json!({
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": {},
+                            "serverInfo": { "name": "mock-sensor", "version": "0.8.0" }
+                        })
+                    } else if method == "tools/call" {
+                        let tool_name = req["params"]["name"].as_str().unwrap_or("").to_string();
+                        calls_conn.lock().await.push(tool_name.clone());
+                        let payload = match tool_name.as_str() {
+                            "theme_get" => serde_json::json!({
+                                "name": "abyssal_cyan",
+                                "accent": "#00e5ff",
+                                "wallpaper_style": "grid",
+                                "screensaver_style": "starfield",
+                                "revision": 1
+                            }),
+                            "theme_set" => serde_json::json!({
+                                "name": "abyssal_cyan",
+                                "accent": "#00e5ff",
+                                "wallpaper_style": "grid",
+                                "screensaver_style": "orbital_clock",
+                                "revision": 2
+                            }),
+                            "canvas_render_qml" => serde_json::json!({
+                                "id": "network-schematic",
+                                "title": "Network Conduit Schematic",
+                                "kind": "schematic",
+                                "qml_path": "/tmp/mock-canvas/panels/network-schematic.qml",
+                                "revision": 42,
+                                "updated_at": 1_700_000_000
+                            }),
+                            "canvas_list_panels" => serde_json::json!({
+                                "canvas_dir": "/tmp/mock-canvas",
+                                "active_panel": null,
+                                "panels": [],
+                                "screensaver_path": "/tmp/mock-canvas/screensaver.qml",
+                                "undo_depth": 1
+                            }),
+                            "canvas_undo" => serde_json::json!({
+                                "snapshot_id": "snap-001",
+                                "kind": "theme",
+                                "target_path": "/tmp/mock-canvas/theme.json"
+                            }),
+                            _ => serde_json::json!({ "ok": true }),
+                        };
+                        serde_json::json!({
+                            "content": [{ "type": "text", "text": payload.to_string() }],
+                            "isError": false
+                        })
+                    } else {
+                        serde_json::json!({})
+                    };
+                    let resp = serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                    let _ = writer.write_all(format!("{resp}\n").as_bytes()).await;
+                    let _ = writer.flush().await;
+                }
+            });
+        }
+    });
+
+    // 1. `isolinear-agent theme` returns live JSON { theme, canvas }
+    let theme_out = tokio::process::Command::new(bin_path)
+        .args(["theme"])
+        .env("HOME", &fake_home)
+        .env("SENSOR_ARRAY_SOCKET", &sock_path)
+        .output()
+        .await?;
+    assert!(theme_out.status.success());
+    let theme_json: serde_json::Value = serde_json::from_slice(&theme_out.stdout)?;
+    assert_eq!(theme_json["theme"]["name"], "abyssal_cyan");
+    assert_eq!(
+        theme_json["canvas"]["screensaver_path"],
+        "/tmp/mock-canvas/screensaver.qml"
+    );
+
+    // 2. "Pull up a live network schematic" -> routes to canvas_render_qml (NOT network_get_status)
+    let schematic_out = tokio::process::Command::new(bin_path)
+        .args([
+            "run",
+            "--heuristic-only",
+            "--prompt",
+            "Pull up a live network schematic",
+        ])
+        .env("HOME", &fake_home)
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &sock_path)
+        .output()
+        .await?;
+    assert!(schematic_out.status.success());
+    let schematic_stdout = String::from_utf8_lossy(&schematic_out.stdout);
+    assert!(
+        schematic_stdout.contains("Dynamic QML Canvas: `HOT-LOADED`"),
+        "Expected schematic hot-load output, got:\n{schematic_stdout}"
+    );
+
+    // 3. "The screensaver is ugly, change it to orbital clock" -> routes to theme_set
+    let saver_out = tokio::process::Command::new(bin_path)
+        .args([
+            "run",
+            "--heuristic-only",
+            "--prompt",
+            "The screensaver is ugly, change it to orbital clock",
+        ])
+        .env("HOME", &fake_home)
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &sock_path)
+        .output()
+        .await?;
+    assert!(saver_out.status.success());
+    let saver_stdout = String::from_utf8_lossy(&saver_out.stdout);
+    assert!(
+        saver_stdout.contains("Live Screensaver Updated: `orbital_clock`"),
+        "Expected orbital_clock screensaver update, got:\n{saver_stdout}"
+    );
+
+    // 4. "Computer, undo that" -> invokes canvas_undo via unified Execution Ledger
+    let undo_out = tokio::process::Command::new(bin_path)
+        .args(["run", "--heuristic-only", "--prompt", "Computer, undo that"])
+        .env("HOME", &fake_home)
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .env("ISOLINEAR_SESSION_FILE", &session_file)
+        .env("SENSOR_ARRAY_SOCKET", &sock_path)
+        .output()
+        .await?;
+    assert!(undo_out.status.success());
+    let undo_stdout = String::from_utf8_lossy(&undo_out.stdout);
+    assert!(
+        undo_stdout.contains("Time-Travel Rollback: `REVERTED`"),
+        "Expected canvas rollback, got:\n{undo_stdout}"
+    );
+    assert!(
+        undo_stdout.contains("`true`"),
+        "Expected On-Disk State Reversed: true, got:\n{undo_stdout}"
+    );
+
+    let recorded_calls = calls.lock().await.clone();
+    assert!(recorded_calls.iter().any(|c| c == "canvas_render_qml"));
+    assert!(recorded_calls.iter().any(|c| c == "theme_set"));
+    assert!(recorded_calls.iter().any(|c| c == "canvas_undo"));
+
+    server_handle.abort();
+    Ok(())
+}

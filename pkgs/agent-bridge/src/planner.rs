@@ -4,7 +4,8 @@ use crate::error::Result;
 use crate::llm::{ChatMessage, LlmClient, LlmConfig, LlmTurnOutcome};
 use crate::mcp_client::McpClient;
 use crate::proposal::{
-    execute_approved_proposal, now_epoch_secs, undo_last_proposal, PendingProposal, ProposalStore,
+    execute_approved_proposal, now_epoch_secs, record_canvas_or_theme_ledger_entry,
+    undo_last_proposal, PendingProposal, ProposalStore,
 };
 use crate::session::{resolve_followup_intent, FollowUpIntent, SessionStore};
 use serde::{Deserialize, Serialize};
@@ -166,8 +167,9 @@ impl AgentOrchestrator {
         let session_state = session_store.load();
 
         let system_prompt = "You are ISOLinear Computer, the ambient Ship's Computer of a declarative, reversible NixOS operating system.\n\
-            You operate as the user's primary interface across Wayland (Hyprland), Quickshell, the Sensor Array (D-Bus, systemd, PipeWire, NetworkManager, Hyprland), and the Holodeck workbench.\n\
+            You operate as the user's primary interface across Wayland (Hyprland), Quickshell, the Sensor Array (D-Bus, systemd, PipeWire, NetworkManager, Hyprland, Dynamic QML Canvas), and the Holodeck workbench.\n\
             Fulfill the operator's intent directly using the available MCP tools.\n\
+            For schematics, dashboards, custom interfaces, screensavers, wallpapers, or live theme changes, use `canvas_render_qml`, `theme_set`, `theme_get`, `canvas_dismiss`, and `canvas_undo`.\n\
             When proposing a NixOS system modification, synthesized environment, or Git patch, stage it via `propose_action_card` after verifying in the Holodeck.\n\
             When asked to undo, revert, or roll back the last applied change, call `undo_last_action`.\n\
             Always keep responses concise, direct, and formatted in clean GitHub-flavored markdown.";
@@ -291,6 +293,22 @@ impl AgentOrchestrator {
                             is_error,
                         });
 
+                        if !is_error
+                            && matches!(call.name.as_str(), "canvas_render_qml" | "theme_set")
+                        {
+                            let target_label = output_val
+                                .get("qml_path")
+                                .or_else(|| output_val.get("name"))
+                                .and_then(Value::as_str)
+                                .unwrap_or(call.name.as_str());
+                            let _ = record_canvas_or_theme_ledger_entry(
+                                &ProposalStore::new(),
+                                &format!("llm-{}", call.name),
+                                target_label,
+                                vec![target_label.to_string()],
+                            );
+                        }
+
                         let content_str = serde_json::to_string(&output_val).unwrap_or_default();
                         messages.push(ChatMessage::tool_with_id(call_id, content_str));
                     }
@@ -369,8 +387,20 @@ impl AgentOrchestrator {
             return Ok(());
         }
 
+        // 0b. Dynamic QML Canvas, Live Schematics, Screensavers & Live Theme Engine (Tier 1)
+        if is_canvas_dismiss_prompt(&p_lower) {
+            self.handle_canvas_dismiss().await?;
+        } else if is_canvas_list_prompt(&p_lower) {
+            self.handle_canvas_list().await?;
+        } else if is_canvas_schematic_prompt(&p_lower) {
+            self.handle_canvas_schematic(prompt, &p_lower).await?;
+        } else if p_lower.contains("screensaver") || p_lower.contains("screen saver") {
+            self.handle_screensaver_change(prompt, &p_lower).await?;
+        } else if is_theme_prompt(&p_lower) {
+            self.handle_theme_change(prompt, &p_lower).await?;
+        }
         // 1. Network / Wi-Fi / VPN queries
-        if p_lower.contains("wifi")
+        else if p_lower.contains("wifi")
             || p_lower.contains("wi-fi")
             || p_lower.contains("wireless")
             || (p_lower.contains("scan") && !p_lower.contains("virus"))
@@ -553,6 +583,504 @@ impl AgentOrchestrator {
         }
 
         emit_event(&AgentEvent::Done);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn handle_canvas_schematic(&self, prompt: &str, p_lower: &str) -> Result<()> {
+        let (id, title, template) =
+            if p_lower.contains("network") || p_lower.contains("wifi") || p_lower.contains("vpn") {
+                (
+                    "network-schematic",
+                    "Network Conduit Schematic",
+                    "network_schematic",
+                )
+            } else if p_lower.contains("warp core") {
+                (
+                    "warp-core-schematic",
+                    "Warp Core Telemetry Schematic",
+                    "system_schematic",
+                )
+            } else if p_lower.contains("dashboard") {
+                (
+                    "ship-dashboard",
+                    "Ship Telemetry Dashboard",
+                    "system_schematic",
+                )
+            } else {
+                (
+                    "system-schematic",
+                    "Ship Systems Schematic",
+                    "system_schematic",
+                )
+            };
+
+        emit_event(&AgentEvent::Thought {
+            content: format!(
+                "Synthesizing live Qt6/QML `{template}` panel (`{title}`) and hot-loading into Quickshell Dynamic Canvas..."
+            ),
+        });
+
+        let args = json!({
+            "id": id,
+            "title": title,
+            "kind": "schematic",
+            "template": template,
+        });
+        emit_event(&AgentEvent::ToolCall {
+            name: "canvas_render_qml".to_string(),
+            arguments: args.clone(),
+        });
+
+        match self.mcp.call_tool("canvas_render_qml", args).await {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "canvas_render_qml".to_string(),
+                    output: output.clone(),
+                    is_error: false,
+                });
+                let qml_path = output
+                    .get("qml_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("canvas");
+                let rev = output.get("revision").and_then(Value::as_u64).unwrap_or(1);
+
+                let _ = record_canvas_or_theme_ledger_entry(
+                    &ProposalStore::new(),
+                    &format!("canvas-{id}"),
+                    qml_path,
+                    vec![qml_path.to_string()],
+                );
+                let reply = format!(
+                    "### Dynamic QML Canvas: `HOT-LOADED`\n\n\
+                    * **Surface**: **{title}** (`{id}`)\n\
+                    * **QML Artifact**: `{qml_path}` (revision `{rev}`)\n\
+                    * **Reversibility**: Snapshotted — say *\"Computer, undo that\"* or click **[↺ UNDO]** to revert."
+                );
+                let _ = SessionStore::new().record_turn(prompt, &reply, None, None);
+                emit_event(&AgentEvent::Token { content: reply });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "canvas_render_qml".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Failed to render dynamic QML schematic: {e}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn handle_screensaver_change(&self, prompt: &str, p_lower: &str) -> Result<()> {
+        let explicit_style = if p_lower.contains("orbital") || p_lower.contains("clock") {
+            Some("orbital_clock")
+        } else if p_lower.contains("matrix") || p_lower.contains("telemetry") {
+            Some("telemetry_matrix")
+        } else if p_lower.contains("minimal")
+            || p_lower.contains("clean")
+            || p_lower.contains("simple")
+            || p_lower.contains("void")
+        {
+            Some("minimal")
+        } else if p_lower.contains("starfield")
+            || p_lower.contains("stars")
+            || p_lower.contains("space")
+        {
+            Some("starfield")
+        } else {
+            None
+        };
+
+        let current_style = self
+            .mcp
+            .call_tool("theme_get", json!({}))
+            .await
+            .ok()
+            .and_then(|v| {
+                v.get("screensaver_style")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_else(|| "starfield".to_string());
+
+        let is_preview_only = p_lower.contains("preview")
+            && explicit_style.is_none()
+            && !p_lower.contains("change")
+            && !p_lower.contains("switch")
+            && !p_lower.contains("ugly");
+
+        let target_style = if is_preview_only {
+            current_style.clone()
+        } else if let Some(style) = explicit_style {
+            style.to_string()
+        } else {
+            match current_style.as_str() {
+                "starfield" => "orbital_clock",
+                "orbital_clock" => "telemetry_matrix",
+                "telemetry_matrix" => "minimal",
+                _ => "starfield",
+            }
+            .to_string()
+        };
+
+        emit_event(&AgentEvent::Thought {
+            content: format!(
+                "Hot-swapping live QML screensaver to `{target_style}` and updating compositor theme state..."
+            ),
+        });
+
+        let args = json!({
+            "screensaver_style": target_style,
+            "preview_screensaver": true,
+        });
+        emit_event(&AgentEvent::ToolCall {
+            name: "theme_set".to_string(),
+            arguments: args.clone(),
+        });
+
+        match self.mcp.call_tool("theme_set", args).await {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "theme_set".to_string(),
+                    output: output.clone(),
+                    is_error: false,
+                });
+                let accent = output
+                    .get("accent")
+                    .and_then(Value::as_str)
+                    .unwrap_or("#00e5ff");
+                let rev = output.get("revision").and_then(Value::as_u64).unwrap_or(1);
+
+                let _ = record_canvas_or_theme_ledger_entry(
+                    &ProposalStore::new(),
+                    &format!("screensaver-{target_style}"),
+                    "theme.json",
+                    vec!["theme.json".to_string(), "screensaver.qml".to_string()],
+                );
+                let reply = format!(
+                    "### Live Screensaver Updated: `{target_style}`\n\n\
+                    * **Previous Style**: `{current_style}` -> **Active Style**: `{target_style}`\n\
+                    * **Accent Tint**: `{accent}` (revision `{rev}`)\n\
+                    * **Live Preview**: Dispatched to Quickshell overlay (click or press `Esc` to exit)\n\
+                    * **Reversibility**: Say *\"Computer, undo that\"* to restore the previous screensaver immediately."
+                );
+                let _ = SessionStore::new().record_turn(prompt, &reply, None, None);
+                emit_event(&AgentEvent::Token { content: reply });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "theme_set".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Failed to update live screensaver: {e}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn handle_theme_change(&self, prompt: &str, p_lower: &str) -> Result<()> {
+        let is_query_only = p_lower == "theme"
+            || p_lower.contains("what theme")
+            || p_lower.contains("current theme")
+            || p_lower.contains("show theme")
+            || p_lower.contains("get theme");
+
+        if is_query_only {
+            emit_event(&AgentEvent::Thought {
+                content: "Reading active live theme and compositor aesthetic settings..."
+                    .to_string(),
+            });
+            emit_event(&AgentEvent::ToolCall {
+                name: "theme_get".to_string(),
+                arguments: json!({}),
+            });
+            match self.mcp.call_tool("theme_get", json!({})).await {
+                Ok(output) => {
+                    emit_event(&AgentEvent::ToolResult {
+                        name: "theme_get".to_string(),
+                        output: output.clone(),
+                        is_error: false,
+                    });
+                    let name = output
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("abyssal_cyan");
+                    let accent = output
+                        .get("accent")
+                        .and_then(Value::as_str)
+                        .unwrap_or("#00e5ff");
+                    let wp = output
+                        .get("wallpaper_style")
+                        .and_then(Value::as_str)
+                        .unwrap_or("grid");
+                    let ss = output
+                        .get("screensaver_style")
+                        .and_then(Value::as_str)
+                        .unwrap_or("starfield");
+                    emit_event(&AgentEvent::Token {
+                        content: format!(
+                            "### Active Visual Theme: `{name}`\n\n\
+                            * **Accent**: `{accent}`\n\
+                            * **Wallpaper Backdrop**: `{wp}`\n\
+                            * **Screensaver**: `{ss}`"
+                        ),
+                    });
+                }
+                Err(e) => {
+                    emit_event(&AgentEvent::ToolResult {
+                        name: "theme_get".to_string(),
+                        output: json!({ "error": e.to_string() }),
+                        is_error: true,
+                    });
+                    emit_event(&AgentEvent::Token {
+                        content: format!("Failed to inspect live theme: {e}"),
+                    });
+                }
+            }
+            return Ok(());
+        }
+
+        let mut args = serde_json::Map::new();
+
+        if p_lower.contains("amber")
+            || p_lower.contains("lcars")
+            || p_lower.contains("warm")
+            || p_lower.contains("orange")
+        {
+            args.insert("preset".to_string(), json!("warp_amber"));
+        } else if p_lower.contains("violet")
+            || p_lower.contains("purple")
+            || p_lower.contains("nebula")
+            || p_lower.contains("subspace")
+        {
+            args.insert("preset".to_string(), json!("nebula_violet"));
+        } else if p_lower.contains("emerald")
+            || p_lower.contains("green")
+            || p_lower.contains("matrix")
+        {
+            args.insert("preset".to_string(), json!("emerald_matrix"));
+        } else if p_lower.contains("mono")
+            || p_lower.contains("stealth")
+            || (p_lower.contains("minimal") && p_lower.contains("theme"))
+        {
+            args.insert("preset".to_string(), json!("minimal_mono"));
+        } else if p_lower.contains("cyan")
+            || p_lower.contains("abyssal")
+            || p_lower.contains("default")
+            || p_lower.contains("reset")
+        {
+            args.insert("preset".to_string(), json!("abyssal_cyan"));
+        }
+
+        if p_lower.contains("wallpaper") || p_lower.contains("backdrop") {
+            let wp = if p_lower.contains("starfield") || p_lower.contains("stars") {
+                "starfield"
+            } else if p_lower.contains("orbital") || p_lower.contains("rings") {
+                "orbital"
+            } else if p_lower.contains("minimal") || p_lower.contains("clean") {
+                "minimal"
+            } else {
+                "grid"
+            };
+            args.insert("wallpaper_style".to_string(), json!(wp));
+        }
+
+        if let Some(hex) = extract_hex_color(prompt) {
+            args.insert("accent".to_string(), json!(hex));
+        }
+
+        if p_lower.contains("no blur") || p_lower.contains("disable blur") {
+            args.insert("blur_enabled".to_string(), json!(false));
+        } else if p_lower.contains("enable blur") {
+            args.insert("blur_enabled".to_string(), json!(true));
+        }
+
+        if args.is_empty() {
+            let current_name = self
+                .mcp
+                .call_tool("theme_get", json!({}))
+                .await
+                .ok()
+                .and_then(|v| {
+                    v.get("name")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_else(|| "abyssal_cyan".to_string());
+            let next_preset = match current_name.as_str() {
+                "abyssal_cyan" => "warp_amber",
+                "warp_amber" => "nebula_violet",
+                "nebula_violet" => "emerald_matrix",
+                "emerald_matrix" => "minimal_mono",
+                _ => "abyssal_cyan",
+            };
+            args.insert("preset".to_string(), json!(next_preset));
+        }
+
+        let args_val = Value::Object(args);
+        emit_event(&AgentEvent::Thought {
+            content:
+                "Applying live visual theme across Quickshell HUD, backdrop, and Hyprland borders..."
+                    .to_string(),
+        });
+        emit_event(&AgentEvent::ToolCall {
+            name: "theme_set".to_string(),
+            arguments: args_val.clone(),
+        });
+
+        match self.mcp.call_tool("theme_set", args_val).await {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "theme_set".to_string(),
+                    output: output.clone(),
+                    is_error: false,
+                });
+                let name = output
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("custom");
+                let accent = output
+                    .get("accent")
+                    .and_then(Value::as_str)
+                    .unwrap_or("#00e5ff");
+                let wp = output
+                    .get("wallpaper_style")
+                    .and_then(Value::as_str)
+                    .unwrap_or("grid");
+                let ss = output
+                    .get("screensaver_style")
+                    .and_then(Value::as_str)
+                    .unwrap_or("starfield");
+                let rev = output.get("revision").and_then(Value::as_u64).unwrap_or(1);
+
+                let _ = record_canvas_or_theme_ledger_entry(
+                    &ProposalStore::new(),
+                    &format!("theme-{name}"),
+                    "theme.json",
+                    vec!["theme.json".to_string()],
+                );
+                let reply = format!(
+                    "### Live Theme Applied: `{name}`\n\n\
+                    * **Accent**: `{accent}` | **Backdrop**: `{wp}` | **Screensaver**: `{ss}` (rev `{rev}`)\n\
+                    * **Live Sync**: Updated Quickshell HUD + Hyprland compositor aesthetics\n\
+                    * **Reversibility**: Say *\"Computer, undo that\"* to restore the previous theme instantly."
+                );
+                let _ = SessionStore::new().record_turn(prompt, &reply, None, None);
+                emit_event(&AgentEvent::Token { content: reply });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "theme_set".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Failed to update live theme: {e}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_canvas_dismiss(&self) -> Result<()> {
+        emit_event(&AgentEvent::Thought {
+            content: "Dismissing active Dynamic QML Canvas overlay via Quickshell IPC..."
+                .to_string(),
+        });
+        emit_event(&AgentEvent::ToolCall {
+            name: "canvas_dismiss".to_string(),
+            arguments: json!({}),
+        });
+        match self.mcp.call_tool("canvas_dismiss", json!({})).await {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "canvas_dismiss".to_string(),
+                    output,
+                    is_error: false,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: "Dynamic QML Canvas overlay dismissed.".to_string(),
+                });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "canvas_dismiss".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Failed to dismiss dynamic canvas: {e}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_canvas_list(&self) -> Result<()> {
+        emit_event(&AgentEvent::Thought {
+            content: "Enumerating active and saved Dynamic QML Canvas panels...".to_string(),
+        });
+        emit_event(&AgentEvent::ToolCall {
+            name: "canvas_list_panels".to_string(),
+            arguments: json!({}),
+        });
+        match self.mcp.call_tool("canvas_list_panels", json!({})).await {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "canvas_list_panels".to_string(),
+                    output: output.clone(),
+                    is_error: false,
+                });
+                let depth = output
+                    .get("undo_depth")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let panels = output
+                    .get("panels")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut lines = vec![format!(
+                    "### Dynamic QML Canvas State ({} saved panel(s), undo stack depth `{depth}`)\n",
+                    panels.len()
+                )];
+                if let Some(active) = output.get("active_panel").and_then(Value::as_object) {
+                    let title = active
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("panel");
+                    let id = active.get("id").and_then(Value::as_str).unwrap_or("?");
+                    lines.push(format!("* **Active Overlay**: **{title}** (`{id}`)"));
+                }
+                for p in panels {
+                    let id = p.get("id").and_then(Value::as_str).unwrap_or("?");
+                    let title = p.get("title").and_then(Value::as_str).unwrap_or("panel");
+                    let kind = p.get("kind").and_then(Value::as_str).unwrap_or("panel");
+                    lines.push(format!("* `{id}` — **{title}** (`{kind}`)"));
+                }
+                emit_event(&AgentEvent::Token {
+                    content: lines.join("\n"),
+                });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "canvas_list_panels".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Failed to list canvas panels: {e}"),
+                });
+            }
+        }
         Ok(())
     }
 
@@ -2406,6 +2934,55 @@ fn build_proposal_from_args(args: &Value) -> PendingProposal {
         target,
         created_at: now_epoch_secs(),
     }
+}
+
+fn is_canvas_dismiss_prompt(p_lower: &str) -> bool {
+    let has_verb = p_lower.contains("dismiss")
+        || p_lower.contains("close")
+        || p_lower.contains("hide")
+        || p_lower.contains("clear");
+    let has_target = p_lower.contains("canvas")
+        || p_lower.contains("schematic")
+        || p_lower.contains("panel")
+        || p_lower.contains("dashboard")
+        || p_lower.contains("screensaver");
+    has_verb && has_target
+}
+
+fn is_canvas_list_prompt(p_lower: &str) -> bool {
+    (p_lower.contains("list") || p_lower.contains("show"))
+        && (p_lower.contains("canvas") || p_lower.contains("dynamic panel"))
+}
+
+fn is_canvas_schematic_prompt(p_lower: &str) -> bool {
+    p_lower.contains("schematic")
+        || p_lower.contains("warp core")
+        || (p_lower.contains("dashboard")
+            && (p_lower.contains("live")
+                || p_lower.contains("pull up")
+                || p_lower.contains("open")
+                || p_lower.contains("show")
+                || p_lower.contains("create")
+                || p_lower.contains("render")))
+}
+
+fn is_theme_prompt(p_lower: &str) -> bool {
+    p_lower.contains("theme")
+        || p_lower.contains("wallpaper")
+        || p_lower.contains("backdrop")
+        || p_lower.contains("color scheme")
+}
+
+fn extract_hex_color(prompt: &str) -> Option<String> {
+    for token in prompt.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| matches!(c, ',' | '.' | ';' | '"' | '\'' | '`'));
+        if let Some(hex) = cleaned.strip_prefix('#') {
+            if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Some(cleaned.to_ascii_lowercase());
+            }
+        }
+    }
+    None
 }
 
 fn is_holodeck_synthesis_prompt(p_lower: &str) -> bool {
