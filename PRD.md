@@ -75,19 +75,19 @@ Before starting the phased Ship's Computer build-out, here is what is **already 
 
 Each phase is built, verified with `real-testing` and full Nix/Rust CI gates, and merged via dedicated Pull Requests into `main`.
 
-### Phase 1: Complete the OS Control Surface & Living Desktop
-* **Missing OS Dials in `sensor-array`**:
-  * Display brightness (`display_get_brightness`, `display_set_brightness` via `brightnessctl`/sysfs).
-  * Bluetooth (`bluetooth_get_status`, `bluetooth_connect`, `bluetooth_scan` via BlueZ D-Bus).
-  * System power & session (`system_lock`, `system_power_action`, CPU/RAM/disk/thermal `hwmon` telemetry).
-  * Clipboard & notifications (`clipboard_get`/`set`, `notify_send`).
-* **Redraw the Trust Boundary (Freedom + Reversibility)**:
-  * Expand `isolinear-core` path access to include everyday user directories (`~/Downloads`, `~/Documents`, `~/Desktop`, `~/Pictures`, `~/Videos`, `~/Music`, and configurable user roots) while strictly protecting credentials (`.ssh`, `.gnupg`, `.aws`, keyrings, browser secrets, `/persist/secrets`).
-  * Replace the rigid 11-app allowlist in `hyprland_dispatch` with safe program/desktop-entry launching (blocking shell metacharacter injection while allowing installed & `nix run` applications).
-* **Living Desktop Essentials**:
-  * Add `hyprpolkitagent` (so `pkexec` prompts work graphically in Wayland), `hyprlock` + `hypridle`, a browser, `neovim`, `pavucontrol`, `nm-connection-editor`, and sane impermanence persistence so daily apps/auth survive reboots.
-* **Event-Driven Efficiency**:
-  * Move `sensor-array` and HUD telemetry toward event-driven subscriptions (Hyprland `.socket2.sock` & D-Bus signals) to eliminate redundant 5-second subprocess polling.
+### Phase 1: Complete the OS Control Surface & Living Desktop *(Completed in `v0.7.0`)*
+* [x] **Missing OS Dials in `sensor-array` (27 MCP tools)**:
+  * Display brightness (`display_get_brightness`, `display_set_brightness` via sysfs + `logind` D-Bus / `brightnessctl`).
+  * Bluetooth (`bluetooth_get_status`, `bluetooth_control` via BlueZ D-Bus).
+  * System health & session (`system_get_health` pure-Rust `/proc` + `hwmon`/`thermal_zone`; `system_session_control` lock + confirm-gated suspend/reboot/poweroff).
+  * Desktop notifications & clipboard (`notify_send` via `org.freedesktop.Notifications` D-Bus; bounded `clipboard_get`/`clipboard_set`).
+* [x] **Redraw the Trust Boundary (Freedom + Reversibility)**:
+  * Expanded `isolinear-core` allowed roots to everyday user directories (`~/Downloads`, `~/Documents`, `~/Desktop`, `~/Pictures`, `~/Videos`, `~/Music`, `~/Public`, `~/Templates`) while protecting credentials (`.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`, `.mozilla`, `keyrings`, `secrets`).
+  * Replaced the rigid 11-app allowlist in `hyprland_dispatch` with safe desktop application and `/nix/store/.../bin/...` launching while blocking shell breakout and unvalidated host paths.
+* [x] **Living Desktop Essentials**:
+  * Added `services.hyprpolkitagent`, `programs.hyprlock` (`SUPER + SHIFT + L`), `services.hypridle`, `hardware.bluetooth`, `firefox`, `neovim`, `pavucontrol`, `networkmanagerapplet`, `xdg-utils`, and impermanence persistence for `.mozilla`, `.config/isolinear`, and `.config/nvim`.
+* [x] **Event-Driven Yellow Alert Watcher**:
+  * Upgraded `sensor-array` systemd failure watcher to subscribe directly to `org.freedesktop.systemd1.Manager` `JobRemoved` D-Bus signals.
 
 ### Phase 2: Dynamic QML Canvas & Live Hot-Reload Aesthetics
 * **Dynamic QML Applet Host**:

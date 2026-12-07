@@ -254,10 +254,16 @@ in
           dispatcher = "hl.dsp.exec_cmd(\"${pkgs.quickshell}/bin/quickshell ipc call hud toggle\")";
         })
 
-        # Ambient voice wake-word / speech pipeline (Phase 5)
+        # Ambient voice push-to-talk pipeline
         (modBind {
           key = "C";
           dispatcher = "hl.dsp.exec_cmd(\"isolinear-agent voice\")";
+        })
+
+        # Lock session (hyprlock)
+        (modBind {
+          key = "SHIFT + L";
+          dispatcher = "hl.dsp.exec_cmd(\"${pkgs.hyprlock}/bin/hyprlock\")";
         })
 
         # Focus navigation (arrows & vim keys)

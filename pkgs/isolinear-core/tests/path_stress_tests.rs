@@ -44,8 +44,7 @@ fn test_forbidden_system_roots_directly_rejected() {
         match res.unwrap_err() {
             IsolinearError::SecurityViolation(msg) => {
                 assert!(
-                    msg.contains("protected host system path")
-                        || msg.contains("outside allowed development directories"),
+                    msg.contains("protected host system path") || msg.contains("outside allowed"),
                     "Unexpected error message for '{root}': {msg}"
                 );
             }
@@ -282,39 +281,36 @@ fn test_nonexistent_path_through_symlink_to_persist_rejected() {
 
 #[test]
 fn test_user_home_allowed_and_disallowed_subdirectories() {
-    // Test helper functions directly
-    assert!(is_within_allowed_project_dir(Path::new(
-        "/home/iso/workspace/app"
-    )));
-    assert!(is_within_allowed_project_dir(Path::new(
-        "/home/iso/git/my-repo"
-    )));
-    assert!(is_within_allowed_project_dir(Path::new(
-        "/home/iso/src/daemon"
-    )));
-    assert!(is_within_allowed_project_dir(Path::new(
-        "/home/iso/projects/tool"
-    )));
-    assert!(is_within_allowed_project_dir(Path::new(
-        "/home/iso/dev/test"
-    )));
-    assert!(is_within_allowed_project_dir(Path::new(
-        "/home/iso/code/rust"
-    )));
+    // Allowed project and everyday operator user directories
+    for allowed in [
+        "/home/iso/workspace/app",
+        "/home/iso/git/my-repo",
+        "/home/iso/src/daemon",
+        "/home/iso/projects/tool",
+        "/home/iso/dev/test",
+        "/home/iso/code/rust",
+        "/home/iso/Downloads",
+        "/home/iso/Downloads/report.pdf",
+        "/home/iso/Documents",
+        "/home/iso/Desktop",
+        "/home/iso/Pictures",
+        "/home/iso/Videos",
+        "/home/iso/Music",
+    ] {
+        assert!(
+            is_within_allowed_project_dir(Path::new(allowed)),
+            "Expected '{allowed}' to be within allowed operator directories"
+        );
+    }
 
-    // Disallowed user directories
+    // Disallowed roots and sensitive directories
     assert!(!is_within_allowed_project_dir(Path::new("/home/iso")));
     assert!(!is_within_allowed_project_dir(Path::new(
-        "/home/iso/Downloads"
-    )));
-    assert!(!is_within_allowed_project_dir(Path::new(
-        "/home/iso/Desktop"
-    )));
-    assert!(!is_within_allowed_project_dir(Path::new(
-        "/home/iso/Documents"
-    )));
-    assert!(!is_within_allowed_project_dir(Path::new(
         "/home/iso/.config"
+    )));
+    assert!(!is_within_allowed_project_dir(Path::new("/home/iso/.ssh")));
+    assert!(!is_within_allowed_project_dir(Path::new(
+        "/home/iso/.mozilla"
     )));
     assert!(!is_within_allowed_project_dir(Path::new("/home")));
 }

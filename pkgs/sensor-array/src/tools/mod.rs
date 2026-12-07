@@ -1,10 +1,13 @@
 //! MCP Tool definitions, schemas, and execution handlers.
 
-use crate::dbus::{NetworkClient, PowerClient, SystemdClient, SystemdScope};
+use crate::dbus::{BluetoothClient, NetworkClient, PowerClient, SystemdClient, SystemdScope};
+use crate::desktop::DesktopClient;
+use crate::display::DisplayClient;
 use crate::error::{Result, SensorError};
 use crate::hyprland::HyprlandClient;
 use crate::mcp::protocol::{CallToolResult, Tool};
 use crate::media::MediaClient;
+use crate::system::SystemClient;
 use crate::timeline::{
     format_iso_timestamp, now_epoch_secs, TimelineEntry, TimelineFilter, TimelineStore,
 };
@@ -16,7 +19,11 @@ use std::sync::Arc;
 pub struct ToolRegistry {
     systemd: SystemdClient,
     network: NetworkClient,
+    bluetooth: BluetoothClient,
     power: PowerClient,
+    display: DisplayClient,
+    system: SystemClient,
+    desktop: DesktopClient,
     hyprland: HyprlandClient,
     media: MediaClient,
     timeline: Arc<TimelineStore>,
@@ -27,16 +34,25 @@ impl ToolRegistry {
     pub async fn new() -> Result<Self> {
         let systemd = SystemdClient::new().await?;
         let network = NetworkClient::new().await?;
+        let bluetooth = BluetoothClient::new().await?;
         let power = PowerClient::new().await?;
-        let hyprland = HyprlandClient::new();
+        let system_conn = zbus::Connection::system().await.ok();
         let session_conn = zbus::Connection::session().await.ok();
+        let display = DisplayClient::new(system_conn.clone());
+        let system = SystemClient::new(system_conn);
+        let desktop = DesktopClient::new(session_conn.clone());
+        let hyprland = HyprlandClient::new();
         let media = MediaClient::new(session_conn);
         let timeline = Arc::new(TimelineStore::open_default()?);
 
         Ok(Self {
             systemd,
             network,
+            bluetooth,
             power,
+            display,
+            system,
+            desktop,
             hyprland,
             media,
             timeline,
@@ -67,7 +83,9 @@ impl ToolRegistry {
     pub fn list_tools(&self) -> Vec<Tool> {
         let mut tools = systemd_tools();
         tools.extend(telemetry_tools());
+        tools.extend(display_and_system_tools());
         tools.extend(audio_tools());
+        tools.extend(desktop_tools());
         tools.extend(hyprland_tools());
         tools.extend(holodeck_tools());
         tools.extend(timeline_tools());
@@ -84,10 +102,19 @@ impl ToolRegistry {
             "systemd_restart_unit" => self.handle_systemd_restart(args.clone()).await,
             "network_get_status" => self.handle_network_status().await,
             "network_scan_wifi" => self.handle_network_scan_wifi().await,
+            "bluetooth_get_status" => self.handle_bluetooth_status().await,
+            "bluetooth_control" => self.handle_bluetooth_control(args.clone()).await,
             "power_get_status" => self.handle_power_status().await,
+            "display_get_brightness" => self.handle_display_get_brightness().await,
+            "display_set_brightness" => self.handle_display_set_brightness(args.clone()).await,
+            "system_get_health" => self.handle_system_get_health(),
+            "system_session_control" => self.handle_system_session_control(args.clone()).await,
             "audio_get_status" => self.handle_audio_status().await,
             "audio_set_volume" => self.handle_audio_set_volume(args.clone()).await,
             "media_control" => self.handle_media_control(args.clone()).await,
+            "notify_send" => self.handle_notify_send(args.clone()).await,
+            "clipboard_get" => self.handle_clipboard_get().await,
+            "clipboard_set" => self.handle_clipboard_set(args.clone()).await,
             "hyprland_get_workspaces" => self.handle_hyprland_workspaces().await,
             "hyprland_get_windows" => self.handle_hyprland_windows().await,
             "hyprland_dispatch" => self.handle_hyprland_dispatch(args.clone()).await,
@@ -260,6 +287,120 @@ impl ToolRegistry {
         let status = self.power.get_status().await?;
         let json_str = serde_json::to_string_pretty(&status)?;
         Ok(CallToolResult::success(json_str))
+    }
+
+    async fn handle_bluetooth_status(&self) -> Result<CallToolResult> {
+        let status = self.bluetooth.get_status().await?;
+        let json_str = serde_json::to_string_pretty(&status)?;
+        Ok(CallToolResult::success(json_str))
+    }
+
+    async fn handle_bluetooth_control(&self, args: Value) -> Result<CallToolResult> {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'action' argument".to_string()))?;
+        let device = args.get("device").and_then(Value::as_str);
+        let result = self.bluetooth.control(action, device).await?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &result,
+        )?))
+    }
+
+    async fn handle_display_get_brightness(&self) -> Result<CallToolResult> {
+        let status = self.display.get_brightness().await?;
+        let json_str = serde_json::to_string_pretty(&status)?;
+        Ok(CallToolResult::success(json_str))
+    }
+
+    async fn handle_display_set_brightness(&self, args: Value) -> Result<CallToolResult> {
+        let percentage = args.get("percentage").and_then(Value::as_f64);
+        let delta = args.get("delta").and_then(Value::as_f64);
+        let device = args.get("device").and_then(Value::as_str);
+        let updated = self
+            .display
+            .set_brightness(percentage, delta, device)
+            .await?;
+        let json_str = serde_json::to_string_pretty(&updated)?;
+        Ok(CallToolResult::success(json_str))
+    }
+
+    fn handle_system_get_health(&self) -> Result<CallToolResult> {
+        let health = self.system.get_health();
+        let json_str = serde_json::to_string_pretty(&health)?;
+        Ok(CallToolResult::success(json_str))
+    }
+
+    async fn handle_system_session_control(&self, args: Value) -> Result<CallToolResult> {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'action' argument".to_string()))?;
+        let confirm = args
+            .get("confirm")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let result = self.system.session_control(action, confirm).await?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &result,
+        )?))
+    }
+
+    async fn handle_notify_send(&self, args: Value) -> Result<CallToolResult> {
+        let summary = args
+            .get("summary")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'summary' argument".to_string()))?;
+        let body = args.get("body").and_then(Value::as_str).unwrap_or("");
+        let urgency = args
+            .get("urgency")
+            .and_then(Value::as_str)
+            .unwrap_or("normal");
+        let timeout_ms = args
+            .get("timeout_ms")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+            .unwrap_or(5000);
+
+        let id = self
+            .desktop
+            .notify(summary, body, urgency, timeout_ms)
+            .await?;
+        let resp = json!({
+            "notification_id": id,
+            "summary": summary,
+            "urgency": urgency,
+            "status": "sent"
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &resp,
+        )?))
+    }
+
+    async fn handle_clipboard_get(&self) -> Result<CallToolResult> {
+        let text = self.desktop.clipboard_get().await?;
+        let resp = json!({
+            "text": text,
+            "bytes": text.len()
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &resp,
+        )?))
+    }
+
+    async fn handle_clipboard_set(&self, args: Value) -> Result<CallToolResult> {
+        let text = args
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'text' argument".to_string()))?;
+        let bytes = self.desktop.clipboard_set(text).await?;
+        let resp = json!({
+            "bytes": bytes,
+            "status": "copied"
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &resp,
+        )?))
     }
 
     async fn handle_audio_status(&self) -> Result<CallToolResult> {
@@ -677,8 +818,13 @@ pub fn is_audit_worthy_tool(name: &str) -> bool {
     matches!(
         name,
         "systemd_restart_unit"
+            | "bluetooth_control"
+            | "display_set_brightness"
+            | "system_session_control"
             | "audio_set_volume"
             | "media_control"
+            | "notify_send"
+            | "clipboard_set"
             | "hyprland_dispatch"
             | "holodeck_exec"
             | "holodeck_synthesize"
@@ -869,6 +1015,158 @@ fn telemetry_tools() -> Vec<Tool> {
             input_schema: json!({
                 "type": "object",
                 "properties": {}
+            }),
+        },
+        Tool {
+            name: "bluetooth_get_status".to_string(),
+            description: "Query BlueZ over D-Bus for Bluetooth adapters, radio power state, and paired/connected peripheral devices."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        Tool {
+            name: "bluetooth_control".to_string(),
+            description: "Control Bluetooth radio power, trigger discovery scans, or connect/disconnect paired peripherals via BlueZ D-Bus."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["power_on", "power_off", "scan", "connect", "disconnect"],
+                        "description": "Bluetooth operation to perform"
+                    },
+                    "device": {
+                        "type": "string",
+                        "description": "Target device name, alias, or MAC address (required for 'connect' and 'disconnect')"
+                    }
+                }
+            }),
+        },
+    ]
+}
+
+fn display_and_system_tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "display_get_brightness".to_string(),
+            description: "Read current hardware display backlight brightness levels natively from Linux sysfs."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        Tool {
+            name: "display_set_brightness".to_string(),
+            description: "Adjust hardware display backlight brightness to an absolute percentage (0-100) or relative delta (e.g. -15 or +20)."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "percentage": {
+                        "type": "number",
+                        "description": "Absolute brightness percentage from 0 to 100"
+                    },
+                    "delta": {
+                        "type": "number",
+                        "description": "Relative brightness adjustment in percentage points (e.g. -15 or +10)"
+                    },
+                    "device": {
+                        "type": "string",
+                        "description": "Optional specific sysfs backlight device name"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "system_get_health".to_string(),
+            description: "Read live system uptime, CPU load averages, RAM/swap utilization, and hardware thermal sensors (hwmon/thermal_zone)."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        Tool {
+            name: "system_session_control".to_string(),
+            description: "Lock the graphical session or invoke logind power states (suspend, reboot, poweroff require confirm=true)."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["lock", "suspend", "reboot", "poweroff"],
+                        "description": "Session or power action to perform"
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to authorize disruptive actions (suspend, reboot, poweroff)"
+                    }
+                }
+            }),
+        },
+    ]
+}
+
+fn desktop_tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "notify_send".to_string(),
+            description:
+                "Send a native desktop notification via org.freedesktop.Notifications D-Bus."
+                    .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["summary"],
+                "properties": {
+                    "summary": {
+                        "type": "string",
+                        "description": "Notification title/summary"
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "Optional notification body text"
+                    },
+                    "urgency": {
+                        "type": "string",
+                        "enum": ["low", "normal", "critical"],
+                        "description": "Notification urgency level (default: 'normal')"
+                    },
+                    "timeout_ms": {
+                        "type": "integer",
+                        "description": "Display timeout in milliseconds (default: 5000)"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "clipboard_get".to_string(),
+            description: "Read current UTF-8 text from the Wayland clipboard (bounded to 64 KiB)."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        Tool {
+            name: "clipboard_set".to_string(),
+            description: "Copy UTF-8 text into the Wayland clipboard (bounded to 64 KiB)."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": "Text to place on the clipboard"
+                    }
+                }
             }),
         },
     ]
@@ -1160,10 +1458,18 @@ fn tool_category(name: &str) -> &'static str {
         "systemd"
     } else if name.starts_with("network") {
         "network"
+    } else if name.starts_with("bluetooth") {
+        "bluetooth"
     } else if name.starts_with("power") {
         "power"
+    } else if name.starts_with("display") {
+        "display"
+    } else if name.starts_with("system_") {
+        "system"
     } else if name.starts_with("audio") || name.starts_with("media") {
         "media"
+    } else if name.starts_with("notify") || name.starts_with("clipboard") {
+        "desktop"
     } else if name.starts_with("hyprland") {
         "hyprland"
     } else if name.starts_with("holodeck") {

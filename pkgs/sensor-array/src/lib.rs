@@ -16,16 +16,20 @@
 //! # `ISOLinear` Sensor Array Daemon
 //!
 //! Agent-native OS telemetry and control daemon exposing systemd, `NetworkManager`,
-//! `UPower`, and Hyprland state over the Model Context Protocol (MCP).
+//! `BlueZ`, `UPower`, display brightness, system health/thermals, notifications,
+//! clipboard, Hyprland IPC, and Holodeck over the Model Context Protocol (MCP).
 //!
 //! Follows the Rust Best Practices Blueprint for zero production panics,
 //! strict linting, and defensive concurrency.
 
 pub mod dbus;
+pub mod desktop;
+pub mod display;
 pub mod error;
 pub mod hyprland;
 pub mod mcp;
 pub mod media;
+pub mod system;
 pub mod timeline;
 pub mod tools;
 pub mod watcher;

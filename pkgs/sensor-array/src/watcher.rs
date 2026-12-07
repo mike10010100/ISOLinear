@@ -7,12 +7,14 @@
 use crate::dbus::{SystemdScope, UnitSummary};
 use crate::timeline::{format_iso_timestamp, now_epoch_secs, TimelineEntry, TimelineStore};
 use crate::tools::ToolRegistry;
+use futures_util::StreamExt;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
+use zbus::{Connection, MatchRule, MessageStream};
 
 /// Synthesizes a structured root-cause hypothesis and recommended remediation
 /// from a failed unit's sub-state and recent journal/D-Bus diagnostic output.
@@ -238,28 +240,90 @@ pub async fn scan_and_record_failed_units<S: std::hash::BuildHasher>(
     recorded
 }
 
-/// Spawns the ambient systemd unit failure watcher loop.
+async fn subscribe_systemd_signals(conn: &Connection) -> Option<MessageStream> {
+    // Ask systemd Manager to emit unit/job signals on this D-Bus connection.
+    let _ = conn
+        .call_method(
+            Some("org.freedesktop.systemd1"),
+            "/org/freedesktop/systemd1",
+            Some("org.freedesktop.systemd1.Manager"),
+            "Subscribe",
+            &(),
+        )
+        .await;
+
+    let rule = MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender("org.freedesktop.systemd1")
+        .interface("org.freedesktop.systemd1.Manager")
+        .member("JobRemoved")
+        .build()
+        .ok()?;
+
+    MessageStream::for_match_rule(rule, conn, std::num::NonZeroUsize::new(32))
+        .await
+        .ok()
+}
+
+/// Spawns the event-driven ambient systemd unit failure watcher loop.
+///
+/// Subscribes directly to `org.freedesktop.systemd1.Manager` `JobRemoved` D-Bus signals
+/// on both system and user buses for immediate Yellow Alert detection, backed by a
+/// 30-second safety-net sweep.
 #[must_use]
 pub fn spawn_systemd_failure_watcher(
     registry: Arc<ToolRegistry>,
     cancel: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        info!("Starting ambient systemd D-Bus failure watcher for Universal Memory");
+        info!("Starting event-driven systemd D-Bus failure watcher for Universal Memory");
         let mut known_failed = HashSet::new();
-        let mut interval = tokio::time::interval(Duration::from_secs(15));
+
+        let mut sys_stream = if let Ok(conn) = Connection::system().await {
+            subscribe_systemd_signals(&conn).await
+        } else {
+            None
+        };
+        let mut user_stream = if let Ok(conn) = Connection::session().await {
+            subscribe_systemd_signals(&conn).await
+        } else {
+            None
+        };
+
+        // Initial baseline scan
+        let init_count = scan_and_record_failed_units(&registry, &mut known_failed).await;
+        if init_count > 0 {
+            info!("YELLOW ALERT: Recorded {init_count} failed systemd unit(s) on startup");
+        }
+
+        let mut fallback_interval = tokio::time::interval(Duration::from_secs(30));
+        fallback_interval.tick().await; // consume immediate first tick
 
         loop {
-            tokio::select! {
+            let triggered = tokio::select! {
                 () = cancel.cancelled() => {
                     debug!("Stopping ambient systemd failure watcher");
                     break;
                 }
-                _ = interval.tick() => {
-                    let count = scan_and_record_failed_units(&registry, &mut known_failed).await;
-                    if count > 0 {
-                        info!("YELLOW ALERT: Recorded {count} newly failed systemd unit(s) into Universal Memory");
+                _ = fallback_interval.tick() => true,
+                Some(Ok(_msg)) = async {
+                    match sys_stream.as_mut() {
+                        Some(s) => s.next().await,
+                        None => std::future::pending().await,
                     }
+                } => true,
+                Some(Ok(_msg)) = async {
+                    match user_stream.as_mut() {
+                        Some(s) => s.next().await,
+                        None => std::future::pending().await,
+                    }
+                } => true,
+            };
+
+            if triggered {
+                let count = scan_and_record_failed_units(&registry, &mut known_failed).await;
+                if count > 0 {
+                    info!("YELLOW ALERT: Recorded {count} newly failed systemd unit(s) into Universal Memory");
                 }
             }
         }

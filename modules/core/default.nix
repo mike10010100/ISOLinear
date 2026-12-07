@@ -87,10 +87,14 @@ in
     algorithm = "zstd";
   };
 
-  # --- Networking (Sensor Array: NetworkManager over D-Bus) ----------------
+  # --- Networking & Bluetooth (Sensor Array: NetworkManager + BlueZ) -------
   networking.networkmanager.enable = true;
   networking.hostName = lib.mkDefault "isolinear";
   networking.firewall.enable = true;
+  hardware.bluetooth = {
+    enable = true;
+    powerOnBoot = true;
+  };
 
   # --- Audio & media (Sensor Array: PipeWire) ------------------------------
   security.rtkit.enable = true;

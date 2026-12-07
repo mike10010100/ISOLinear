@@ -84,12 +84,21 @@
     };
   };
 
-  # --- System-level Wayland utilities --------------------------------------
+  # --- System-level Wayland & Living Desktop essentials --------------------
   environment.systemPackages = with pkgs; [
+    bluez
     brightnessctl
+    firefox
     grim
+    hypridle
+    hyprlock
+    hyprpolkitagent
     libnotify
+    neovim
+    networkmanagerapplet
+    pavucontrol
     slurp
     wl-clipboard
+    xdg-utils
   ];
 }

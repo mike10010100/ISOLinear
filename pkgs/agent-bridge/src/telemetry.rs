@@ -25,6 +25,12 @@ pub struct HudTelemetry {
     pub audio_volume: Option<f64>,
     /// Output audio muted state.
     pub audio_muted: Option<bool>,
+    /// Primary display backlight brightness percentage (`0.0..=100.0`), if controllable.
+    #[serde(default)]
+    pub brightness_percentage: Option<f64>,
+    /// Number of currently connected Bluetooth peripherals.
+    #[serde(default)]
+    pub bluetooth_connected: u32,
     /// Active Hyprland workspace ID.
     pub active_workspace: Option<i64>,
     /// Ambient ship alert posture ("nominal" | "yellow").
@@ -115,9 +121,11 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
     let mut ac_online = None;
     let mut audio_volume = None;
     let mut audio_muted = None;
+    let mut brightness_percentage = None;
+    let mut bluetooth_connected: u32 = 0;
     let mut active_workspace = None;
 
-    // Reuse a single persistent Unix socket connection & MCP handshake across all 7 telemetry calls
+    // Reuse a single persistent Unix socket connection & MCP handshake across all telemetry calls
     let Ok(mut session) = mcp.connect().await else {
         return Ok(HudTelemetry {
             network_state,
@@ -127,6 +135,8 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
             ac_online,
             audio_volume,
             audio_muted,
+            brightness_percentage,
+            bluetooth_connected,
             active_workspace,
             alert_level: "nominal".to_string(),
             failed_units: Vec::new(),
@@ -186,6 +196,28 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
     {
         audio_volume = audio.get("sink_volume").and_then(Value::as_f64);
         audio_muted = audio.get("sink_muted").and_then(Value::as_bool);
+    }
+
+    // 3b. Query display backlight brightness
+    if let Ok(disp) = session
+        .call_tool("display_get_brightness", serde_json::json!({}))
+        .await
+    {
+        brightness_percentage = disp.get("primary_percentage").and_then(Value::as_f64);
+    }
+
+    // 3c. Query connected Bluetooth devices
+    if let Ok(bt) = session
+        .call_tool("bluetooth_get_status", serde_json::json!({}))
+        .await
+    {
+        if let Some(devs) = bt.get("devices").and_then(Value::as_array) {
+            let count = devs
+                .iter()
+                .filter(|d| d.get("connected").and_then(Value::as_bool).unwrap_or(false))
+                .count();
+            bluetooth_connected = u32::try_from(count).unwrap_or(u32::MAX);
+        }
     }
 
     // 4. Query active Hyprland workspace
@@ -301,6 +333,8 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
         ac_online,
         audio_volume,
         audio_muted,
+        brightness_percentage,
+        bluetooth_connected,
         active_workspace,
         alert_level,
         failed_units,

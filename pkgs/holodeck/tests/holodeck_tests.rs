@@ -65,17 +65,20 @@ fn test_validate_workspace_path_security() -> Result<(), Box<dyn std::error::Err
     assert!(validate_workspace_path(Path::new("/tmp/.hidden")).is_err());
     // Reject empty path
     assert!(validate_workspace_path(Path::new("")).is_err());
-    // Reject non-allowlisted directory under home
-    assert!(validate_workspace_path(Path::new("/home/iso/Downloads")).is_err());
+    // Reject hidden config/credential directories under home
+    assert!(validate_workspace_path(Path::new("/home/iso/.mozilla")).is_err());
+    assert!(validate_workspace_path(Path::new("/home/iso/.config")).is_err());
 
     // Valid temp path
     let tmp = tempfile::tempdir()?;
     assert!(validate_workspace_path(tmp.path()).is_ok());
 
-    // Valid allowlisted project paths under home
+    // Valid allowlisted project and everyday user paths under home
     assert!(validate_workspace_path(Path::new("/home/iso/workspace")).is_ok());
     assert!(validate_workspace_path(Path::new("/home/iso/git/my-project")).is_ok());
     assert!(validate_workspace_path(Path::new("/home/iso/src/app")).is_ok());
+    assert!(validate_workspace_path(Path::new("/home/iso/Downloads")).is_ok());
+    assert!(validate_workspace_path(Path::new("/home/iso/Documents/report.pdf")).is_ok());
 
     Ok(())
 }

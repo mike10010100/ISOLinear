@@ -56,11 +56,14 @@ in
       path = [
         config.programs.holodeck.package
         config.nix.package
+        pkgs.brightnessctl
         pkgs.bubblewrap
         pkgs.coreutils
         pkgs.git
+        pkgs.hyprlock
         pkgs.systemd
         pkgs.wireplumber
+        pkgs.wl-clipboard
       ];
 
       serviceConfig = {

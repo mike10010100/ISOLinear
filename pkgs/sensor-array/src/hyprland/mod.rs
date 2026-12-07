@@ -274,10 +274,121 @@ impl HyprlandClient {
     }
 }
 
+/// Shell interpreters, privilege escalators, scripting runtimes, and destructive/exfiltration
+/// utilities that must never be launched directly via `hyprland_dispatch exec` (use `holodeck_exec`).
+const BLOCKED_EXEC_PROGRAMS: &[&str] = &[
+    "sh",
+    "bash",
+    "dash",
+    "zsh",
+    "fish",
+    "ksh",
+    "csh",
+    "tcsh",
+    "ash",
+    "busybox",
+    "env",
+    "sudo",
+    "su",
+    "pkexec",
+    "doas",
+    "chmod",
+    "chown",
+    "rm",
+    "rmdir",
+    "dd",
+    "mkfs",
+    "mount",
+    "umount",
+    "kill",
+    "killall",
+    "pkill",
+    "systemctl",
+    "reboot",
+    "poweroff",
+    "shutdown",
+    "curl",
+    "wget",
+    "nc",
+    "ncat",
+    "netcat",
+    "socat",
+    "ssh",
+    "scp",
+    "sftp",
+    "rsync",
+    "python",
+    "python3",
+    "perl",
+    "ruby",
+    "node",
+    "nodejs",
+    "php",
+    "lua",
+    "awk",
+    "sed",
+    "xargs",
+    "find",
+];
+
+fn is_valid_binary_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphanumeric() => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+}
+
+fn is_immutable_nix_store_bin(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/nix/store/")?;
+    if rest.contains("..") {
+        return None;
+    }
+    let parts: Vec<&str> = rest.split('/').collect();
+    // Require exact `/nix/store/<drv-dir>/bin/<binary>` shape
+    if parts.len() != 3 || parts[1] != "bin" {
+        return None;
+    }
+    let drv_dir = parts[0];
+    let bin_name = parts[2];
+    if drv_dir.len() < 34 || !is_valid_binary_name(bin_name) {
+        return None;
+    }
+    if !drv_dir
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+    {
+        return None;
+    }
+    Some(bin_name)
+}
+
+fn is_safe_desktop_arg(arg: &str) -> bool {
+    if arg.is_empty() || arg.len() > 256 {
+        return false;
+    }
+    if arg.starts_with("http://") || arg.starts_with("https://") {
+        return true;
+    }
+    if let Some(file_path) = arg.strip_prefix("file://") {
+        return isolinear_core::path::validate_workspace_path_str(file_path).is_ok();
+    }
+    if arg.starts_with('/') {
+        return isolinear_core::path::validate_workspace_path_str(arg).is_ok();
+    }
+    if arg.starts_with('~') {
+        return false;
+    }
+    // Plain flags or relative names without traversal
+    !arg.contains("..")
+}
+
 /// Validates an `exec <cmd>` argument for `hyprland_dispatch`.
 ///
-/// Permits only explicitly allowlisted desktop launchers without shell breakout
-/// or arbitrary command execution (preserving Layer 2 Holodeck quarantine).
+/// Permits launching installed desktop applications and immutable `/nix/store/.../bin/...`
+/// executables (including with validated user file paths or URLs) while strictly blocking
+/// shell metacharacters, raw shell interpreters, privilege escalation, and unvalidated host paths.
 #[must_use]
 pub fn is_allowed_hyprland_exec(cmd_arg: &str) -> bool {
     let trimmed = cmd_arg.trim();
@@ -300,35 +411,48 @@ pub fn is_allowed_hyprland_exec(cmd_arg: &str) -> bool {
         return false;
     };
 
-    // Require a bare application binary name (prevent arbitrary path execution like /tmp/evil)
-    if program.contains('/') {
+    let program_leaf = if program.contains('/') {
+        let Some(leaf) = is_immutable_nix_store_bin(program) else {
+            return false;
+        };
+        leaf
+    } else if is_valid_binary_name(program) {
+        program
+    } else {
+        return false;
+    };
+
+    let leaf_lower = program_leaf.to_ascii_lowercase();
+    if BLOCKED_EXEC_PROGRAMS.contains(&leaf_lower.as_str()) {
         return false;
     }
 
     let args = &tokens[1..];
-    match program {
+    match leaf_lower.as_str() {
         "kitty" | "alacritty" | "foot" | "wezterm" => {
             if args.is_empty() {
                 return true;
             }
-            // Only permit launching allowlisted interactive TUI tools via `-e <tool>`
+            // Permit launching safe interactive TUI tools via `-e <tool>` (never shells or scripts)
             if args.len() == 2 && args[0] == "-e" {
-                matches!(args[1], "nvim" | "vim" | "htop" | "btop")
+                let tui = args[1];
+                is_valid_binary_name(tui)
+                    && !BLOCKED_EXEC_PROGRAMS.contains(&tui.to_ascii_lowercase().as_str())
             } else {
                 false
             }
         }
         "xdg-open" => {
-            args.len() == 1 && (args[0].starts_with("http://") || args[0].starts_with("https://"))
+            args.len() == 1
+                && (args[0].starts_with("http://")
+                    || args[0].starts_with("https://")
+                    || args[0]
+                        .strip_prefix("file://")
+                        .map_or(args[0], |p| p)
+                        .starts_with('/')
+                        && is_safe_desktop_arg(args[0]))
         }
-        "firefox"
-        | "chromium"
-        | "brave"
-        | "code"
-        | "pavucontrol"
-        | "nm-connection-editor"
-        | "quickshell" => args.is_empty(),
-        _ => false,
+        _ => args.iter().all(|a| is_safe_desktop_arg(a)),
     }
 }
 

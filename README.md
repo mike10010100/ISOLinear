@@ -125,14 +125,15 @@ nixos-install --flake .#workstation --no-root-passwd
 
 ---
 
-## Current Capabilities (`v0.6.0`)
+## Current Capabilities (`v0.7.0`)
 
-### The Sensor Array (`sensor-array` — 18 MCP Tools)
+### The Sensor Array (`sensor-array` — 27 MCP Tools)
 Connect via `sensor-array --stdio` or `/run/user/$UID/sensor-array.sock`:
-* **Systemd (`zbus`)**: `systemd_list_units`, `systemd_get_unit_status`, `systemd_restart_unit`, `systemd_get_unit_logs`
-* **Network (`zbus`)**: `network_get_status`, `network_scan_wifi`
+* **Systemd (`zbus` + event-driven `JobRemoved` watcher)**: `systemd_list_units`, `systemd_get_unit_status`, `systemd_restart_unit`, `systemd_get_unit_logs`
+* **Network & Bluetooth (`zbus`)**: `network_get_status`, `network_scan_wifi`, `bluetooth_get_status`, `bluetooth_control`
+* **Display & System Health (sysfs/proc/`logind`)**: `display_get_brightness`, `display_set_brightness`, `system_get_health`, `system_session_control`
 * **Power (`zbus`)**: `power_get_status`
-* **Audio & Media (`wpctl` + MPRIS2 `zbus`)**: `audio_get_status`, `audio_set_volume`, `media_control`
+* **Audio, Media & Desktop (`wpctl` + MPRIS2/Notifications `zbus` + Wayland clipboard)**: `audio_get_status`, `audio_set_volume`, `media_control`, `notify_send`, `clipboard_get`, `clipboard_set`
 * **Compositor (Hyprland IPC)**: `hyprland_get_workspaces`, `hyprland_get_windows`, `hyprland_dispatch`
 * **Holodeck (in-process)**: `holodeck_exec`, `holodeck_synthesize`, `holodeck_test_vm`
 * **Universal Memory (`timeline.db`)**: `timeline_query`, `timeline_record_event`

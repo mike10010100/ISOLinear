@@ -2,7 +2,24 @@ use crate::error::{IsolinearError, Result};
 use std::collections::VecDeque;
 use std::path::{Component, Path, PathBuf};
 
-const ALLOWED_SUBDIRS: &[&str] = &["workspace", "src", "git", "projects", "dev", "code"];
+const ALLOWED_SUBDIRS: &[&str] = &[
+    // Developer & project workspaces
+    "workspace",
+    "src",
+    "git",
+    "projects",
+    "dev",
+    "code",
+    // Everyday operator user directories (Ship's Computer Freedom Through Reversibility)
+    "Downloads",
+    "Documents",
+    "Desktop",
+    "Pictures",
+    "Videos",
+    "Music",
+    "Public",
+    "Templates",
+];
 const MAX_SYMLINK_HOPS: usize = 40;
 
 /// Checks if a path touches forbidden host system roots.
@@ -29,11 +46,22 @@ pub fn is_forbidden_root(p: &Path) -> bool {
         || p.starts_with("/nix")
 }
 
-/// Validates a single path component against sensitive and hidden patterns.
+/// Validates a single path component against sensitive credential stores and hidden dotfiles.
 fn validate_component_name(name: &str, is_tmp: bool) -> Result<()> {
-    if name == ".ssh" || name == ".gnupg" || name == ".aws" || name == "secrets" {
+    if matches!(
+        name,
+        ".ssh"
+            | ".gnupg"
+            | ".aws"
+            | ".kube"
+            | ".docker"
+            | ".mozilla"
+            | ".password-store"
+            | "keyrings"
+            | "secrets"
+    ) {
         return Err(IsolinearError::SecurityViolation(format!(
-            "Workspace path contains sensitive/hidden component '{name}'; access denied"
+            "Workspace path contains sensitive/credential component '{name}'; access denied"
         )));
     }
     if name.starts_with('.') {
@@ -269,7 +297,7 @@ pub fn validate_workspace_path(path: &Path) -> Result<PathBuf> {
     let is_allowed_project = is_within_allowed_project_dir(&canonical);
     if !is_tmp && !is_allowed_project {
         return Err(IsolinearError::SecurityViolation(format!(
-            "Workspace path '{}' is outside allowed development directories. Workspaces must reside under /tmp or ~/{{workspace, src, git, projects, dev, code}}",
+            "Workspace path '{}' is outside allowed user/workspace directories. Paths must reside under /tmp or ~/{{Downloads, Documents, Desktop, Pictures, Videos, Music, Public, Templates, workspace, src, git, projects, dev, code}}",
             canonical.display()
         )));
     }
