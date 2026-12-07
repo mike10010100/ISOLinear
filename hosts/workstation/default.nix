@@ -15,6 +15,7 @@
     ../../modules/desktop
     ../../modules/sensor-array
     ../../modules/holodeck
+    ../../modules/adaptive
     ../../home
   ];
 

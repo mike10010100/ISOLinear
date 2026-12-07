@@ -86,7 +86,87 @@ pub fn emit_event(event: &AgentEvent) {
     }
 }
 
-const MAX_LLM_TURNS: usize = 5;
+const DEFAULT_MAX_LLM_TURNS: usize = 20;
+
+fn resolve_max_llm_turns() -> usize {
+    std::env::var("ISOLINEAR_MAX_TURNS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .map_or(DEFAULT_MAX_LLM_TURNS, |n| n.clamp(1, 40))
+}
+
+/// Gathers a compact ambient context summary (recent Downloads + recent Universal Memory failures)
+/// so the Ship's Computer has live situational awareness on every multi-turn session.
+pub async fn build_ambient_context_summary(mcp: &McpClient) -> String {
+    let mut sections = Vec::new();
+
+    if let Some(home) = std::env::var_os("HOME") {
+        let downloads = std::path::PathBuf::from(home).join("Downloads");
+        if let Ok(entries) = std::fs::read_dir(&downloads) {
+            let mut files: Vec<(u64, String)> = entries
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if name.starts_with('.') {
+                        return None;
+                    }
+                    let mtime = e
+                        .metadata()
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_secs());
+                    Some((mtime, name))
+                })
+                .collect();
+            files.sort_by_key(|a| std::cmp::Reverse(a.0));
+            let recent: Vec<String> = files.into_iter().take(5).map(|(_, n)| n).collect();
+            if !recent.is_empty() {
+                sections.push(format!("Recent ~/Downloads: {}", recent.join(", ")));
+            }
+        }
+    }
+
+    if mcp.is_available() {
+        if let Ok(val) = mcp
+            .call_tool(
+                "timeline_query",
+                json!({ "only_errors": true, "since_seconds_ago": 1800, "limit": 3 }),
+            )
+            .await
+        {
+            if let Some(arr) = val.as_array() {
+                let mut err_items = Vec::new();
+                for ev in arr {
+                    let act = ev.get("action").and_then(Value::as_str).unwrap_or("error");
+                    let diag = ev
+                        .get("details")
+                        .and_then(|d| {
+                            d.get("stderr")
+                                .or_else(|| d.get("error"))
+                                .or_else(|| d.get("command"))
+                        })
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if diag.is_empty() {
+                        err_items.push(act.to_string());
+                    } else {
+                        let short: String = diag.chars().take(120).collect();
+                        err_items.push(format!("{act} ({short})"));
+                    }
+                }
+                if !err_items.is_empty() {
+                    sections.push(format!(
+                        "Recent 30m errors in timeline.db: {}",
+                        err_items.join(" ; ")
+                    ));
+                }
+            }
+        }
+    }
+
+    sections.join("\n")
+}
 
 /// Agent orchestrator executing requests and streaming events.
 pub struct AgentOrchestrator {
@@ -166,14 +246,24 @@ impl AgentOrchestrator {
         let session_store = SessionStore::new();
         let session_state = session_store.load();
 
-        let system_prompt = "You are ISOLinear Computer, the ambient Ship's Computer of a declarative, reversible NixOS operating system.\n\
-            You operate as the user's primary interface across Wayland (Hyprland), Quickshell, the Sensor Array (D-Bus, systemd, PipeWire, NetworkManager, Hyprland, Dynamic QML Canvas), and the Holodeck workbench.\n\
+        let ambient_ctx = build_ambient_context_summary(&self.mcp).await;
+        let ctx_block = if ambient_ctx.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nAmbient OS Context:\n{ambient_ctx}")
+        };
+
+        let system_prompt = format!(
+            "You are ISOLinear Computer, the ambient Ship's Computer of a declarative, reversible NixOS operating system.\n\
+            You operate as the user's primary interface across Wayland (Hyprland), Quickshell, the Sensor Array (D-Bus, systemd, PipeWire, NetworkManager, Hyprland, Dynamic QML Canvas, Workspace FS & Nix Search), and the Holodeck workbench.\n\
             Fulfill the operator's intent directly using the available MCP tools.\n\
             For schematics, dashboards, custom interfaces, screensavers, wallpapers, or live theme changes, use `canvas_render_qml`, `theme_set`, `theme_get`, `canvas_dismiss`, and `canvas_undo`.\n\
-            For opening or inspecting unfamiliar files and downloads, use `intent_open_file`; for multi-step repository edits and tests, use `holodeck_session_create`, `holodeck_session_exec`, `holodeck_session_diff`, and `holodeck_session_destroy`.\n\
-            When proposing a NixOS system modification, synthesized environment, or Git patch, stage it via `propose_action_card` after verifying in the Holodeck.\n\
+            For inspecting files/directories or discovering packages, use `fs_list`, `fs_read`, `nix_search`, and `intent_open_file`.\n\
+            For multi-step repository edits and tests, use `holodeck_session_create`, `holodeck_session_exec`, `holodeck_session_diff`, and `holodeck_session_destroy`.\n\
+            For self-modifying declarative OS changes, write a NixOS module for `modules/adaptive/<name>.nix`, verify it in a detached flake worktree with `os_validate_adaptive_module`, and stage it via `propose_action_card`.\n\
             When asked to undo, revert, or roll back the last applied change, call `undo_last_action`.\n\
-            Always keep responses concise, direct, and formatted in clean GitHub-flavored markdown.";
+            Always keep responses concise, direct, and formatted in clean GitHub-flavored markdown.{ctx_block}"
+        );
 
         let mut messages = vec![ChatMessage::system(system_prompt)];
         messages.extend(session_state.messages);
@@ -181,9 +271,10 @@ impl AgentOrchestrator {
 
         let mut last_unit_seen: Option<String> = None;
         let mut last_proposal_seen: Option<(String, String)> = None;
+        let max_turns = resolve_max_llm_turns();
 
-        // 3. Multi-turn execution loop (up to MAX_LLM_TURNS)
-        for _turn in 0..MAX_LLM_TURNS {
+        // 3. Multi-turn execution loop (default 20 turns, configurable via ISOLINEAR_MAX_TURNS)
+        for _turn in 0..max_turns {
             let outcome = match llm
                 .stream_turn(&messages, &function_defs, |token| {
                     emit_event(&AgentEvent::Token {

@@ -17,6 +17,7 @@ ShellRoot {
     property string responseText: ""
     property var toolEvents: []
     property var actionCards: []
+    property var conversationTurns: []
     property string pendingAction: ""
     property string pendingTarget: ""
     property int activeCardIndex: -1
@@ -200,6 +201,12 @@ ShellRoot {
     Process {
         id: canvasDismissProc
         command: ["isolinear-agent", "canvas-dismiss"]
+        running: false
+    }
+
+    Process {
+        id: sessionClearProc
+        command: ["isolinear-agent", "session", "--clear"]
         running: false
     }
 
@@ -435,12 +442,50 @@ ShellRoot {
         root.actionCards = list;
     }
 
+    function abortExecution(): void {
+        if (agentProc.running) {
+            agentProc.running = false;
+        }
+        if (applyProc.running) {
+            applyProc.running = false;
+        }
+        root.agentState = "idle";
+        root.responseText += (root.responseText.length > 0 ? "\n\n" : "") + "_[Operation cancelled by operator]_";
+    }
+
+    function clearThread(): void {
+        root.conversationTurns = [];
+        root.currentPrompt = "";
+        root.thoughtText = "";
+        root.responseText = "";
+        root.toolEvents = [];
+        root.actionCards = [];
+        root.agentState = "idle";
+        sessionClearProc.running = false;
+        sessionClearProc.running = true;
+    }
+
     function runPrompt(p: string): void {
         var trimmed = p.trim();
         if (trimmed.length === 0) return;
         if (agentProc.running || applyProc.running) return;
 
+        // Archive previous turn into the scrollable multi-turn conversation thread
+        if (root.currentPrompt.length > 0 && (root.responseText.length > 0 || root.toolEvents.length > 0)) {
+            var history = root.conversationTurns.slice();
+            history.push({
+                prompt: root.currentPrompt,
+                response: root.responseText,
+                toolCount: root.toolEvents.length
+            });
+            if (history.length > 20) {
+                history.shift();
+            }
+            root.conversationTurns = history;
+        }
+
         root.currentPrompt = trimmed;
+        inputField.text = "";
         root.agentState = "thinking";
         root.thoughtText = "";
         root.responseText = "";
@@ -1463,6 +1508,33 @@ ShellRoot {
                         }
                     }
 
+                    // Clear Thread Button
+                    Rectangle {
+                        visible: root.conversationTurns.length > 0 || root.currentPrompt.length > 0
+                        height: 22
+                        implicitWidth: clearThreadText.implicitWidth + 14
+                        Layout.preferredWidth: implicitWidth
+                        radius: 4
+                        color: clearThreadMouse.containsMouse ? root.themeBorder : root.themeSurface
+                        border.color: root.themeBorder
+                        Text {
+                            id: clearThreadText
+                            anchors.centerIn: parent
+                            text: "CLEAR"
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 9
+                            font.bold: true
+                            color: root.themeMuted
+                        }
+                        MouseArea {
+                            id: clearThreadMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.clearThread()
+                        }
+                    }
+
                     // Close Button
                     Rectangle {
                         width: 24
@@ -1563,7 +1635,7 @@ ShellRoot {
 
                         // Welcome & Suggestion Chips when Idle
                         ColumnLayout {
-                            visible: root.currentPrompt.length === 0
+                            visible: root.currentPrompt.length === 0 && root.conversationTurns.length === 0
                             Layout.fillWidth: true
                             spacing: 16
 
@@ -1620,6 +1692,59 @@ ShellRoot {
                                                 root.runPrompt(modelData);
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Scrollable Prior Multi-Turn Conversation Thread (Phase 4)
+                        Repeater {
+                            model: root.conversationTurns
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: histTurnCol.implicitHeight + 16
+                                radius: 6
+                                color: Qt.rgba(root.themeSurface.r, root.themeSurface.g, root.themeSurface.b, 0.65)
+                                border.color: root.themeBorder
+                                border.width: 1
+
+                                ColumnLayout {
+                                    id: histTurnCol
+                                    anchors.fill: parent
+                                    anchors.margins: 8
+                                    spacing: 6
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Text {
+                                            text: "❯ " + modelData.prompt
+                                            font.family: "JetBrains Mono"
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                            color: root.themeAccent
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                        }
+                                        Text {
+                                            visible: modelData.toolCount > 0
+                                            text: "[" + modelData.toolCount + " tool" + (modelData.toolCount === 1 ? "" : "s") + "]"
+                                            font.family: "JetBrains Mono"
+                                            font.pixelSize: 9
+                                            color: root.themeMuted
+                                        }
+                                    }
+
+                                    Text {
+                                        visible: modelData.response && modelData.response.length > 0
+                                        text: modelData.response
+                                        textFormat: Text.MarkdownText
+                                        font.family: "Inter"
+                                        font.pixelSize: 11
+                                        color: root.themeMuted
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
                                     }
                                 }
                             }
@@ -2115,12 +2240,43 @@ ShellRoot {
                             }
                         }
 
+                        // Live Cancel / Abort Button (visible while agent or proposal execution is running)
+                        Rectangle {
+                            visible: agentProc.running || applyProc.running
+                            height: 28
+                            implicitWidth: abortBtnText.implicitWidth + 18
+                            Layout.preferredWidth: implicitWidth
+                            radius: 6
+                            color: abortMouse.containsMouse ? "#ff4b4b" : "#3a1418"
+                            border.color: "#ff4b4b"
+                            border.width: 1
+
+                            Text {
+                                id: abortBtnText
+                                anchors.centerIn: parent
+                                text: "■ ABORT"
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 10
+                                font.bold: true
+                                color: abortMouse.containsMouse ? "#0a0b10" : "#ff7b72"
+                            }
+
+                            MouseArea {
+                                id: abortMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.abortExecution()
+                            }
+                        }
+
                         // Submit Button
                         Rectangle {
+                            visible: !(agentProc.running || applyProc.running)
                             width: 32
                             height: 28
                             radius: 6
-                            color: submitMouse.containsMouse ? "#00e5ff" : "#1c2132"
+                            color: submitMouse.containsMouse ? root.themeAccent : root.themeBorder
 
                             Text {
                                 anchors.centerIn: parent

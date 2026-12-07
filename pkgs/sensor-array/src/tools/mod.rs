@@ -96,6 +96,7 @@ impl ToolRegistry {
         tools.extend(canvas_and_theme_tools());
         tools.extend(hyprland_tools());
         tools.extend(holodeck_tools());
+        tools.extend(workspace_and_os_tools());
         tools.extend(timeline_tools());
         tools
     }
@@ -140,6 +141,12 @@ impl ToolRegistry {
             "holodeck_session_diff" => self.handle_holodeck_session_diff(args.clone()).await,
             "holodeck_session_destroy" => self.handle_holodeck_session_destroy(args.clone()).await,
             "intent_open_file" => self.handle_intent_open_file(args.clone()).await,
+            "fs_list" => self.handle_fs_list(&args),
+            "fs_read" => self.handle_fs_read(&args),
+            "nix_search" => self.handle_nix_search(args.clone()).await,
+            "os_validate_adaptive_module" => {
+                self.handle_os_validate_adaptive_module(args.clone()).await
+            }
             "timeline_query" => self.handle_timeline_query(args.clone()).await,
             "timeline_record_event" => self.handle_timeline_record(args.clone()).await,
             unknown => Err(SensorError::InvalidRequest(format!(
@@ -1057,6 +1064,105 @@ impl ToolRegistry {
         Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
     }
 
+    fn handle_fs_list(&self, args: &Value) -> Result<CallToolResult> {
+        let _ = self;
+        let path = args
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'path' argument".to_string()))?;
+        let max_entries = args
+            .get("max_entries")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(100);
+        let res = crate::fs_nix::list_workspace_dir(path, max_entries)?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
+    }
+
+    fn handle_fs_read(&self, args: &Value) -> Result<CallToolResult> {
+        let _ = self;
+        let path = args
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'path' argument".to_string()))?;
+        let start_line = args
+            .get("start_line")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(1);
+        let max_lines = args
+            .get("max_lines")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(200);
+        let res = crate::fs_nix::read_workspace_file(path, start_line, max_lines)?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
+    }
+
+    async fn handle_nix_search(&self, args: Value) -> Result<CallToolResult> {
+        let _ = self;
+        let query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'query' argument".to_string()))?;
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(15);
+        let res = crate::fs_nix::search_nixpkgs(query, limit).await?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
+    }
+
+    async fn handle_os_validate_adaptive_module(&self, args: Value) -> Result<CallToolResult> {
+        let _ = self;
+        let flake_dir = args
+            .get("flake_dir")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing 'flake_dir' argument".to_string())
+            })?;
+        let module_name = args
+            .get("module_name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing 'module_name' argument".to_string())
+            })?;
+        let nix_source = args
+            .get("nix_source")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing 'nix_source' argument".to_string())
+            })?;
+        let run_dry_build = args
+            .get("run_dry_build")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let run_vm_test = args
+            .get("run_vm_test")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let res = crate::fs_nix::validate_adaptive_module(
+            flake_dir,
+            module_name,
+            nix_source,
+            run_dry_build,
+            run_vm_test,
+        )
+        .await?;
+        let ready = res
+            .get("ready_to_apply")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let text = serde_json::to_string_pretty(&res)?;
+        if ready {
+            Ok(CallToolResult::success(text))
+        } else {
+            Ok(CallToolResult::error(text))
+        }
+    }
+
     async fn handle_timeline_query(&self, args: Value) -> Result<CallToolResult> {
         let event_types = args
             .get("event_types")
@@ -1181,6 +1287,7 @@ pub fn is_audit_worthy_tool(name: &str) -> bool {
             | "holodeck_session_exec"
             | "holodeck_session_destroy"
             | "intent_open_file"
+            | "os_validate_adaptive_module"
     )
 }
 
@@ -1991,6 +2098,99 @@ fn holodeck_tools() -> Vec<Tool> {
     ]
 }
 
+fn workspace_and_os_tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "fs_list".to_string(),
+            description: "List files and subdirectories inside a validated user workspace (~/Downloads, ~/Documents, ~/git, etc.; excludes protected credentials).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute validated directory path to list"
+                    },
+                    "max_entries": {
+                        "type": "integer",
+                        "description": "Maximum entries to return (default: 100, max: 200)"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "fs_read".to_string(),
+            description: "Read bounded UTF-8 text from a validated user workspace file (max 64 KiB; rejects credentials and binary files).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute validated file path to read"
+                    },
+                    "start_line": {
+                        "type": "integer",
+                        "description": "1-based starting line number (default: 1)"
+                    },
+                    "max_lines": {
+                        "type": "integer",
+                        "description": "Maximum lines to read (default: 200, max: 500)"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "nix_search".to_string(),
+            description: "Search binary-cached nixpkgs packages by name or description via `nix search nixpkgs <query> --json`.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Package keyword or name to search in nixpkgs"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum package results to return (default: 15, max: 25)"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "os_validate_adaptive_module".to_string(),
+            description: "Pre-flight validate a proposed declarative NixOS module (`modules/adaptive/<name>.nix`) inside a detached Git worktree of the OS flake (`nix-instantiate --parse` -> `git add` -> `nix flake check --no-build` -> optional dry-build / MicroVM boot test) without modifying the host repo.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["flake_dir", "module_name", "nix_source"],
+                "properties": {
+                    "flake_dir": {
+                        "type": "string",
+                        "description": "Validated host path to the ISOLinear OS flake repository"
+                    },
+                    "module_name": {
+                        "type": "string",
+                        "description": "Target filename under modules/adaptive/ (e.g. 'pkg-blender.nix')"
+                    },
+                    "nix_source": {
+                        "type": "string",
+                        "description": "Complete declarative NixOS module expression"
+                    },
+                    "run_dry_build": {
+                        "type": "boolean",
+                        "description": "Also run workstation toplevel dry-build against the modified worktree (default: false)"
+                    },
+                    "run_vm_test": {
+                        "type": "boolean",
+                        "description": "Also boot the modified flake inside a headless QEMU MicroVM via Holodeck (default: false)"
+                    }
+                }
+            }),
+        },
+    ]
+}
+
 fn timeline_tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -2094,6 +2294,8 @@ fn tool_category(name: &str) -> &'static str {
         "holodeck"
     } else if name.starts_with("intent_") {
         "opener"
+    } else if name.starts_with("fs_") || name.starts_with("nix_") || name.starts_with("os_") {
+        "workspace"
     } else if name.starts_with("timeline") {
         "timeline"
     } else {

@@ -32,10 +32,13 @@ impl Default for VmTestConfig {
 /// Structured test report from a `MicroVM` boot simulation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VmTestResult {
-    /// Whether the simulation booted successfully and reached target state.
+    /// Whether the simulation booted successfully and reached target state with zero critical unit failures.
     pub passed: bool,
     /// Measured boot duration in seconds, if parsed from systemd logs.
     pub boot_time_secs: Option<f64>,
+    /// Any failed systemd units detected on the guest serial console during boot.
+    #[serde(default)]
+    pub failed_units_detected: Vec<String>,
     /// High-level summary of the simulation result.
     pub summary: String,
     /// Excerpt from serial console logs during boot.
@@ -208,6 +211,7 @@ pub async fn build_microvm(flake_ref: &str) -> Result<PathBuf> {
 }
 
 /// Builds and runs a NixOS `MicroVM` simulation to validate system configuration.
+#[allow(clippy::too_many_lines)]
 pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
     let runner_script = build_microvm(&config.flake_ref).await?;
 
@@ -235,12 +239,18 @@ pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
     let timeout_duration = std::time::Duration::from_secs(config.timeout_secs);
 
     let mut log_lines = Vec::new();
+    let mut failed_units_detected: Vec<String> = Vec::new();
     let mut boot_time_secs = None;
-    let mut passed = false;
+    let mut reached_target = false;
 
     let boot_future = async {
         while let Ok(Some(line)) = reader.next_line().await {
             debug!(vm_console = %line);
+            if let Some(unit) = detect_failed_unit_from_console_line(&line) {
+                if !failed_units_detected.contains(&unit) {
+                    failed_units_detected.push(unit);
+                }
+            }
             log_lines.push(line.clone());
             if log_lines.len() > 100 {
                 log_lines.remove(0);
@@ -248,7 +258,7 @@ pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
 
             if line.contains("Startup finished in") {
                 boot_time_secs = parse_startup_finished(&line);
-                passed = true;
+                reached_target = true;
                 break;
             }
 
@@ -256,7 +266,7 @@ pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
                 || line.contains("Reached target Graphical Interface")
                 || line.contains("Started ISOLinear Sensor Array MCP Telemetry Daemon")
             {
-                passed = true;
+                reached_target = true;
                 break;
             }
         }
@@ -282,6 +292,7 @@ pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
         return Ok(VmTestResult {
             passed: false,
             boot_time_secs: None,
+            failed_units_detected,
             summary: format!(
                 "MicroVM simulation timed out after {}s",
                 config.timeout_secs
@@ -294,11 +305,17 @@ pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
 
     let elapsed = Instant::now().saturating_duration_since(start_instant);
     let duration_secs = elapsed.as_secs_f64();
+    let passed = reached_target && failed_units_detected.is_empty();
 
     let summary = if passed {
         format!(
-            "MicroVM simulation PASSED in {:.2}s. All system targets verified.",
+            "MicroVM simulation PASSED in {:.2}s. All system targets verified with zero unit failures.",
             boot_time_secs.unwrap_or(duration_secs)
+        )
+    } else if !failed_units_detected.is_empty() {
+        format!(
+            "MicroVM simulation FAILED: guest unit failures detected ({}).",
+            failed_units_detected.join(", ")
         )
     } else {
         "MicroVM simulation failed to reach active state.".to_string()
@@ -317,6 +334,7 @@ pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
         } else {
             None
         },
+        failed_units_detected,
         summary,
         log_excerpt,
     })
@@ -409,6 +427,31 @@ fn find_runner_script(bin_dir: &Path) -> Result<PathBuf> {
     )))
 }
 
+/// Extracts a failed systemd unit name from a guest serial console log line, if present.
+#[must_use]
+pub fn detect_failed_unit_from_console_line(line: &str) -> Option<String> {
+    if let Some(idx) = line.find("[FAILED] Failed to start ") {
+        let rest = line[idx + "[FAILED] Failed to start ".len()..].trim();
+        let cleaned = rest.trim_end_matches('.');
+        if !cleaned.is_empty() {
+            return Some(cleaned.to_string());
+        }
+    }
+    if line.contains("entered failed state") || line.contains("Failed with result") {
+        for tok in line.split_whitespace() {
+            let cleaned = tok.trim_matches(|c: char| matches!(c, ':' | ',' | '\'' | '"' | '.'));
+            if std::path::Path::new(cleaned).extension().is_some_and(|e| {
+                e.eq_ignore_ascii_case("service")
+                    || e.eq_ignore_ascii_case("socket")
+                    || e.eq_ignore_ascii_case("target")
+            }) {
+                return Some(cleaned.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// Parses boot duration from systemd `Startup finished in ...` console log lines.
 #[must_use]
 pub fn parse_startup_finished(line: &str) -> Option<f64> {
@@ -429,4 +472,29 @@ pub fn parse_startup_finished(line: &str) -> Option<f64> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_detect_failed_unit_from_console_line() {
+        assert_eq!(
+            detect_failed_unit_from_console_line(
+                "[FAILED] Failed to start ISOLinear Sensor Array."
+            ),
+            Some("ISOLinear Sensor Array".to_string())
+        );
+        assert_eq!(
+            detect_failed_unit_from_console_line(
+                "systemd[1]: nginx.service: Failed with result 'exit-code'."
+            ),
+            Some("nginx.service".to_string())
+        );
+        assert_eq!(
+            detect_failed_unit_from_console_line("[  OK  ] Reached target Multi-User System."),
+            None
+        );
+    }
 }

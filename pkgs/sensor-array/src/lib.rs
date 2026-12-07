@@ -27,6 +27,7 @@ pub mod dbus;
 pub mod desktop;
 pub mod display;
 pub mod error;
+pub mod fs_nix;
 pub mod hyprland;
 pub mod mcp;
 pub mod media;

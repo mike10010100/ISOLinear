@@ -52,7 +52,15 @@ in
             local last_cmd
             last_cmd=$(printf '%s' "$hist_entry" | sed 's/^[[:space:]]*[0-9]*[[:space:]]*//')
             if [ -n "$last_cmd" ] && command -v isolinear-agent >/dev/null 2>&1; then
-              (isolinear-agent record-shell-failure --command "$last_cmd" --exit-code "$exit_code" --cwd "$PWD" --quiet >/dev/null 2>&1 &)
+              local stderr_excerpt=""
+              if [ -n "''${KITTY_LISTEN_ON:-}" ] && command -v kitten >/dev/null 2>&1; then
+                stderr_excerpt=$(kitten @ get-text --extent=last_cmd_output 2>/dev/null | tail -c 2048 || true)
+              fi
+              if [ -n "$stderr_excerpt" ]; then
+                (isolinear-agent record-shell-failure --command "$last_cmd" --exit-code "$exit_code" --cwd "$PWD" --stderr-excerpt "$stderr_excerpt" --quiet >/dev/null 2>&1 &)
+              else
+                (isolinear-agent record-shell-failure --command "$last_cmd" --exit-code "$exit_code" --cwd "$PWD" --quiet >/dev/null 2>&1 &)
+              fi
             fi
           fi
         fi
