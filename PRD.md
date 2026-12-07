@@ -103,15 +103,15 @@ Each phase is built, verified with `real-testing` and full Nix/Rust CI gates, an
   * Added `ResourceLimits` (`ulimit` memory/CPU/PID caps) and concurrent bounded stdout/stderr streaming (`stdout_truncated`/`stderr_truncated`) in `holodeck::sandbox`.
   * Implemented persistent multi-step worktree sessions (`WorktreeSessionManager`) exposed via 4 new MCP tools (`holodeck_session_create`, `holodeck_session_exec`, `holodeck_session_diff`, `holodeck_session_destroy` — 38 MCP tools total).
 
-### Phase 4: General-Purpose Ship's Computer Core & Self-Modifying OS
-* **Real Multi-Turn Agent Core**:
-  * Upgrade `agent-bridge` from a 5-turn Ollama/OpenAI loop + large keyword router into a general-purpose multi-turn agent runtime supporting Anthropic, Gemini, OpenAI, and local LLMs, with file inspection, Nix package search, live OS dials, QML canvas synthesis, and Holodeck tools—retaining only a tiny offline emergency fast-path.
-  * Upgrade the Quickshell HUD to a scrollable multi-turn conversation thread with a live Cancel/Abort button.
-* **True Self-Modifying Declarative OS (`modules/adaptive/`)**:
-  * Auto-import `modules/adaptive/*.nix` in the host flake so the Computer can cleanly add, edit, or remove OS capabilities without brittle AST edits.
-  * Wire real pre-flight validation against the **modified** ephemeral flake worktree (`git add` → `nix flake check` → `nixos-rebuild dry-build` → `holodeck test-vm` with guest `systemctl --failed` and service assertions) before atomic `pkexec nixos-rebuild switch`.
-* **Rich Context in Universal Memory**:
-  * Capture real terminal stderr/scrollback on command failure (via Kitty remote control / wrapper), recent downloads, and journald error streams.
+### Phase 4: General-Purpose Ship's Computer Core & Self-Modifying OS *(Completed in `v0.10.0`)*
+* [x] **Real Multi-Turn Agent Core**:
+  * Upgraded `agent-bridge` with native Anthropic Messages and Google Gemini SSE streaming alongside Ollama & OpenAI, raised multi-turn tool loop to 20 turns (`ISOLINEAR_MAX_TURNS`), added 4 new MCP tools (`fs_list`, `fs_read`, `nix_search`, `os_validate_adaptive_module` — 42 tools total), and injected live ambient OS context (`~/Downloads` + recent `timeline.db` failures).
+  * Upgraded Quickshell HUD (`shell.qml`) to a scrollable multi-turn conversation thread with `[ CLEAR ]` and a live `[ ■ ABORT ]` cancel button.
+* [x] **True Self-Modifying Declarative OS (`modules/adaptive/`)**:
+  * Added `modules/adaptive/default.nix` auto-importer wired into `hosts/workstation/default.nix`.
+  * Implemented real detached-worktree pre-flight validation (`os_validate_adaptive_module`: `nix-instantiate --parse` → `git add` → `nix flake check --no-build` → optional `dry-build` / MicroVM boot test) and guest systemd unit failure assertions in `holodeck::simulation`.
+* [x] **Rich Context in Universal Memory**:
+  * Enabled Kitty local Unix-socket remote control (`allow_remote_control = "socket-only"`), upgraded the shell failure hook + `record-shell-failure --stderr-excerpt` to store bounded terminal error output in `timeline.db`, and added `isolinear-agent context`.
 
 ### Phase 5: Isolinear Chips & Bare-Metal Targets
 * **Isolinear Chips Specification & Registry**:

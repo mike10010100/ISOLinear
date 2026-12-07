@@ -26,6 +26,10 @@ in
       confirm_os_window_close = 0;
       enable_audio_bell = false;
 
+      # Local Unix-socket remote control for Layer 5 failure scrollback capture
+      allow_remote_control = "socket-only";
+      listen_on = "unix:/tmp/kitty-isolinear";
+
       # Cursor
       cursor = theme.colors.accent;
       cursor_text_color = theme.colors.bg;

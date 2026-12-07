@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-07
+
+### Added
+
+- **Phase 4: General-Purpose Ship's Computer Core (`pkgs/agent-bridge`)**:
+  - **Multi-Provider Streaming LLM Runtime (`llm.rs`)**: Added native **Anthropic Messages API** (`/v1/messages` SSE streaming + `tool_use`/`tool_result` correlation) and **Google Gemini API** (`streamGenerateContent?alt=sse` + `functionCall`/`functionResponse` correlation) alongside Ollama and OpenAI, with automatic provider detection from `ISOLINEAR_LLM_PROVIDER` or API keys (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`).
+  - **Expanded Multi-Turn Loop & Ambient Context (`planner.rs`, `main.rs`)**: Raised multi-turn agent loop default from 5 to 20 turns (configurable up to 40 via `ISOLINEAR_MAX_TURNS`), added `build_ambient_context_summary` injecting recent `~/Downloads` files and recent `timeline.db` errors into the LLM context, and added `isolinear-agent context`.
+- **Self-Modifying Declarative OS (`modules/adaptive/`, `hosts/workstation/default.nix`, `pkgs/holodeck`, `pkgs/sensor-array`)**:
+  - **Auto-Imported Adaptive Modules (`modules/adaptive/default.nix`)**: Automatically discovers and imports every `modules/adaptive/*.nix` module into `hosts/workstation/default.nix`, allowing the Computer to add or remove OS capabilities declaratively without fragile AST edits.
+  - **4 New Agent & OS Pre-Flight MCP Tools (`pkgs/sensor-array/src/fs_nix.rs`, 42 MCP Tools Total)**: Registered `fs_list`, `fs_read`, `nix_search`, and `os_validate_adaptive_module` (real pre-flight verification in a detached Git worktree: `nix-instantiate --parse` → `git add` → `nix flake check --no-build` → optional `dry-build` & MicroVM boot check).
+  - **Guest Systemd Failure Assertions (`pkgs/holodeck/src/simulation.rs`)**: Extended `VmTestResult` with `failed_units_detected` parsed from serial console output so MicroVM simulations fail cleanly if any guest unit crashes during boot.
+- **Multi-Turn HUD & Rich Universal Memory (`home/modules/desktop/hud/shell.qml`, `kitty.nix`, `home/modules/default.nix`)**:
+  - Upgraded the Ambient HUD with a scrollable multi-turn conversation thread (`conversationTurns`), `[ CLEAR ]` thread reset, and a live crimson **`[ ■ ABORT ]`** cancel button for active runs.
+  - Enabled Kitty local Unix-socket remote control (`allow_remote_control = "socket-only"`) and upgraded the bash failure hook + `isolinear-agent record-shell-failure --stderr-excerpt` to capture bounded terminal error output directly into `timeline.db`.
+
 ## [0.9.0] - 2026-12-07
 
 ### Added

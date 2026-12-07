@@ -125,10 +125,11 @@ nixos-install --flake .#workstation --no-root-passwd
 
 ---
 
-## Current Capabilities (`v0.9.0`)
+## Current Capabilities (`v0.10.0`)
 
-### The Sensor Array (`sensor-array` — 38 MCP Tools)
+### The Sensor Array (`sensor-array` — 42 MCP Tools)
 Connect via `sensor-array --stdio` or `/run/user/$UID/sensor-array.sock`:
+* **Workspace FS, Nix Search & Adaptive OS Pre-Flight**: `fs_list`, `fs_read`, `nix_search`, `os_validate_adaptive_module`
 * **Dynamic QML Canvas & Live Aesthetics**: `canvas_render_qml`, `canvas_list_panels`, `canvas_dismiss`, `canvas_undo`, `theme_get`, `theme_set`
 * **Smart Intent Opener & Stateful Holodeck**: `intent_open_file`, `holodeck_exec`, `holodeck_synthesize`, `holodeck_test_vm`, `holodeck_session_create`, `holodeck_session_exec`, `holodeck_session_diff`, `holodeck_session_destroy`
 * **Systemd (`zbus` + event-driven `JobRemoved` watcher)**: `systemd_list_units`, `systemd_get_unit_status`, `systemd_restart_unit`, `systemd_get_unit_logs`

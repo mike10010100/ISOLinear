@@ -115,6 +115,10 @@ enum Commands {
         #[arg(long)]
         duration_ms: Option<u64>,
 
+        /// Optional captured terminal output / stderr excerpt from Kitty scrollback (bounded to 4 KiB).
+        #[arg(long)]
+        stderr_excerpt: Option<String>,
+
         /// Suppress errors if the ambient daemon is offline.
         #[arg(short, long)]
         quiet: bool,
@@ -172,6 +176,8 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Displays live ambient OS context (recent Downloads + recent Universal Memory failures).
+    Context,
 }
 
 fn safe_println(s: &str) {
@@ -398,6 +404,7 @@ async fn main() -> Result<()> {
             exit_code,
             cwd,
             duration_ms,
+            stderr_excerpt,
             quiet,
         } => {
             let trimmed_cmd = command.trim();
@@ -416,17 +423,26 @@ async fn main() -> Result<()> {
                     .map_or_else(|_| ".".to_string(), |p| p.to_string_lossy().to_string())
             });
 
+            let mut details = serde_json::json!({
+                "command": trimmed_cmd,
+                "exit_code": exit_code,
+                "cwd": working_dir,
+                "error": format!("Command `{trimmed_cmd}` failed with exit code {exit_code} in `{working_dir}`"),
+            });
+            if let Some(ref raw_err) = stderr_excerpt {
+                let trimmed = raw_err.trim();
+                if !trimmed.is_empty() {
+                    let bounded: String = trimmed.chars().take(4096).collect();
+                    details["stderr"] = serde_json::json!(bounded);
+                }
+            }
+
             let mut payload = serde_json::json!({
                 "event_type": "shell_command",
                 "source": "bash-hook",
                 "action": format!("shell_command_failed:{first_bin}"),
                 "status": "error",
-                "details": {
-                    "command": trimmed_cmd,
-                    "exit_code": exit_code,
-                    "cwd": working_dir,
-                    "error": format!("Command `{trimmed_cmd}` failed with exit code {exit_code} in `{working_dir}`"),
-                },
+                "details": details,
                 "tags": ["shell", "build", "failure", "terminal", first_bin],
             });
             if let Some(dur) = duration_ms {
@@ -577,6 +593,14 @@ async fn main() -> Result<()> {
                     safe_eprintln(&format!("Smart Intent Opener failed: {e}"));
                     std::process::exit(1);
                 }
+            }
+        }
+        Commands::Context => {
+            let summary = agent_bridge::planner::build_ambient_context_summary(&mcp).await;
+            if summary.is_empty() {
+                safe_println("No recent Downloads or Universal Memory errors detected.");
+            } else {
+                safe_println(&summary);
             }
         }
     }
