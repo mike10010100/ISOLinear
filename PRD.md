@@ -89,11 +89,11 @@ Each phase is built, verified with `real-testing` and full Nix/Rust CI gates, an
 * [x] **Event-Driven Yellow Alert Watcher**:
   * Upgraded `sensor-array` systemd failure watcher to subscribe directly to `org.freedesktop.systemd1.Manager` `JobRemoved` D-Bus signals.
 
-### Phase 2: Dynamic QML Canvas & Live Hot-Reload Aesthetics
-* **Dynamic QML Applet Host**:
-  * Upgrade Quickshell so the Computer can synthesize, validate, and hot-load live native Wayland QML panels, schematics, dashboards, and custom screensavers into `~/.local/state/isolinear/canvas/` in `< 2 seconds`—complete with live access to `sensor-array` telemetry and instant rollback via the Execution Ledger.
-* **Live Theme, Wallpaper & Screensaver Engine**:
-  * Decouple live visual tokens (palette, wallpaper, Hyprland borders/blur, lockscreen/screensaver QML) into a Git-versioned mutable aesthetic layer that reloads instantaneously on voice/text command (*"The screensaver is ugly, let's change it"*).
+### Phase 2: Dynamic QML Canvas & Live Hot-Reload Aesthetics *(Completed in `v0.8.0`)*
+* [x] **Dynamic QML Applet Host**:
+  * Upgraded Quickshell (`shell.qml`) with a floating Dynamic QML Canvas `PanelWindow`, fullscreen Live Screensaver Preview `PanelWindow`, and Quickshell IPC handlers (`reloadCanvas`, `dismissCanvas`, `reloadTheme`, `previewScreensaver`) so the Computer synthesizes, validates (`validate_qml_source`), and hot-loads native Qt6/QML schematics, dashboards, and screensavers into `~/.local/state/isolinear/canvas/` in `< 2 seconds` with LIFO rollback via `canvas_undo` and the unified Execution Ledger.
+* [x] **Live Theme, Wallpaper & Screensaver Engine**:
+  * Decoupled live visual tokens (`~/.config/isolinear/theme.json`, 5 presets, 4 GPU-accelerated wallpaper styles, 4 screensaver templates, live Hyprland border/rounding/gaps/blur IPC sync) with 6 new MCP tools (`canvas_render_qml`, `canvas_list_panels`, `canvas_dismiss`, `canvas_undo`, `theme_get`, `theme_set` — 33 total) and instant rollback via *"Computer, undo that"*.
 
 ### Phase 3: Smart Intent Opener & On-Demand Capability Engine
 * **Smart XDG MIME Handler (`isolinear-open`)**:

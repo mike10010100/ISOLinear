@@ -125,10 +125,11 @@ nixos-install --flake .#workstation --no-root-passwd
 
 ---
 
-## Current Capabilities (`v0.7.0`)
+## Current Capabilities (`v0.8.0`)
 
-### The Sensor Array (`sensor-array` — 27 MCP Tools)
+### The Sensor Array (`sensor-array` — 33 MCP Tools)
 Connect via `sensor-array --stdio` or `/run/user/$UID/sensor-array.sock`:
+* **Dynamic QML Canvas & Live Aesthetics**: `canvas_render_qml`, `canvas_list_panels`, `canvas_dismiss`, `canvas_undo`, `theme_get`, `theme_set`
 * **Systemd (`zbus` + event-driven `JobRemoved` watcher)**: `systemd_list_units`, `systemd_get_unit_status`, `systemd_restart_unit`, `systemd_get_unit_logs`
 * **Network & Bluetooth (`zbus`)**: `network_get_status`, `network_scan_wifi`, `bluetooth_get_status`, `bluetooth_control`
 * **Display & System Health (sysfs/proc/`logind`)**: `display_get_brightness`, `display_set_brightness`, `system_get_health`, `system_session_control`

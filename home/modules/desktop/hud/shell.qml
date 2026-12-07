@@ -38,6 +38,31 @@ ShellRoot {
     property string telAlertSummary: ""
     property var telFailedUnits: []
 
+    // Live Theme State (reloaded from ~/.config/isolinear/theme.json)
+    property bool themeInitialized: false
+    property string themeName: "abyssal_cyan"
+    property color themeBg: "#0a0b10"
+    property color themeBgDark: "#06070a"
+    property color themeSurface: "#12151f"
+    property color themeBorder: "#1c2132"
+    property color themeAccent: "#00e5ff"
+    property color themeAccentAlt: "#00b4d8"
+    property color themePurple: "#a371f7"
+    property color themeText: "#e6edf3"
+    property color themeMuted: "#8b949e"
+    property string themeWallpaperStyle: "grid"
+    property string themeScreensaverStyle: "starfield"
+    property int themeRevision: 1
+
+    // Dynamic QML Canvas & Live Screensaver Preview State
+    property bool canvasOpen: false
+    property string canvasTitle: ""
+    property string canvasQmlUrl: ""
+    property string canvasLoadError: ""
+    property bool screensaverOpen: false
+    property string screensaverUrl: ""
+    property int screensaverRev: 1
+
     // --- IPC Handler --------------------------------------------------------
     IpcHandler {
         target: "hud"
@@ -76,9 +101,106 @@ ShellRoot {
             root.runPrompt(prompt);
         }
 
+        function reloadCanvas(qmlPath: string, title: string, rev: string): void {
+            root.canvasLoadError = "";
+            root.canvasTitle = title && title.length > 0 ? title : "DYNAMIC CANVAS";
+            root.canvasQmlUrl = "file://" + qmlPath + "?v=" + (rev || Date.now());
+            root.canvasOpen = true;
+        }
+
+        function dismissCanvas(): void {
+            root.canvasOpen = false;
+            root.canvasQmlUrl = "";
+            root.canvasLoadError = "";
+        }
+
+        function reloadTheme(): void {
+            root.screensaverRev = root.screensaverRev + 1;
+            themeProc.running = false;
+            themeProc.running = true;
+        }
+
+        function previewScreensaver(active: string): void {
+            var on = (active === "true" || active === "1");
+            if (on) {
+                root.screensaverRev = root.screensaverRev + 1;
+                root.screensaverOpen = true;
+                themeProc.running = false;
+                themeProc.running = true;
+            } else {
+                root.screensaverOpen = false;
+            }
+        }
+
         function ping(): string {
             return "pong";
         }
+    }
+
+    // --- Live Theme & Canvas State Loader -----------------------------------
+    Process {
+        id: themeProc
+        command: ["isolinear-agent", "theme"]
+        running: true
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var payload = JSON.parse(this.text);
+                    var t = payload.theme || payload;
+                    if (t.name) root.themeName = t.name;
+                    if (t.bg) root.themeBg = t.bg;
+                    if (t.bg_dark) root.themeBgDark = t.bg_dark;
+                    if (t.surface) root.themeSurface = t.surface;
+                    if (t.border) root.themeBorder = t.border;
+                    if (t.accent) root.themeAccent = t.accent;
+                    if (t.accent_alt) root.themeAccentAlt = t.accent_alt;
+                    if (t.purple) root.themePurple = t.purple;
+                    if (t.text) root.themeText = t.text;
+                    if (t.muted) root.themeMuted = t.muted;
+                    if (t.wallpaper_style) root.themeWallpaperStyle = t.wallpaper_style;
+                    if (t.screensaver_style) root.themeScreensaverStyle = t.screensaver_style;
+                    if (t.revision !== undefined) root.themeRevision = t.revision;
+
+                    if (payload.canvas) {
+                        if (payload.canvas.screensaver_path) {
+                            root.screensaverUrl = "file://" + payload.canvas.screensaver_path;
+                        } else {
+                            root.screensaverUrl = "";
+                            root.screensaverOpen = false;
+                        }
+                        if (!root.themeInitialized && payload.canvas.active_panel && payload.canvas.active_panel.qml_path) {
+                            root.canvasTitle = payload.canvas.active_panel.title || "DYNAMIC CANVAS";
+                            root.canvasQmlUrl = "file://" + payload.canvas.active_panel.qml_path + "?v=" + (payload.canvas.active_panel.revision || 1);
+                            root.canvasOpen = true;
+                        }
+                    }
+                    root.themeInitialized = true;
+                    backdropCanvas.requestPaint();
+                } catch (e) {
+                    // Ignore transient theme parse error
+                }
+            }
+        }
+    }
+
+    Process {
+        id: canvasUndoProc
+        command: ["isolinear-agent", "undo"]
+        running: false
+        onExited: {
+            themeProc.running = false;
+            themeProc.running = true;
+            if (!telemetryProc.running) {
+                telemetryProc.running = true;
+            }
+        }
+    }
+
+    Process {
+        id: canvasDismissProc
+        command: ["isolinear-agent", "canvas-dismiss"]
+        running: false
     }
 
     // --- Periodic Telemetry Poller ------------------------------------------
@@ -203,6 +325,8 @@ ShellRoot {
             if (modified) {
                 root.toolEvents = list;
             }
+            themeProc.running = false;
+            themeProc.running = true;
         }
     }
 
@@ -251,6 +375,8 @@ ShellRoot {
             if (!telemetryProc.running) {
                 telemetryProc.running = true;
             }
+            themeProc.running = false;
+            themeProc.running = true;
         }
     }
 
@@ -407,58 +533,121 @@ ShellRoot {
             left: true
             right: true
         }
-        color: "#06070a"
+        color: root.themeBgDark
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.layer: WlrLayer.Background
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
-        // Subtle Isolinear architectural grid & telemetry watermark
+        // Dynamic GPU-accelerated Isolinear backdrop (grid | starfield | orbital | minimal)
         Canvas {
+            id: backdropCanvas
             anchors.fill: parent
+
+            Connections {
+                target: root
+                function onThemeRevisionChanged() { backdropCanvas.requestPaint(); }
+                function onThemeWallpaperStyleChanged() { backdropCanvas.requestPaint(); }
+                function onThemeAccentChanged() { backdropCanvas.requestPaint(); }
+                function onThemeBgDarkChanged() { backdropCanvas.requestPaint(); }
+            }
+
             onPaint: {
                 var ctx = getContext("2d");
                 ctx.reset();
 
-                // Radial ambient glow
+                var style = root.themeWallpaperStyle || "grid";
+                var accent = root.themeAccent.toString();
+                var border = root.themeBorder.toString();
+
+                // Radial ambient glow tinted by active theme accent
                 var grad = ctx.createRadialGradient(
                     width * 0.5, height * 0.45, 40,
                     width * 0.5, height * 0.45, Math.max(width, height) * 0.65
                 );
-                grad.addColorStop(0, "rgba(0, 229, 255, 0.055)");
-                grad.addColorStop(0.45, "rgba(0, 180, 216, 0.02)");
-                grad.addColorStop(1, "rgba(6, 7, 10, 0.0)");
+                ctx.save();
+                ctx.globalAlpha = 0.08;
+                grad.addColorStop(0, accent);
+                grad.addColorStop(0.55, root.themeAccentAlt.toString());
+                grad.addColorStop(1, "transparent");
                 ctx.fillStyle = grad;
                 ctx.fillRect(0, 0, width, height);
+                ctx.restore();
 
-                // Subtle 48px coordinate grid
-                ctx.strokeStyle = "rgba(28, 33, 50, 0.45)";
-                ctx.lineWidth = 1;
-                var step = 48;
-                for (var x = step; x < width; x += step) {
-                    ctx.beginPath();
-                    ctx.moveTo(x, 0);
-                    ctx.lineTo(x, height);
-                    ctx.stroke();
-                }
-                for (var y = step; y < height; y += step) {
-                    ctx.beginPath();
-                    ctx.moveTo(0, y);
-                    ctx.lineTo(width, y);
-                    ctx.stroke();
-                }
-
-                // Accent crosshairs at major intersections
-                ctx.strokeStyle = "rgba(0, 229, 255, 0.14)";
-                var major = step * 4;
-                for (var mx = major; mx < width; mx += major) {
-                    for (var my = major; my < height; my += major) {
+                if (style === "starfield") {
+                    for (var i = 0; i < 110; i++) {
+                        var seed = (i + 1) * 2654435761;
+                        var sx = ((seed % 1000) / 1000.0) * width;
+                        var sy = (((seed >> 8) % 1000) / 1000.0) * height;
+                        var r = (i % 9 === 0) ? 2.0 : 1.1;
+                        ctx.fillStyle = (i % 7 === 0) ? accent : root.themeText.toString();
+                        ctx.globalAlpha = 0.18 + ((i % 4) * 0.14);
                         ctx.beginPath();
-                        ctx.moveTo(mx - 5, my);
-                        ctx.lineTo(mx + 5, my);
-                        ctx.moveTo(mx, my - 5);
-                        ctx.lineTo(mx, my + 5);
+                        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                    ctx.globalAlpha = 1.0;
+                } else if (style === "orbital") {
+                    var cx = width * 0.5;
+                    var cy = height * 0.48;
+                    var baseR = Math.min(width, height) * 0.16;
+                    ctx.strokeStyle = accent;
+                    for (var ring = 1; ring <= 4; ring++) {
+                        ctx.globalAlpha = 0.18 - (ring * 0.03);
+                        ctx.lineWidth = ring === 2 ? 1.5 : 1.0;
+                        ctx.beginPath();
+                        ctx.arc(cx, cy, baseR * ring, 0, Math.PI * 2);
                         ctx.stroke();
                     }
+                    ctx.globalAlpha = 0.1;
+                    ctx.beginPath();
+                    ctx.moveTo(0, cy);
+                    ctx.lineTo(width, cy);
+                    ctx.moveTo(cx, 0);
+                    ctx.lineTo(cx, height);
+                    ctx.stroke();
+                    ctx.globalAlpha = 1.0;
+                } else if (style === "minimal") {
+                    ctx.strokeStyle = border;
+                    ctx.globalAlpha = 0.35;
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(width * 0.15, height * 0.5);
+                    ctx.lineTo(width * 0.85, height * 0.5);
+                    ctx.stroke();
+                    ctx.globalAlpha = 1.0;
+                } else {
+                    // Default: Subtle 48px coordinate grid + major crosshairs
+                    ctx.strokeStyle = border;
+                    ctx.globalAlpha = 0.45;
+                    ctx.lineWidth = 1;
+                    var step = 48;
+                    for (var x = step; x < width; x += step) {
+                        ctx.beginPath();
+                        ctx.moveTo(x, 0);
+                        ctx.lineTo(x, height);
+                        ctx.stroke();
+                    }
+                    for (var y = step; y < height; y += step) {
+                        ctx.beginPath();
+                        ctx.moveTo(0, y);
+                        ctx.lineTo(width, y);
+                        ctx.stroke();
+                    }
+
+                    ctx.strokeStyle = accent;
+                    ctx.globalAlpha = 0.16;
+                    var major = step * 4;
+                    for (var mx = major; mx < width; mx += major) {
+                        for (var my = major; my < height; my += major) {
+                            ctx.beginPath();
+                            ctx.moveTo(mx - 5, my);
+                            ctx.lineTo(mx + 5, my);
+                            ctx.moveTo(mx, my - 5);
+                            ctx.lineTo(mx, my + 5);
+                            ctx.stroke();
+                        }
+                    }
+                    ctx.globalAlpha = 1.0;
                 }
             }
         }
@@ -479,8 +668,8 @@ ShellRoot {
                     implicitWidth: summonRow.implicitWidth + 28
                     Layout.preferredWidth: implicitWidth
                     radius: 8
-                    color: summonMouse.containsMouse ? "#162030" : "#0d111a"
-                    border.color: summonMouse.containsMouse ? "#00e5ff" : "#1c2132"
+                    color: summonMouse.containsMouse ? root.themeSurface : root.themeBg
+                    border.color: summonMouse.containsMouse ? root.themeAccent : root.themeBorder
                     border.width: 1
 
                     RowLayout {
@@ -492,7 +681,7 @@ ShellRoot {
                             width: 7
                             height: 7
                             radius: 3.5
-                            color: "#00e5ff"
+                            color: root.themeAccent
                         }
 
                         Text {
@@ -500,7 +689,7 @@ ShellRoot {
                             font.family: "JetBrains Mono"
                             font.pixelSize: 11
                             font.bold: true
-                            color: summonMouse.containsMouse ? "#00e5ff" : "#e6edf3"
+                            color: summonMouse.containsMouse ? root.themeAccent : root.themeText
                         }
 
                         Text {
@@ -585,14 +774,14 @@ ShellRoot {
 
         Rectangle {
             anchors.fill: parent
-            color: "#e60a0b10"
+            color: Qt.rgba(root.themeBg.r, root.themeBg.g, root.themeBg.b, 0.92)
 
             Rectangle {
                 anchors.bottom: parent.bottom
                 anchors.left: parent.left
                 anchors.right: parent.right
                 height: 1
-                color: "#1c2132"
+                color: root.themeBorder
             }
 
             RowLayout {
@@ -607,8 +796,8 @@ ShellRoot {
                     implicitWidth: hudTriggerRow.implicitWidth + 20
                     Layout.preferredWidth: implicitWidth
                     radius: 5
-                    color: root.hudOpen ? "#0e2b33" : (hudTriggerMouse.containsMouse ? "#1e2438" : "#12151f")
-                    border.color: root.hudOpen || hudTriggerMouse.containsMouse ? "#00e5ff" : "#1c2132"
+                    color: root.hudOpen ? root.themeBorder : (hudTriggerMouse.containsMouse ? root.themeBorder : root.themeSurface)
+                    border.color: root.hudOpen || hudTriggerMouse.containsMouse ? root.themeAccent : root.themeBorder
                     border.width: 1
 
                     RowLayout {
@@ -620,7 +809,7 @@ ShellRoot {
                             width: 7
                             height: 7
                             radius: 3.5
-                            color: root.agentState === "error" ? "#ff4b4b" : (root.agentState === "thinking" ? "#a371f7" : "#00e5ff")
+                            color: root.agentState === "error" ? "#ff4b4b" : (root.agentState === "thinking" ? root.themePurple : root.themeAccent)
                         }
 
                         Text {
@@ -628,7 +817,7 @@ ShellRoot {
                             font.family: "JetBrains Mono"
                             font.pixelSize: 11
                             font.bold: true
-                            color: "#00e5ff"
+                            color: root.themeAccent
                         }
                     }
 
@@ -682,6 +871,34 @@ ShellRoot {
                     }
                 }
 
+                // Active Canvas Panel Toggle Pill
+                Rectangle {
+                    visible: root.canvasQmlUrl.length > 0
+                    height: 24
+                    implicitWidth: canvasPillText.implicitWidth + 18
+                    Layout.preferredWidth: implicitWidth
+                    radius: 5
+                    color: root.canvasOpen ? root.themeBorder : root.themeSurface
+                    border.color: root.canvasOpen ? root.themeAccent : root.themeBorder
+                    border.width: 1
+
+                    Text {
+                        id: canvasPillText
+                        anchors.centerIn: parent
+                        text: root.canvasOpen ? "◈ CANVAS: ON" : "◈ CANVAS"
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 10
+                        font.bold: true
+                        color: root.canvasOpen ? root.themeAccent : root.themeMuted
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.canvasOpen = !root.canvasOpen
+                    }
+                }
+
                 // Workspaces 1..5 Switcher
                 RowLayout {
                     spacing: 4
@@ -691,8 +908,8 @@ ShellRoot {
                             height: 22
                             width: 24
                             radius: 4
-                            color: root.telWorkspace === modelData ? "#0e2b33" : (wsMouse.containsMouse ? "#1e2438" : "#12151f")
-                            border.color: root.telWorkspace === modelData ? "#00e5ff" : "#1c2132"
+                            color: root.telWorkspace === modelData ? root.themeBorder : (wsMouse.containsMouse ? root.themeBorder : root.themeSurface)
+                            border.color: root.telWorkspace === modelData ? root.themeAccent : root.themeBorder
 
                             Text {
                                 anchors.centerIn: parent
@@ -700,7 +917,7 @@ ShellRoot {
                                 font.family: "JetBrains Mono"
                                 font.pixelSize: 10
                                 font.bold: root.telWorkspace === modelData
-                                color: root.telWorkspace === modelData ? "#00e5ff" : "#8b949e"
+                                color: root.telWorkspace === modelData ? root.themeAccent : root.themeMuted
                             }
 
                             MouseArea {
@@ -888,6 +1105,219 @@ ShellRoot {
         }
     }
 
+    // --- Dynamic QML Canvas Floating Layer (Phase 2) ------------------------
+    PanelWindow {
+        id: dynamicCanvasWindow
+        anchors {
+            top: true
+            right: true
+        }
+        margins {
+            top: 48
+            right: 16
+        }
+        implicitWidth: 560
+        implicitHeight: 380
+        color: "transparent"
+        visible: root.canvasOpen && root.canvasQmlUrl.length > 0
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 10
+            color: Qt.rgba(root.themeBg.r, root.themeBg.g, root.themeBg.b, 0.95)
+            border.color: root.themeAccent
+            border.width: 1.5
+            clip: true
+
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 0
+
+                // Dynamic Panel Header
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 36
+                    color: root.themeSurface
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 10
+                        spacing: 8
+
+                        Rectangle {
+                            width: 7
+                            height: 7
+                            radius: 3.5
+                            color: root.themeAccent
+                        }
+
+                        Text {
+                            text: "DYNAMIC CANVAS // " + root.canvasTitle.toUpperCase()
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 11
+                            font.bold: true
+                            color: root.themeAccent
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+
+                        Rectangle {
+                            height: 22
+                            implicitWidth: canvasUndoLabel.implicitWidth + 14
+                            radius: 4
+                            color: canvasUndoMouse.containsMouse ? "#3b2a10" : root.themeBg
+                            border.color: "#f5a623"
+
+                            Text {
+                                id: canvasUndoLabel
+                                anchors.centerIn: parent
+                                text: "↺ UNDO"
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 9
+                                font.bold: true
+                                color: "#f5a623"
+                            }
+
+                            MouseArea {
+                                id: canvasUndoMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    canvasUndoProc.running = false;
+                                    canvasUndoProc.running = true;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 22
+                            height: 22
+                            radius: 4
+                            color: canvasCloseMouse.containsMouse ? "#2a1215" : root.themeBorder
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "✕"
+                                font.pixelSize: 10
+                                color: root.themeText
+                            }
+
+                            MouseArea {
+                                id: canvasCloseMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    root.canvasOpen = false;
+                                    canvasDismissProc.running = false;
+                                    canvasDismissProc.running = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 1
+                    color: root.themeBorder
+                }
+
+                // Dynamic QML Loader Viewport
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+
+                    Loader {
+                        id: dynamicCanvasLoader
+                        anchors.fill: parent
+                        source: root.canvasOpen ? root.canvasQmlUrl : ""
+                        onStatusChanged: {
+                            if (status === Loader.Error) {
+                                root.canvasLoadError = "Failed to load dynamic QML component (" + root.canvasQmlUrl + ")";
+                            } else if (status === Loader.Ready) {
+                                root.canvasLoadError = "";
+                            }
+                        }
+                    }
+
+                    Text {
+                        visible: root.canvasLoadError.length > 0
+                        anchors.centerIn: parent
+                        width: parent.width - 32
+                        text: root.canvasLoadError
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 11
+                        color: "#ff4b4b"
+                        wrapMode: Text.Wrap
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Live Screensaver Preview Overlay (Phase 2) -------------------------
+    PanelWindow {
+        id: screensaverWindow
+        anchors {
+            top: true
+            bottom: true
+            left: true
+            right: true
+        }
+        color: root.themeBgDark
+        visible: root.screensaverOpen
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: root.screensaverOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+
+        FocusScope {
+            anchors.fill: parent
+            focus: root.screensaverOpen
+            Keys.onEscapePressed: root.screensaverOpen = false
+
+            Loader {
+                id: screensaverLoader
+                anchors.fill: parent
+                source: (root.screensaverOpen && root.screensaverUrl.length > 0)
+                    ? (root.screensaverUrl + "?v=" + root.screensaverRev)
+                    : ""
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: root.screensaverOpen = false
+            }
+
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 28
+                height: 28
+                width: saverHintText.implicitWidth + 24
+                radius: 14
+                color: Qt.rgba(root.themeBg.r, root.themeBg.g, root.themeBg.b, 0.85)
+                border.color: root.themeBorder
+
+                Text {
+                    id: saverHintText
+                    anchors.centerIn: parent
+                    text: "LIVE SCREENSAVER PREVIEW (" + root.themeScreensaverStyle.toUpperCase() + ") — CLICK OR PRESS ESC TO EXIT"
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: 10
+                    color: root.themeMuted
+                }
+            }
+        }
+    }
+
     // --- Overlay Layer Window -----------------------------------------------
     PanelWindow {
         id: overlayWindow
@@ -920,8 +1350,8 @@ ShellRoot {
             width: Math.min(880, parent.width - 48)
             height: Math.min(640, parent.height - 48)
             anchors.centerIn: parent
-            color: "#0a0b10"
-            border.color: root.agentState === "error" ? "#ff4b4b" : (root.agentState === "thinking" ? "#a371f7" : "#00e5ff")
+            color: root.themeBg
+            border.color: root.agentState === "error" ? "#ff4b4b" : (root.agentState === "thinking" ? root.themePurple : root.themeAccent)
             border.width: 2
             radius: 10
             clip: true
@@ -947,7 +1377,7 @@ ShellRoot {
                         width: 8
                         height: 8
                         radius: 4
-                        color: root.agentState === "error" ? "#ff4b4b" : (root.agentState === "thinking" ? "#a371f7" : "#00e5ff")
+                        color: root.agentState === "error" ? "#ff4b4b" : (root.agentState === "thinking" ? root.themePurple : root.themeAccent)
                     }
 
                     Text {
@@ -955,7 +1385,7 @@ ShellRoot {
                         font.family: "JetBrains Mono"
                         font.pixelSize: 12
                         font.bold: true
-                        color: "#00e5ff"
+                        color: root.themeAccent
                         Layout.alignment: Qt.AlignVCenter
                     }
 
@@ -1151,25 +1581,25 @@ ShellRoot {
                                 Repeater {
                                     model: [
                                         "Computer, status report",
+                                        "Pull up a live system schematic",
+                                        "Change screensaver to orbital clock",
+                                        "Switch to warm amber theme",
                                         "Turn down screen brightness",
                                         "Check system health & thermals",
                                         "Inspect Bluetooth devices",
                                         "Inspect network status & VPNs",
                                         "Scan Wi-Fi access points",
-                                        "Check battery discharge and power",
                                         "Show failed systemd units and logs",
-                                        "Query Hyprland windows & workspaces",
                                         "Spin up a holodeck with python3 and jq",
-                                        "Show Universal Memory audit timeline",
-                                        "Mute audio output sink"
+                                        "Show Universal Memory audit timeline"
                                     ]
 
                                     Rectangle {
                                         height: 28
                                         width: chipText.implicitWidth + 20
                                         radius: 14
-                                        color: chipMouse.containsMouse ? "#1e2438" : "#12151f"
-                                        border.color: chipMouse.containsMouse ? "#00e5ff" : "#1c2132"
+                                        color: chipMouse.containsMouse ? root.themeBorder : root.themeSurface
+                                        border.color: chipMouse.containsMouse ? root.themeAccent : root.themeBorder
 
                                         Text {
                                             id: chipText
@@ -1177,7 +1607,7 @@ ShellRoot {
                                             text: modelData
                                             font.family: "JetBrains Mono"
                                             font.pixelSize: 11
-                                            color: chipMouse.containsMouse ? "#00e5ff" : "#e6edf3"
+                                            color: chipMouse.containsMouse ? root.themeAccent : root.themeText
                                         }
 
                                         MouseArea {
@@ -1629,8 +2059,8 @@ ShellRoot {
                     Layout.fillWidth: true
                     height: 44
                     radius: 8
-                    color: "#12151f"
-                    border.color: inputField.activeFocus ? "#00e5ff" : "#1c2132"
+                    color: root.themeSurface
+                    border.color: inputField.activeFocus ? root.themeAccent : root.themeBorder
                     border.width: inputField.activeFocus ? 2 : 1
 
                     RowLayout {
@@ -1644,7 +2074,7 @@ ShellRoot {
                             font.family: "JetBrains Mono"
                             font.pixelSize: 14
                             font.bold: true
-                            color: "#00e5ff"
+                            color: root.themeAccent
                         }
 
                         TextInput {
@@ -1652,14 +2082,14 @@ ShellRoot {
                             Layout.fillWidth: true
                             font.family: "JetBrains Mono"
                             font.pixelSize: 13
-                            color: "#e6edf3"
+                            color: root.themeText
                             clip: true
 
                             Text {
-                                text: "Ask Computer or enter an instruction... (e.g. 'network status', 'simulate vm')"
+                                text: "Ask Computer anything... (e.g. 'pull up a system schematic', 'change screensaver', 'undo that')"
                                 font.family: "Inter"
                                 font.pixelSize: 12
-                                color: "#484f58"
+                                color: root.themeMuted
                                 visible: !inputField.text && !inputField.activeFocus
                                 anchors.verticalCenter: parent.verticalCenter
                             }
