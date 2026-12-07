@@ -187,44 +187,7 @@ async fn test_cli_transactional_git_patch_apply_and_session_subcommands(
         .await?;
     assert!(voice_stop_out.status.success());
 
-    // 8. Regression test: `run --prompt "Fix memory leak in <repo>"` stages a valid
-    // unified diff with leading context spaces preserved, and `"Computer, engage"` applies it cleanly.
-    std::fs::write(
-        &main_cpp,
-        "#include <iostream>\n\nint main() {\n    int* buffer = new int[1024]; // Simulated leak\n    std::cout << \"Processing frame...\" << std::endl;\n    return 0;\n}\n",
-    )?;
-    let stage_out = tokio::process::Command::new(bin_path)
-        .args([
-            "run",
-            "--heuristic-only",
-            "--prompt",
-            &format!("Fix memory leak in {}", repo_dir.to_string_lossy()),
-        ])
-        .env("XDG_RUNTIME_DIR", tmp.path())
-        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
-        .env("ISOLINEAR_SESSION_FILE", &session_file)
-        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
-        .output()
-        .await?;
-    assert!(stage_out.status.success());
-
-    let engage_out = tokio::process::Command::new(bin_path)
-        .args(["run", "--heuristic-only", "--prompt", "Computer, engage"])
-        .env("XDG_RUNTIME_DIR", tmp.path())
-        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
-        .env("ISOLINEAR_SESSION_FILE", &session_file)
-        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
-        .output()
-        .await?;
-    assert!(engage_out.status.success());
-
-    let after_engage = std::fs::read_to_string(&main_cpp)?;
-    assert!(
-        after_engage.contains("std::vector<int> buffer(1024);"),
-        "Expected 'Computer, engage' to apply staged unified diff cleanly, got:\n{after_engage}"
-    );
-
-    // 9. Exercise `isolinear-agent triage` and `apply --action restart_systemd_unit`
+    // 8. Exercise `isolinear-agent triage` and `apply --action restart_systemd_unit`
     let triage_out = tokio::process::Command::new(bin_path)
         .arg("triage")
         .env("XDG_RUNTIME_DIR", tmp.path())
@@ -500,7 +463,7 @@ async fn test_live_ephemeral_environment_synthesis_engage_and_undo_e2e(
 }
 
 #[tokio::test]
-async fn test_scenario_a_offline_truthfulness_and_workspace_switch_routing(
+async fn test_system_apply_truthfulness_and_workspace_switch_routing(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;
     let proposal_dir = tmp.path().join("proposals");
@@ -508,32 +471,7 @@ async fn test_scenario_a_offline_truthfulness_and_workspace_switch_routing(
     let dead_socket = tmp.path().join("nonexistent-sensor.sock");
     let bin_path = env!("CARGO_BIN_EXE_isolinear-agent");
 
-    // 1. Offline Scenario A must NOT fabricate PASSED / 3.4s; must report UNVERIFIED
-    let scen_a = tokio::process::Command::new(bin_path)
-        .args([
-            "run",
-            "--heuristic-only",
-            "--prompt",
-            "Computer, enable docker service",
-        ])
-        .env("XDG_RUNTIME_DIR", tmp.path())
-        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
-        .env("ISOLINEAR_SESSION_FILE", &session_file)
-        .env("SENSOR_ARRAY_SOCKET", &dead_socket)
-        .output()
-        .await?;
-    assert!(scen_a.status.success());
-    let scen_a_stdout = String::from_utf8_lossy(&scen_a.stdout);
-    assert!(
-        scen_a_stdout.contains("\"status\":\"unverified\""),
-        "Offline Scenario A must emit unverified card, got:\n{scen_a_stdout}"
-    );
-    assert!(
-        !scen_a_stdout.contains("\"status\":\"passed\""),
-        "Offline Scenario A must never fabricate PASSED status, got:\n{scen_a_stdout}"
-    );
-
-    // 2. apply_system_change against an invalid/non-allowlisted target must report SKIPPED, not SUCCESS
+    // 1. apply_system_change against an invalid/non-allowlisted target must report SKIPPED, not SUCCESS
     let noop_apply = tokio::process::Command::new(bin_path)
         .args([
             "apply",

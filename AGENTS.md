@@ -27,12 +27,13 @@ All agents operating in this repository must use and adhere to the [**real-testi
 
 ## 2. Architectural Guardrails & Invariants
 
-ISOLinear enforces strict operating system guarantees to protect host integrity:
+ISOLinear follows the **Freedom Through Reversibility** principle defined in [`VISION.md`](./VISION.md): the Ship's Computer acts as the primary, ambient interface across the entire OS, made safe by declarative NixOS immutability, instant rollback, and strict protection of truly irreversible boundaries.
 
-### A. Host Inviolability & Sandboxing (Layer 2)
-- Generative builds, AI worker scripts, and untrusted execution **must** run inside ephemeral Bubblewrap (`bwrap`) containers.
-- When working on Git repositories, utilize the **Ephemeral Git Worktree** engine (`holodeck::worktree::EphemeralWorktree` or `--worktree <REPO>`). Generative modifications occur in an isolated detached worktree (`git worktree add --detach`), and patch diffs are captured before automated teardown (`git worktree remove --force` / `git worktree prune`).
-- The host working tree and personal home directories (`~/.ssh`, `~/.gnupg`, etc.) must remain pristine and unexposed.
+### A. Reversibility, Credential Protection & The Holodeck Workbench (Layer 2)
+- **Protect irreversible boundaries**: Personal secrets and credentials (`~/.ssh`, `~/.gnupg`, `~/.aws`, keyrings, `/persist/secrets`) must never be exposed to untrusted workloads or exfiltrated.
+- **Holodeck as workbench, not a cage**: Untrusted downloaded payloads, speculative code/tool builds, and risky OS simulations run inside ephemeral Bubblewrap (`bwrap`) containers, detached Git worktrees (`holodeck::worktree::EphemeralWorktree`), or headless QEMU MicroVMs before modifying live state.
+- **No verification theater or canned demos**: Never fabricate simulation results, hardcoded mock diffs, or narrow demo-only heuristics. Every advertised capability must execute genuinely against real OS/Nix/Wayland interfaces and fail honestly when dependencies are offline.
+- **Every OS/UI mutation must be reversible**: Live canvas updates, configuration edits, patches, and NixOS switches must record rollback state in the Execution Ledger and Universal Memory (`timeline.db`).
 
 ### B. Rust Best Practices Blueprint
 Every Rust crate in `pkgs/` must strictly enforce:

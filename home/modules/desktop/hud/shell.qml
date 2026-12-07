@@ -1092,7 +1092,7 @@ ShellRoot {
                             spacing: 16
 
                             Text {
-                                text: "Awaiting instruction. Query telemetry or invoke isolated simulation:"
+                                text: "Awaiting instruction. Control OS dials, inspect telemetry, or synthesize environments:"
                                 font.family: "Inter"
                                 font.pixelSize: 13
                                 color: "#8b949e"
@@ -1104,15 +1104,14 @@ ShellRoot {
 
                                 Repeater {
                                     model: [
+                                        "Computer, status report",
                                         "Inspect network status & VPNs",
                                         "Scan Wi-Fi access points",
                                         "Check battery discharge and power",
                                         "Show failed systemd units and logs",
                                         "Query Hyprland windows & workspaces",
-                                        "Enable Ollama LLM service with ROCm",
-                                        "Pull down PR and test in isolated worktree",
+                                        "Spin up a holodeck with python3 and jq",
                                         "Simulate system update in MicroVM",
-                                        "Why did my build fail?",
                                         "Show Universal Memory audit timeline",
                                         "Mute audio output sink"
                                     ]
@@ -1262,7 +1261,7 @@ ShellRoot {
                             }
                         }
 
-                        // Interactive Action & Diff Cards (PRD Scenarios A & B)
+                        // Interactive Action & Diff Cards
                         Repeater {
                             model: root.actionCards
 

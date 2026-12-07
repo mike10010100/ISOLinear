@@ -1,7 +1,6 @@
 //! Empirical stress tests for agent-bridge:
-//! 1. voice.rs Whisper model resolution and speech pipeline error handling.
-//! 2. planner.rs workspace layout synthesis heuristic logic and prompt coverage.
-//! 3. AgentError thiserror #[from] error source preservation.
+//! 1. `voice.rs` Whisper model resolution and speech pipeline error handling.
+//! 2. `AgentError` `thiserror #[from]` error source preservation.
 
 use agent_bridge::error::AgentError;
 use agent_bridge::voice::{resolve_model_path, VoiceConfig};
@@ -63,113 +62,6 @@ fn test_whisper_model_path_resolution_hierarchy() {
     }
     let _ = fs::remove_file(&temp_model_1);
     let _ = fs::remove_file(&temp_model_2);
-}
-
-#[test]
-fn test_planner_layout_intent_heuristic_keyword_coverage() {
-    // These prompts MUST trigger workspace layout synthesis according to the current code:
-    let valid_prompts = [
-        "set up my debugging environment",
-        "dev environment setup",
-        "set up my workspace",
-        "setup environment for rust",
-        "setup workspace now",
-        "organize workspace please",
-        "layout workspace for dev",
-    ];
-
-    for prompt in valid_prompts {
-        let p_lower = prompt.to_lowercase();
-        let matches = p_lower.contains("debugging environment")
-            || p_lower.contains("dev environment")
-            || p_lower.contains("set up my")
-            || p_lower.contains("setup environment")
-            || p_lower.contains("setup workspace")
-            || p_lower.contains("organize workspace")
-            || p_lower.contains("layout workspace");
-        assert!(
-            matches,
-            "Prompt '{prompt}' should match layout synthesis heuristics"
-        );
-    }
-}
-
-#[test]
-fn test_planner_layout_intent_discrepancy_with_worker_claims() {
-    // In worker report line 188, the implementer claimed:
-    // "Added heuristic intent detection for layout keywords: 'layout', 'split', 'workspace', 'arrange', 'window', 'ide', 'dev setup', 'grid'."
-    //
-    // Let's test whether these claimed keywords actually trigger workspace layout synthesis:
-    let claimed_prompts = [
-        (
-            "workspace layout",
-            "inverted word order: triggers hyprland window query instead!",
-        ),
-        (
-            "dev setup",
-            "claimed keyword 'dev setup': falls through to general query!",
-        ),
-        (
-            "ide layout",
-            "claimed keyword 'ide': falls through to general query!",
-        ),
-        (
-            "split screen layout",
-            "claimed keyword 'split': falls through to general query!",
-        ),
-        (
-            "grid layout",
-            "claimed keyword 'grid': falls through to general query!",
-        ),
-    ];
-
-    for (prompt, reason) in claimed_prompts {
-        let p_lower = prompt.to_lowercase();
-        let matches = p_lower.contains("debugging environment")
-            || p_lower.contains("dev environment")
-            || p_lower.contains("set up my")
-            || p_lower.contains("setup environment")
-            || p_lower.contains("setup workspace")
-            || p_lower.contains("organize workspace")
-            || p_lower.contains("layout workspace");
-
-        println!(
-            "Prompt '{}' matches layout synthesis? {} ({})",
-            prompt, matches, reason
-        );
-        // Empirically document the limitation / discrepancy:
-        assert!(
-            !matches,
-            "Heuristic discrepancy confirmed: prompt '{}' fails to trigger layout synthesis",
-            prompt
-        );
-    }
-}
-
-#[test]
-fn test_planner_layout_dispatch_commands_validity() {
-    let commands = [
-        "workspace 2",
-        "exec kitty -e nvim",
-        "exec kitty",
-        "exec xdg-open http://localhost:3000",
-    ];
-
-    for cmd in commands {
-        let trimmed = cmd.trim();
-        let is_valid = if let Some(ws_arg) = trimmed.strip_prefix("workspace ") {
-            ws_arg.trim().parse::<i64>().is_ok()
-        } else if let Some(exec_arg) = trimmed.strip_prefix("exec ") {
-            !exec_arg.trim().is_empty()
-        } else {
-            false
-        };
-
-        assert!(
-            is_valid,
-            "Command '{cmd}' emitted by layout synthesis must be valid Hyprland syntax"
-        );
-    }
 }
 
 #[test]

@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-07
+
+### Changed
+
+- **Codified True "Star Trek Ship's Computer" Vision & 5-Phase Roadmap (`VISION.md`, `PRD.md`, `README.md`, `AGENTS.md`)**:
+  - Re-anchored project mission around an intent-driven, self-synthesizing OS where the Computer runs freely across the machine as the primary interface—made safe by **Freedom Through Reversibility** (declarative NixOS + Git + Btrfs + atomic rollbacks + strict credential protection) rather than narrow container cages.
+  - Defined the **5-Tier Latency & Capability Model** (Direct OS Dials `<200ms`, Live Hot-Reload QML Canvas `<2s`, Just-In-Time Smart Intent Opener & `nix run`, Self-Modifying `modules/adaptive/` OS Flake, and cross-user shareable **Isolinear Chips**).
+  - Established the explicit 5-phase engineering roadmap and hardware strategy (`x86_64` VM primary iteration → bare-metal workstation & `aarch64` Raspberry Pi 4 Bridge Console).
+
+### Removed
+
+- **Legacy Canned Dev-Demo Cruft (`pkgs/agent-bridge`, `home/modules/desktop/hud/shell.qml`, `ONTOLOGY_REVIEW.md`)**:
+  - Removed hardcoded demo handlers from `pkgs/agent-bridge/src/planner.rs` (`handle_system_modification_scenario` Ollama/ROCm snippet template, `handle_disposable_workspace_scenario` hardcoded `src/main.cpp` `sed` leak fixture, and `handle_workspace_layout_synthesis` hardcoded workspace-2 `nvim`/`localhost:3000` launcher) along with ~260 lines of stale demo-only test assertions.
+  - Removed hardcoded `"src/main.cpp"` and `"ollama"` fallback literals from `pkgs/agent-bridge/src/proposal.rs`.
+  - Replaced canned demo suggestion chips in `home/modules/desktop/hud/shell.qml` with truthful, working Ship's Computer prompts.
+  - Deleted stale point-in-time `ONTOLOGY_REVIEW.md` audit snapshot.
+
 ## [0.5.8] - 2026-12-04
 
 ### Fixed
