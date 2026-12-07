@@ -181,7 +181,11 @@ pub async fn build_microvm(flake_ref: &str) -> Result<PathBuf> {
         "true",
     ]);
 
-    let build_timeout = std::time::Duration::from_secs(300);
+    let build_timeout_secs = std::env::var("ISOLINEAR_VM_BUILD_TIMEOUT_SECS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map_or(900, |v| v.clamp(60, 3600));
+    let build_timeout = std::time::Duration::from_secs(build_timeout_secs);
     let build_output = match tokio::time::timeout(build_timeout, cmd.output()).await {
         Ok(Ok(out)) => out,
         Ok(Err(e)) => {
@@ -190,9 +194,9 @@ pub async fn build_microvm(flake_ref: &str) -> Result<PathBuf> {
             )));
         }
         Err(_) => {
-            return Err(HolodeckError::Timeout(
-                "MicroVM build timed out after 300 seconds".to_string(),
-            ));
+            return Err(HolodeckError::Timeout(format!(
+                "MicroVM build timed out after {build_timeout_secs} seconds"
+            )));
         }
     };
 
@@ -245,26 +249,27 @@ pub async fn simulate_vm(config: VmTestConfig) -> Result<VmTestResult> {
 
     let boot_future = async {
         while let Ok(Some(line)) = reader.next_line().await {
-            debug!(vm_console = %line);
-            if let Some(unit) = detect_failed_unit_from_console_line(&line) {
+            let clean_line = strip_ansi_escapes(&line);
+            debug!(vm_console = %clean_line);
+            if let Some(unit) = detect_failed_unit_from_console_line(&clean_line) {
                 if !failed_units_detected.contains(&unit) {
                     failed_units_detected.push(unit);
                 }
             }
-            log_lines.push(line.clone());
+            log_lines.push(clean_line.clone());
             if log_lines.len() > 100 {
                 log_lines.remove(0);
             }
 
-            if line.contains("Startup finished in") {
-                boot_time_secs = parse_startup_finished(&line);
+            if clean_line.contains("Startup finished in") {
+                boot_time_secs = parse_startup_finished(&clean_line);
                 reached_target = true;
                 break;
             }
 
-            if line.contains("Reached target Multi-User System")
-                || line.contains("Reached target Graphical Interface")
-                || line.contains("Started ISOLinear Sensor Array MCP Telemetry Daemon")
+            if clean_line.contains("Reached target Multi-User System")
+                || clean_line.contains("Reached target Graphical Interface")
+                || clean_line.contains("Started ISOLinear Sensor Array MCP Telemetry Daemon")
             {
                 reached_target = true;
                 break;
@@ -373,10 +378,10 @@ fn spawn_vm(runner_script: &Path, temp_dir: &Path) -> Result<tokio::process::Chi
     cmd.env("TMPDIR", temp_dir);
     cmd.env("USE_TMPDIR", "1");
     cmd.env("QEMU_KERNEL_PARAMS", "console=ttyS0,115200");
-    cmd.env(
-        "QEMU_OPTS",
-        "-nographic -serial stdio -monitor none -display none",
-    );
+    // Do NOT duplicate `-serial stdio` when the NixOS runner already enables `-nographic`,
+    // which causes QEMU to fail with "cannot use stdio by multiple character devices".
+    cmd.env("QEMU_OPTS", "-monitor none");
+    cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
 
@@ -425,6 +430,47 @@ fn find_runner_script(bin_dir: &Path) -> Result<PathBuf> {
         "No 'run-*-vm' executable script found in {}",
         bin_dir.display()
     )))
+}
+
+/// Strips ANSI CSI (`\x1b[...<letter>`) and OSC (`\x1b]...(\x07|\x1b\\)`) escape sequences
+/// from guest serial console output so colored systemd status lines match reliably.
+#[must_use]
+pub fn strip_ansi_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+        } else if ch != '\r' {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// Extracts a failed systemd unit name from a guest serial console log line, if present.
@@ -495,6 +541,21 @@ mod tests {
         assert_eq!(
             detect_failed_unit_from_console_line("[  OK  ] Reached target Multi-User System."),
             None
+        );
+
+        // Real ANSI-colored systemd output captured from live NixOS VM serial boot
+        let ansi_ok =
+            "[\x1b[0;32m  OK  \x1b[0m] Reached target \x1b[0;1;39mMulti-User System\x1b[0m.\r";
+        let clean_ok = strip_ansi_escapes(ansi_ok);
+        assert!(clean_ok.contains("Reached target Multi-User System"));
+        assert_eq!(detect_failed_unit_from_console_line(&clean_ok), None);
+
+        let ansi_fail =
+            "[\x1b[0;1;31mFAILED\x1b[0m] Failed to start \x1b[0;1;39mbroken.service\x1b[0m.\r";
+        let clean_fail = strip_ansi_escapes(ansi_fail);
+        assert_eq!(
+            detect_failed_unit_from_console_line(&clean_fail),
+            Some("broken.service".to_string())
         );
     }
 }

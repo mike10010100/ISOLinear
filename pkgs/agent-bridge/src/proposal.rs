@@ -553,22 +553,26 @@ pub async fn execute_approved_proposal(
                         let prior_content = std::fs::read_to_string(&target_nix).ok();
                         if let Some(parent) = target_nix.parent() {
                             if std::fs::create_dir_all(parent).is_ok() {
-                                let nix_body = diff_text
-                                    .lines()
-                                    .map(|l| l.strip_prefix('+').unwrap_or(l))
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                if std::fs::write(
-                                    &target_nix,
-                                    format!("{{ ... }}:\n{{\n{nix_body}\n}}\n"),
-                                )
-                                .is_ok()
-                                {
+                                let formatted_nix = format_adaptive_nix_module(&diff_text);
+                                if std::fs::write(&target_nix, formatted_nix).is_ok() {
                                     patch_applied = true;
                                     previous_file_snapshot =
                                         Some((rel_nix_path.clone(), prior_content));
                                     if files_modified.is_empty() {
-                                        files_modified.push(rel_nix_path);
+                                        files_modified.push(rel_nix_path.clone());
+                                    }
+                                    // Stage the new/updated module in Git so Nix flakes always include it
+                                    if valid_dir.join(".git").exists() {
+                                        let _ = tokio::process::Command::new("git")
+                                            .args([
+                                                "-C",
+                                                &valid_dir.to_string_lossy(),
+                                                "add",
+                                                "--",
+                                                &rel_nix_path,
+                                            ])
+                                            .status()
+                                            .await;
                                     }
                                 }
                             }
@@ -579,7 +583,8 @@ pub async fn execute_approved_proposal(
                     let dry_run = std::env::var("ISOLINEAR_DRY_RUN_SWITCH")
                         .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
                     if !dry_run && valid_dir.join("flake.nix").is_file() {
-                        let flake_arg = format!("{}#workstation", valid_dir.display());
+                        let host_target = resolve_flake_host_target(&valid_dir);
+                        let flake_arg = format!("{}#{host_target}", valid_dir.display());
                         switched_live = tokio::process::Command::new("pkexec")
                             .args(["nixos-rebuild", "switch", "--flake", &flake_arg])
                             .status()
@@ -1067,7 +1072,70 @@ fn extract_nix_module_rel_path(diff: &str) -> String {
         }
     }
     let svc = extract_nix_service_identifier(diff);
-    format!("modules/services/{svc}.nix")
+    format!("modules/adaptive/{svc}.nix")
+}
+
+/// Formats a proposed NixOS module snippet cleanly:
+/// - Preserves full Nix modules (`{ pkgs, ... }: { ... }` or `{ ... }`) verbatim without double-wrapping.
+/// - Wraps bare Nix attribute assignments (e.g. `environment.systemPackages = with pkgs; [ ... ];`)
+///   inside `{ pkgs, ... }:\n{\n...\n}\n`.
+#[must_use]
+pub fn format_adaptive_nix_module(raw_diff: &str) -> String {
+    let cleaned = raw_diff
+        .lines()
+        .map(|l| l.strip_prefix('+').unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let first_code_line = cleaned
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'));
+
+    if first_code_line.is_some_and(|line| line.starts_with('{')) {
+        let mut out = cleaned;
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out
+    } else {
+        format!("{{ pkgs, ... }}:\n{{\n{cleaned}\n}}\n")
+    }
+}
+
+/// Resolves the target NixOS flake configuration name for the live host
+/// (e.g. `pi4` on Raspberry Pi 4 Bridge Console, `workstation` on `x86_64` workstations).
+#[must_use]
+pub fn resolve_flake_host_target(flake_dir: &Path) -> String {
+    if let Ok(explicit) = std::env::var("ISOLINEAR_FLAKE_HOST") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty()
+            && trimmed
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            return trimmed.to_string();
+        }
+    }
+
+    let hostname = std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if hostname == "pi4-bridge" || hostname == "pi4" {
+        return "pi4".to_string();
+    }
+    if !hostname.is_empty() {
+        if let Ok(flake_nix) = std::fs::read_to_string(flake_dir.join("flake.nix")) {
+            let needle = format!("{hostname} =");
+            if flake_nix.contains(&needle) {
+                return hostname;
+            }
+        }
+    }
+    "workstation".to_string()
 }
 
 fn extract_nix_service_name(diff: &str) -> String {
@@ -1224,6 +1292,20 @@ pub async fn undo_last_proposal(
                                 if !target_file.exists()
                                     || std::fs::remove_file(&target_file).is_ok()
                                 {
+                                    if valid_dir.join(".git").exists() {
+                                        let _ = tokio::process::Command::new("git")
+                                            .args([
+                                                "-C",
+                                                &valid_dir.to_string_lossy(),
+                                                "rm",
+                                                "--cached",
+                                                "--ignore-unmatch",
+                                                "--",
+                                                rel_path,
+                                            ])
+                                            .status()
+                                            .await;
+                                    }
                                     patch_reversed = true;
                                 }
                             }
@@ -1449,6 +1531,29 @@ mod tests {
         let entries = store.list_ledger_entries();
         assert_eq!(entries.len(), 1);
         assert!(entries[0].reverted_at.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn test_format_adaptive_nix_module_and_host_resolution(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        // 1. Full NixOS module must be preserved verbatim (not double-wrapped!)
+        let full = "+# modules/adaptive/media-studio.nix\n+{ pkgs, ... }:\n+{\n+  environment.systemPackages = with pkgs; [ ffmpeg ];\n+}\n";
+        let rendered_full = format_adaptive_nix_module(full);
+        assert!(rendered_full.contains("{ pkgs, ... }:"));
+        assert_eq!(rendered_full.matches("{ pkgs, ... }:").count(), 1);
+
+        // 2. Bare attribute fragment must be wrapped with `{ pkgs, ... }:`
+        let frag = "+  # modules/adaptive/pkg-f3d.nix\n+  environment.systemPackages = with pkgs; [ f3d ];";
+        let rendered_frag = format_adaptive_nix_module(frag);
+        assert!(rendered_frag.starts_with("{ pkgs, ... }:\n{\n"));
+        assert!(rendered_frag.contains("with pkgs; [ f3d ];"));
+
+        // 3. Explicit ISOLINEAR_FLAKE_HOST overrides host resolution cleanly
+        let tmp = tempfile::tempdir()?;
+        std::env::set_var("ISOLINEAR_FLAKE_HOST", "pi4");
+        assert_eq!(resolve_flake_host_target(tmp.path()), "pi4");
+        std::env::remove_var("ISOLINEAR_FLAKE_HOST");
         Ok(())
     }
 }

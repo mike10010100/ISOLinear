@@ -562,6 +562,7 @@ pub async fn run_synthesized_sandbox(config: SynthConfig) -> Result<SynthResult>
         workspace: workspace_for_sandbox,
         worktree: None,
         network: config.network,
+        allow_wayland: false,
         env,
         ro_binds,
         rw_binds: Vec::new(),

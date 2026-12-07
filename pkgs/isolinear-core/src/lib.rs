@@ -17,9 +17,10 @@ pub mod path;
 pub mod types;
 
 pub use chips::{
-    format_integrity, parse_chip_toml, render_chip_flake_nix, render_chip_toml, sha256_hex,
-    validate_chip_asset, validate_chip_entrypoint, validate_chip_id, validate_manifest, ChipKind,
-    ChipManager, ChipManifest, ChipRecord,
+    filter_registry_index, format_integrity, parse_chip_toml, parse_remote_chip_ref,
+    render_chip_flake_nix, render_chip_toml, sha256_hex, validate_chip_asset,
+    validate_chip_entrypoint, validate_chip_id, validate_manifest, ChipIndexEntry, ChipKind,
+    ChipManager, ChipManifest, ChipRecord, ChipRegistryIndex, RemoteChipSpec,
 };
 pub use error::{IsolinearError, Result};
 pub use opener::{

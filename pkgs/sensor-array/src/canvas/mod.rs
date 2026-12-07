@@ -372,6 +372,7 @@ impl CanvasManager {
 
         let serialized = serde_json::to_vec_pretty(&next)?;
         std::fs::write(&self.theme_path, serialized)?;
+        self.sync_hyprlock_theme_file(&next);
 
         // Regenerate live screensaver.qml whenever screensaver style or preset changes
         if patch.screensaver_style.is_some() || patch.preset.is_some() {
@@ -381,7 +382,8 @@ impl CanvasManager {
                 &next.accent,
                 &next.bg_dark,
             );
-            std::fs::write(&saver_path, qml)?;
+            std::fs::write(&saver_path, &qml)?;
+            let _ = self.stage_live_screensaver(&qml);
         }
 
         // Live sync to Hyprland compositor & Quickshell (best-effort if headless)
@@ -439,6 +441,7 @@ impl CanvasManager {
             })?;
 
             std::fs::write(&saver_path, qml_source)?;
+            let _ = self.stage_live_screensaver(qml_source);
             self.notify_quickshell(&["reloadTheme"]).await;
             self.notify_quickshell(&["previewScreensaver", "true"])
                 .await;
@@ -482,8 +485,12 @@ impl CanvasManager {
         std::fs::write(&meta_path, &meta_bytes)?;
         std::fs::write(&active_path, &meta_bytes)?;
 
+        let live_path = self
+            .stage_live_qml("panel", rev, "Panel.qml", qml_source)
+            .unwrap_or_else(|_| qml_path.clone());
+        let live_path_str = live_path.to_string_lossy().to_string();
         let rev_str = rev.to_string();
-        self.notify_quickshell(&["reloadCanvas", &meta.qml_path, &meta.title, &rev_str])
+        self.notify_quickshell(&["reloadCanvas", &live_path_str, &meta.title, &rev_str])
             .await;
 
         Ok(meta)
@@ -516,9 +523,21 @@ impl CanvasManager {
         });
 
         let saver_path = self.canvas_dir.join("screensaver.qml");
-        let screensaver_path = saver_path
-            .is_file()
-            .then(|| saver_path.to_string_lossy().to_string());
+        let live_saver_ptr = self.canvas_dir.join("live_screensaver.path");
+        let screensaver_path = if saver_path.is_file() {
+            let live_candidate = std::fs::read_to_string(&live_saver_ptr)
+                .ok()
+                .map(|s| PathBuf::from(s.trim()))
+                .filter(|p| p.is_file());
+            Some(
+                live_candidate
+                    .unwrap_or(saver_path)
+                    .to_string_lossy()
+                    .to_string(),
+            )
+        } else {
+            None
+        };
 
         let undo_depth = self.list_snapshot_files().len();
 
@@ -592,6 +611,11 @@ impl CanvasManager {
         // Re-sync live visuals to Quickshell & Hyprland
         if snapshot.kind == "theme" {
             let restored = self.get_theme();
+            self.sync_hyprlock_theme_file(&restored);
+            let saver_path = self.canvas_dir.join("screensaver.qml");
+            if let Ok(restored_saver) = std::fs::read_to_string(&saver_path) {
+                let _ = self.stage_live_screensaver(&restored_saver);
+            }
             if !self.disable_ipc {
                 let _ = HyprlandClient::new()
                     .apply_live_aesthetics(
@@ -604,15 +628,29 @@ impl CanvasManager {
                     )
                     .await;
             }
-            self.notify_quickshell(&["reloadTheme"]).await;
-        } else if snapshot.kind == "screensaver" {
-            self.notify_quickshell(&["reloadTheme"]).await;
             self.notify_quickshell(&["previewScreensaver", "false"])
                 .await;
+            self.notify_quickshell(&["reloadTheme"]).await;
+        } else if snapshot.kind == "screensaver" {
+            let saver_path = self.canvas_dir.join("screensaver.qml");
+            if let Ok(restored_saver) = std::fs::read_to_string(&saver_path) {
+                let _ = self.stage_live_screensaver(&restored_saver);
+            }
+            self.notify_quickshell(&["previewScreensaver", "false"])
+                .await;
+            self.notify_quickshell(&["reloadTheme"]).await;
         } else if let Some(ref prev_active) = snapshot.previous_active {
             if let Ok(meta) = serde_json::from_str::<CanvasPanelMeta>(prev_active) {
-                let rev_str = next_revision().to_string();
-                self.notify_quickshell(&["reloadCanvas", &meta.qml_path, &meta.title, &rev_str])
+                let rev = next_revision();
+                let live_str = std::fs::read_to_string(&meta.qml_path)
+                    .ok()
+                    .and_then(|src| self.stage_live_qml("panel", rev, "Panel.qml", &src).ok())
+                    .map_or_else(
+                        || meta.qml_path.clone(),
+                        |p| p.to_string_lossy().to_string(),
+                    );
+                let rev_str = rev.to_string();
+                self.notify_quickshell(&["reloadCanvas", &live_str, &meta.title, &rev_str])
                     .await;
             }
         } else {
@@ -622,6 +660,79 @@ impl CanvasManager {
         Ok(snapshot)
     }
 
+    fn stage_live_screensaver(&self, qml_source: &str) -> Result<PathBuf> {
+        let rev = next_revision();
+        let path = self.stage_live_qml("saver", rev, "Screensaver.qml", qml_source)?;
+        let _ = std::fs::write(
+            self.canvas_dir.join("live_screensaver.path"),
+            path.to_string_lossy().as_bytes(),
+        );
+        Ok(path)
+    }
+
+    /// Writes a QML payload into a fresh revision subdirectory (`live/<prefix>_<rev>/<filename>`)
+    /// so Qt6's `QQmlTypeLoader` directory cache never emits stale "File name case mismatch" errors
+    /// when hot-loading new dynamic panels or screensavers in the same running Quickshell process.
+    fn stage_live_qml(
+        &self,
+        prefix: &str,
+        rev: u64,
+        filename: &str,
+        qml_source: &str,
+    ) -> Result<PathBuf> {
+        let live_root = self.canvas_dir.join("live");
+        let dir = live_root.join(format!("{prefix}_{rev}"));
+        std::fs::create_dir_all(&dir)?;
+        let target = dir.join(filename);
+        std::fs::write(&target, qml_source)?;
+
+        // Keep at most 8 recent revision directories per prefix
+        if let Ok(entries) = std::fs::read_dir(&live_root) {
+            let match_prefix = format!("{prefix}_");
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with(&match_prefix))
+                })
+                .collect();
+            dirs.sort();
+            if dirs.len() > 8 {
+                for stale in &dirs[..dirs.len() - 8] {
+                    let _ = std::fs::remove_dir_all(stale);
+                }
+            }
+        }
+
+        Ok(target)
+    }
+
+    fn sync_hyprlock_theme_file(&self, theme: &ThemeConfig) {
+        if let Some(parent) = self.theme_path.parent() {
+            let hl_path = parent.join("hyprlock-theme.conf");
+            let accent = theme.accent.trim_start_matches('#');
+            let bg = theme.bg.trim_start_matches('#');
+            let surface = theme.surface.trim_start_matches('#');
+            let text = theme.text.trim_start_matches('#');
+            let muted = theme.muted.trim_start_matches('#');
+            let purple = theme.purple.trim_start_matches('#');
+            let conf = format!(
+                "# Auto-synced live theme variables for hyprlock ({})\n\
+                 $iso_accent = rgb({accent})\n\
+                 $iso_bg = rgb({bg})\n\
+                 $iso_surface = rgb({surface})\n\
+                 $iso_text = rgb({text})\n\
+                 $iso_muted = rgb({muted})\n\
+                 $iso_purple = rgb({purple})\n",
+                theme.name
+            );
+            let _ = std::fs::write(hl_path, conf);
+        }
+    }
+
     async fn notify_quickshell(&self, args: &[&str]) {
         if self.disable_ipc
             || std::env::var("ISOLINEAR_NO_QUICKSHELL_IPC")
@@ -629,7 +740,7 @@ impl CanvasManager {
         {
             return;
         }
-        let mut cmd_args = vec!["ipc", "call", "hud"];
+        let mut cmd_args = vec!["ipc", "--any-display", "call", "hud"];
         cmd_args.extend_from_slice(args);
         let _ = tokio::process::Command::new("quickshell")
             .args(&cmd_args)

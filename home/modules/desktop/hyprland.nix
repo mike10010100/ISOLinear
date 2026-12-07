@@ -251,7 +251,7 @@ in
         # Ambient HUD overlay toggle (Phase 5)
         (modBind {
           key = "Space";
-          dispatcher = "hl.dsp.exec_cmd(\"${pkgs.quickshell}/bin/quickshell ipc call hud toggle\")";
+          dispatcher = "hl.dsp.exec_cmd(\"${pkgs.quickshell}/bin/quickshell ipc --any-display call hud toggle\")";
         })
 
         # Ambient voice push-to-talk pipeline

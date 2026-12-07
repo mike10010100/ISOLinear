@@ -120,6 +120,182 @@ pub struct ChipRecord {
     pub integrity_verified: bool,
 }
 
+/// Parsed remote Git/GitHub/flake chip reference (e.g. `github:owner/repo#chip-id`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteChipSpec {
+    /// Canonical `git clone` URL (`https://...` or `file://...`).
+    pub clone_url: String,
+    /// Optional subpath or chip slug inside the cloned repository.
+    pub subpath: Option<String>,
+}
+
+/// Entry in a shareable JSON chip registry index (`chips/index.json`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChipIndexEntry {
+    /// Unique chip slug identifier.
+    pub id: String,
+    /// Human-readable title.
+    pub name: String,
+    /// Semantic version string.
+    pub version: String,
+    /// Chip payload category.
+    pub kind: ChipKind,
+    /// Concise summary of the chip.
+    pub description: String,
+    /// Author name or handle.
+    pub author: String,
+    /// Searchable tags.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Remote install reference (`github:owner/repo#id` or `https://...`).
+    pub source: String,
+    /// Optional expected SHA-256 digest (`sha256:<64-hex>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrity: Option<String>,
+}
+
+/// Shareable JSON registry index listing community or organization Isolinear Chips.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChipRegistryIndex {
+    /// Index schema version (currently `1`).
+    pub schema_version: u32,
+    /// Registry display name.
+    pub registry: String,
+    /// Available chips in this registry.
+    pub chips: Vec<ChipIndexEntry>,
+}
+
+/// Parses and validates a remote Git/GitHub/flake chip reference.
+///
+/// Supported formats:
+/// - `github:<owner>/<repo>`
+/// - `github:<owner>/<repo>/<subdir>`
+/// - `github:<owner>/<repo>#<chip-id-or-subdir>`
+/// - `https://<host>/<path>` (with optional `#<chip-id-or-subdir>`)
+/// - `git+file://<local-repo-path>` (with optional `#<chip-id-or-subdir>`)
+pub fn parse_remote_chip_ref(raw: &str) -> Result<Option<RemoteChipSpec>> {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("github:") {
+        let (path_part, frag) = rest
+            .split_once('#')
+            .map_or((rest, None), |(p, f)| (p, Some(f)));
+        let segments: Vec<&str> = path_part.split('/').filter(|s| !s.is_empty()).collect();
+        if segments.len() < 2 {
+            return Err(IsolinearError::InvalidConfig(format!(
+                "Invalid GitHub chip ref '{raw}': expected github:<owner>/<repo>[/<subpath>][#<chip>]"
+            )));
+        }
+        let owner = validate_git_segment(segments[0], "owner")?;
+        let repo = validate_git_segment(segments[1], "repo")?;
+        let subpath = if let Some(f) = frag {
+            Some(validate_chip_entrypoint(f)?)
+        } else if segments.len() > 2 {
+            Some(validate_chip_entrypoint(&segments[2..].join("/"))?)
+        } else {
+            None
+        };
+        return Ok(Some(RemoteChipSpec {
+            clone_url: format!("https://github.com/{owner}/{repo}.git"),
+            subpath,
+        }));
+    }
+
+    if trimmed.starts_with("https://") {
+        let (url_part, frag) = trimmed
+            .split_once('#')
+            .map_or((trimmed, None), |(u, f)| (u, Some(f)));
+        if url_part.len() <= "https://".len()
+            || url_part.contains(char::is_whitespace)
+            || url_part.contains('\0')
+            || url_part.starts_with('-')
+        {
+            return Err(IsolinearError::InvalidConfig(format!(
+                "Invalid HTTPS chip URL '{raw}'"
+            )));
+        }
+        let subpath = match frag {
+            Some(f) if !f.trim().is_empty() => Some(validate_chip_entrypoint(f)?),
+            _ => None,
+        };
+        return Ok(Some(RemoteChipSpec {
+            clone_url: url_part.to_string(),
+            subpath,
+        }));
+    }
+
+    if let Some(file_part) = trimmed.strip_prefix("git+file://") {
+        let (path_part, frag) = file_part
+            .split_once('#')
+            .map_or((file_part, None), |(p, f)| (p, Some(f)));
+        let valid_repo = validate_workspace_path(Path::new(path_part))?;
+        let subpath = match frag {
+            Some(f) if !f.trim().is_empty() => Some(validate_chip_entrypoint(f)?),
+            _ => None,
+        };
+        return Ok(Some(RemoteChipSpec {
+            clone_url: format!("file://{}", valid_repo.display()),
+            subpath,
+        }));
+    }
+
+    Ok(None)
+}
+
+fn validate_git_segment<'a>(raw: &'a str, field: &str) -> Result<&'a str> {
+    if raw.is_empty()
+        || raw.len() > 100
+        || raw.starts_with('-')
+        || raw.contains("..")
+        || !raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(IsolinearError::InvalidConfig(format!(
+            "Invalid GitHub {field} segment '{raw}'"
+        )));
+    }
+    Ok(raw)
+}
+
+/// Parses and filters a JSON [`ChipRegistryIndex`] document by optional query and kind.
+#[must_use]
+pub fn filter_registry_index(
+    index: &ChipRegistryIndex,
+    query: Option<&str>,
+    kind_filter: Option<ChipKind>,
+) -> Vec<ChipIndexEntry> {
+    let q = query
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let mut matches: Vec<ChipIndexEntry> = index
+        .chips
+        .iter()
+        .filter(|entry| {
+            if let Some(k) = kind_filter {
+                if entry.kind != k {
+                    return false;
+                }
+            }
+            if let Some(ref needle) = q {
+                let hay = format!(
+                    "{} {} {} {} {}",
+                    entry.id,
+                    entry.name,
+                    entry.description,
+                    entry.author,
+                    entry.tags.join(" ")
+                )
+                .to_ascii_lowercase();
+                return needle.split_whitespace().all(|tok| hay.contains(tok));
+            }
+            true
+        })
+        .cloned()
+        .collect();
+    matches.sort_by(|a, b| a.id.cmp(&b.id));
+    matches
+}
+
 /// Validates a chip slug identifier (`[a-z0-9][a-z0-9_-]{0,63}`).
 pub fn validate_chip_id(raw: &str) -> Result<String> {
     let trimmed = raw.trim().to_ascii_lowercase();
@@ -1141,10 +1317,15 @@ impl ChipManager {
         )))
     }
 
-    /// Installs a verified chip (by directory path or registry id) into the local chip library.
+    /// Installs a verified chip (by local directory path, registry id, or remote Git/GitHub ref
+    /// such as `github:owner/repo#chip-id`) into the local chip library.
     ///
     /// Rejects chips with invalid manifests, blocked constructs, or mismatched SHA-256 digests.
     pub fn install_chip(&self, path_or_id: &str) -> Result<ChipRecord> {
+        if let Some(remote) = parse_remote_chip_ref(path_or_id)? {
+            return self.install_remote_chip(&remote);
+        }
+
         let source = self.resolve_chip(path_or_id)?;
         if !source.integrity_verified {
             return Err(IsolinearError::InvalidConfig(format!(
@@ -1158,6 +1339,65 @@ impl ChipManager {
         let dest_dir = self.install_dir.join(&source.manifest.id);
         let entry_content = std::fs::read_to_string(&source.entrypoint_path)?;
 
+        let mut install_manifest = source.manifest.clone();
+        install_manifest.integrity = Some(source.computed_integrity);
+        self.create_chip(&dest_dir, &install_manifest, &entry_content)
+    }
+
+    /// Shallow-clones a remote Git/GitHub chip repository into an isolated temporary staging
+    /// directory, verifies manifest + payload safety + SHA-256 integrity, installs it locally,
+    /// and cleans up the staging clone automatically.
+    pub fn install_remote_chip(&self, spec: &RemoteChipSpec) -> Result<ChipRecord> {
+        struct StagingCleanup(PathBuf);
+        impl Drop for StagingCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let staging_dir =
+            std::env::temp_dir().join(format!("isolinear-chip-remote-{}-{ts}", std::process::id()));
+        let _cleanup = StagingCleanup(staging_dir.clone());
+
+        let output = std::process::Command::new("git")
+            .args([
+                "clone",
+                "--depth",
+                "1",
+                "--no-tags",
+                "--",
+                &spec.clone_url,
+                &staging_dir.to_string_lossy(),
+            ])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(IsolinearError::InvalidConfig(format!(
+                "Failed to fetch remote Isolinear Chip from '{}': {}",
+                spec.clone_url,
+                stderr.trim()
+            )));
+        }
+
+        let chip_dir = locate_chip_in_clone(&staging_dir, spec.subpath.as_deref())?;
+        let source = self.inspect_chip(&chip_dir)?;
+        if !source.integrity_verified {
+            return Err(IsolinearError::InvalidConfig(format!(
+                "Refusing to install remote chip '{}': SHA-256 integrity mismatch (declared: {}, computed: {})",
+                source.manifest.id,
+                source.manifest.integrity.as_deref().unwrap_or("none"),
+                source.computed_integrity
+            )));
+        }
+
+        let dest_dir = self.install_dir.join(&source.manifest.id);
+        let entry_content = std::fs::read_to_string(&source.entrypoint_path)?;
         let mut install_manifest = source.manifest.clone();
         install_manifest.integrity = Some(source.computed_integrity);
         self.create_chip(&dest_dir, &install_manifest, &entry_content)
@@ -1197,6 +1437,34 @@ impl ChipManager {
         }
         found
     }
+}
+
+fn locate_chip_in_clone(staging_root: &Path, subpath: Option<&str>) -> Result<PathBuf> {
+    let canon_root = std::fs::canonicalize(staging_root)?;
+    let candidates: Vec<PathBuf> = subpath.map_or_else(
+        || vec![canon_root.clone()],
+        |sub| {
+            vec![
+                canon_root.join(sub),
+                canon_root.join("chips").join(sub),
+                canon_root.clone(),
+            ]
+        },
+    );
+
+    for cand in candidates {
+        if cand.join("chip.toml").is_file() {
+            let canon_cand = std::fs::canonicalize(&cand)?;
+            if canon_cand.starts_with(&canon_root) {
+                return Ok(canon_cand);
+            }
+        }
+    }
+
+    Err(IsolinearError::NotFound(format!(
+        "No chip.toml found in cloned repository (subpath: {})",
+        subpath.unwrap_or("<root>")
+    )))
 }
 
 fn validate_export_source_path(source_file: &Path) -> Result<PathBuf> {
@@ -1358,5 +1626,114 @@ mod tests {
             "{ environment.etc.leak.source = /persist/secrets/iso-password.hash; }"
         )
         .is_err());
+    }
+
+    #[test]
+    fn test_parse_remote_chip_ref_and_registry_index(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let gh = parse_remote_chip_ref("github:mike10010100/ISOLinear#warp-core-monitor")?;
+        assert_eq!(
+            gh,
+            Some(RemoteChipSpec {
+                clone_url: "https://github.com/mike10010100/ISOLinear.git".to_string(),
+                subpath: Some("warp-core-monitor".to_string()),
+            })
+        );
+
+        let gh_sub =
+            parse_remote_chip_ref("github:mike10010100/ISOLinear/chips/warp-core-monitor")?;
+        assert_eq!(
+            gh_sub.as_ref().and_then(|s| s.subpath.as_deref()),
+            Some("chips/warp-core-monitor")
+        );
+
+        // Local slug returns Ok(None)
+        assert_eq!(parse_remote_chip_ref("warp-core-monitor")?, None);
+
+        // Security checks: block flag injection and path traversal in remote refs
+        assert!(parse_remote_chip_ref("github:-evil/repo").is_err());
+        assert!(parse_remote_chip_ref("github:owner/repo#../etc/passwd").is_err());
+        assert!(parse_remote_chip_ref("https://evil.test/repo.git#../escape").is_err());
+
+        let idx = ChipRegistryIndex {
+            schema_version: 1,
+            registry: "test".to_string(),
+            chips: vec![ChipIndexEntry {
+                id: "warp-core-monitor".to_string(),
+                name: "Warp Core Monitor".to_string(),
+                version: "1.0.0".to_string(),
+                kind: ChipKind::QmlPanel,
+                description: "Live plasma telemetry".to_string(),
+                author: "iso".to_string(),
+                tags: vec!["schematic".to_string()],
+                source: "github:mike10010100/ISOLinear#warp-core-monitor".to_string(),
+                integrity: None,
+            }],
+        };
+        let filtered = filter_registry_index(&idx, Some("plasma"), Some(ChipKind::QmlPanel));
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "warp-core-monitor");
+        assert_eq!(
+            filter_registry_index(&idx, Some("nonexistent"), None).len(),
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_install_remote_chip_via_git_file_repo(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return Ok(());
+        }
+        let tmp = tempfile::tempdir()?;
+        let remote_repo = tmp.path().join("remote-chips-repo");
+        let chip_dir = remote_repo.join("chips/remote-gauge");
+        let install_dir = tmp.path().join("installed");
+
+        let mgr = ChipManager::with_paths(install_dir.clone(), Vec::new());
+        let manifest = ChipManifest {
+            id: "remote-gauge".to_string(),
+            name: "Remote Gauge".to_string(),
+            version: "1.0.0".to_string(),
+            kind: ChipKind::QmlPanel,
+            description: "Fetched over git+file remote pipeline".to_string(),
+            author: "starfleet".to_string(),
+            tags: vec!["remote".to_string()],
+            entrypoint: "panel.qml".to_string(),
+            nixpkgs_packages: Vec::new(),
+            integrity: None,
+        };
+        mgr.create_chip(
+            &chip_dir,
+            &manifest,
+            "import QtQuick\nRectangle { width: 100; height: 100 }\n",
+        )?;
+
+        let run_git = |args: &[&str]| -> std::io::Result<std::process::ExitStatus> {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&remote_repo)
+                .env("GIT_AUTHOR_NAME", "ISO")
+                .env("GIT_AUTHOR_EMAIL", "iso@isolinear.local")
+                .env("GIT_COMMITTER_NAME", "ISO")
+                .env("GIT_COMMITTER_EMAIL", "iso@isolinear.local")
+                .status()
+        };
+        assert!(run_git(&["init", "-q"])?.success());
+        assert!(run_git(&["add", "."])?.success());
+        assert!(run_git(&["commit", "-q", "-m", "add remote chip"])?.success());
+
+        let remote_ref = format!("git+file://{}#remote-gauge", remote_repo.display());
+        let installed = mgr.install_chip(&remote_ref)?;
+        assert_eq!(installed.manifest.id, "remote-gauge");
+        assert!(installed.installed);
+        assert!(installed.integrity_verified);
+        assert!(install_dir.join("remote-gauge/chip.toml").is_file());
+        Ok(())
     }
 }

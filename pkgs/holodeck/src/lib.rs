@@ -29,8 +29,8 @@ pub mod worktree;
 
 pub use error::{HolodeckError, Result};
 pub use sandbox::{
-    discover_bwrap, run_sandbox, ResourceLimits, SandboxConfig, SandboxOutput,
-    DEFAULT_MAX_OUTPUT_BYTES,
+    discover_bwrap, run_sandbox, spawn_sandbox_detached, ResourceLimits, SandboxConfig,
+    SandboxOutput, DEFAULT_MAX_OUTPUT_BYTES,
 };
 pub use session::{WorktreeSessionDestroyResult, WorktreeSessionInfo, WorktreeSessionManager};
 pub use simulation::{build_microvm, discover_nix, simulate_vm, VmTestConfig, VmTestResult};

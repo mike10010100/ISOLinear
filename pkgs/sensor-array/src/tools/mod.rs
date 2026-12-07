@@ -701,6 +701,7 @@ impl ToolRegistry {
             workspace,
             worktree,
             network,
+            allow_wayland: false,
             env,
             ro_binds: Vec::new(),
             rw_binds: profile_rw_binds,
@@ -1021,6 +1022,7 @@ impl ToolRegistry {
                     workspace: None,
                     worktree: None,
                     network: false,
+                    allow_wayland: false,
                     env: std::collections::HashMap::new(),
                     ro_binds: vec![(
                         host_file,
@@ -1237,8 +1239,14 @@ impl ToolRegistry {
             .and_then(Value::as_bool)
             .unwrap_or(true);
 
-        // If the caller supplied a filesystem path rather than a registry slug, validate it first.
-        let resolved_target = if target.contains('/') || target.starts_with('.') {
+        // If the caller supplied a remote Git/GitHub chip ref, let ChipManager validate & fetch it;
+        // if it supplied a local filesystem path rather than a registry slug, validate workspace policy.
+        let is_remote_ref = target.starts_with("github:")
+            || target.starts_with("https://")
+            || target.starts_with("git+file://");
+        let resolved_target = if is_remote_ref {
+            target.to_string()
+        } else if target.contains('/') || target.starts_with('.') {
             isolinear_core::validate_workspace_path_str(target)
                 .map_err(|e| SensorError::InvalidRequest(e.to_string()))?
                 .to_string_lossy()

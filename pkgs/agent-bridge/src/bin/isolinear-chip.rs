@@ -12,7 +12,9 @@
 #![allow(clippy::missing_errors_doc)]
 
 use clap::{Parser, Subcommand};
-use isolinear_core::chips::{ChipKind, ChipManager, ChipManifest, ChipRecord};
+use isolinear_core::chips::{
+    filter_registry_index, ChipKind, ChipManager, ChipManifest, ChipRecord, ChipRegistryIndex,
+};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -25,6 +27,10 @@ struct Cli {
     /// Additional chip registry directory to search (may be repeated).
     #[arg(long = "registry", global = true)]
     registries: Vec<PathBuf>,
+
+    /// Optional remote JSON registry index URL (or `$ISOLINEAR_CHIP_INDEX_URL`) to query during search.
+    #[arg(long = "index-url", global = true)]
+    index_url: Option<String>,
 
     /// Override local chip installation library directory.
     #[arg(long = "chips-dir", global = true)]
@@ -96,7 +102,7 @@ enum Commands {
     },
     /// Verify and install an Isolinear Chip into the local chip library.
     Install {
-        /// Chip directory path or registry identifier.
+        /// Chip directory path, registry identifier, or remote ref (`github:owner/repo#chip-id`, `https://...`, `git+file://...`).
         target: String,
     },
     /// Export an existing live QML panel, screensaver, theme, or Nix module as a shareable chip.
@@ -217,18 +223,104 @@ fn print_single_record(rec: &ChipRecord, json_out: bool, verb: &str) -> Result<(
     Ok(())
 }
 
-fn run(cli: Cli) -> Result<(), String> {
+async fn fetch_remote_index(url: &str) -> Result<ChipRegistryIndex, String> {
+    if let Some(file_path) = url.strip_prefix("file://") {
+        let text = std::fs::read_to_string(file_path)
+            .map_err(|e| format!("Failed reading chip index '{file_path}': {e}"))?;
+        return serde_json::from_str::<ChipRegistryIndex>(&text)
+            .map_err(|e| format!("Invalid chip index JSON: {e}"));
+    }
+    if !url.starts_with("https://")
+        && !url.starts_with("http://127.0.0.1")
+        && !url.starts_with("http://localhost")
+    {
+        return Err(format!(
+            "Refusing insecure remote index URL '{url}' (expected https:// or local file://)"
+        ));
+    }
+    let resp = reqwest::Client::new()
+        .get(url)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| format!("Failed fetching chip index '{url}': {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Remote chip index '{url}' returned HTTP {}",
+            resp.status()
+        ));
+    }
+    resp.json::<ChipRegistryIndex>()
+        .await
+        .map_err(|e| format!("Invalid remote chip index JSON: {e}"))
+}
+
+async fn run_remote_index_search(
+    url: &str,
+    query: Option<&str>,
+    parsed_kind: Option<ChipKind>,
+    json_out: bool,
+) -> Result<(), String> {
+    let index = fetch_remote_index(url).await?;
+    let entries = filter_registry_index(&index, query, parsed_kind);
+    if json_out {
+        let text = serde_json::to_string_pretty(&entries).map_err(|e| e.to_string())?;
+        safe_println(&text);
+    } else if entries.is_empty() {
+        safe_println("No matching Isolinear Chips found in remote index.");
+    } else {
+        for entry in entries {
+            safe_println(&format!(
+                "- {} v{} [{}] ({}) — {}",
+                entry.id,
+                entry.version,
+                entry.kind.as_str(),
+                entry.source,
+                entry.description
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn run_search(
+    mgr: &ChipManager,
+    index_url: Option<&str>,
+    query: Option<&str>,
+    kind: Option<&str>,
+    json_out: bool,
+) -> Result<(), String> {
+    let parsed_kind = match kind {
+        Some(raw) => Some(ChipKind::parse(raw).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    if let Some(url) = index_url {
+        return run_remote_index_search(url, query, parsed_kind, json_out).await;
+    }
+    let results = mgr.search_chips(query, parsed_kind);
+    print_record_list(&results, json_out)
+}
+
+#[allow(clippy::too_many_lines)]
+async fn run(cli: Cli) -> Result<(), String> {
     let mgr = build_manager(&cli);
     let json_out = cli.json;
+    let index_url = cli.index_url.or_else(|| {
+        std::env::var("ISOLINEAR_CHIP_INDEX_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    });
 
     match cli.command {
         Commands::Search { query, kind } => {
-            let parsed_kind = match kind {
-                Some(ref raw) => Some(ChipKind::parse(raw).map_err(|e| e.to_string())?),
-                None => None,
-            };
-            let results = mgr.search_chips(query.as_deref(), parsed_kind);
-            print_record_list(&results, json_out)
+            run_search(
+                &mgr,
+                index_url.as_deref(),
+                query.as_deref(),
+                kind.as_deref(),
+                json_out,
+            )
+            .await
         }
         Commands::List => {
             let installed = mgr.list_installed();
@@ -315,9 +407,10 @@ fn run(cli: Cli) -> Result<(), String> {
     }
 }
 
-fn main() {
+#[tokio::main]
+async fn main() {
     let cli = Cli::parse();
-    if let Err(err) = run(cli) {
+    if let Err(err) = run(cli).await {
         safe_eprintln(&format!("isolinear-chip error: {err}"));
         std::process::exit(1);
     }
