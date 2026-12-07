@@ -30,5 +30,9 @@ path = "src/main.rs"
 name = "isolinear-open"
 path = "src/bin/isolinear-open.rs"
 
+[[bin]]
+name = "isolinear-chip"
+path = "src/bin/isolinear-chip.rs"
+
 [dev-dependencies]
 tempfile.workspace = true

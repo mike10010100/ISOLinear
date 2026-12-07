@@ -861,3 +861,95 @@ async fn test_phase3_isolinear_open_binary_and_promotion_staging(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn test_phase5_isolinear_chip_binary_end_to_end() -> Result<(), Box<dyn std::error::Error>> {
+    let chip_bin = env!("CARGO_BIN_EXE_isolinear-chip");
+    let tmp = tempfile::tempdir()?;
+    let chips_dir = tmp.path().join("installed");
+    let reg_dir = tmp.path().join("registry");
+    let new_chip = reg_dir.join("lcars-clock");
+
+    // 1. Create a content-addressed screensaver chip
+    let create_out = tokio::process::Command::new(chip_bin)
+        .args([
+            "--chips-dir",
+            &chips_dir.to_string_lossy(),
+            "--json",
+            "create",
+            "--id",
+            "lcars-clock",
+            "--name",
+            "LCARS Clock",
+            "--kind",
+            "screensaver",
+            "--description",
+            "Minimal amber LCARS chronometer",
+            "--dest",
+            &new_chip.to_string_lossy(),
+            "--tag",
+            "lcars",
+            "--content",
+            "import QtQuick\nRectangle { color: \"#080604\" }\n",
+        ])
+        .output()
+        .await?;
+    assert!(
+        create_out.status.success(),
+        "isolinear-chip create failed: {}",
+        String::from_utf8_lossy(&create_out.stderr)
+    );
+    let created: serde_json::Value = serde_json::from_slice(&create_out.stdout)?;
+    assert_eq!(created["manifest"]["id"], "lcars-clock");
+    assert_eq!(created["integrity_verified"], true);
+
+    // 2. Search registry
+    let search_out = tokio::process::Command::new(chip_bin)
+        .args([
+            "--chips-dir",
+            &chips_dir.to_string_lossy(),
+            "--registry",
+            &reg_dir.to_string_lossy(),
+            "--json",
+            "search",
+            "lcars",
+        ])
+        .output()
+        .await?;
+    assert!(search_out.status.success());
+    let searched: serde_json::Value = serde_json::from_slice(&search_out.stdout)?;
+    assert_eq!(searched.as_array().map(Vec::len), Some(1));
+
+    // 3. Install from registry by id
+    let install_out = tokio::process::Command::new(chip_bin)
+        .args([
+            "--chips-dir",
+            &chips_dir.to_string_lossy(),
+            "--registry",
+            &reg_dir.to_string_lossy(),
+            "--json",
+            "install",
+            "lcars-clock",
+        ])
+        .output()
+        .await?;
+    assert!(install_out.status.success());
+    let installed: serde_json::Value = serde_json::from_slice(&install_out.stdout)?;
+    assert_eq!(installed["installed"], true);
+
+    // 4. List installed chips
+    let list_out = tokio::process::Command::new(chip_bin)
+        .args([
+            "--chips-dir",
+            &chips_dir.to_string_lossy(),
+            "--json",
+            "list",
+        ])
+        .output()
+        .await?;
+    assert!(list_out.status.success());
+    let listed: serde_json::Value = serde_json::from_slice(&list_out.stdout)?;
+    assert_eq!(listed.as_array().map(Vec::len), Some(1));
+
+    Ok(())
+}

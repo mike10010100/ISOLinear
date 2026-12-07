@@ -1,0 +1,10 @@
+[chip]
+id = "deep-space-screensaver"
+name = "Deep Space Orbital Chronometer"
+version = "1.0.0"
+kind = "screensaver"
+description = "Minimal dark drifting starfield screensaver with a subtle cyan orbital chronometer for Quickshell."
+author = "isolinear-core"
+entrypoint = "screensaver.qml"
+tags = ["screensaver", "starfield", "clock", "minimal", "cyan"]
+integrity = "sha256:ac2d58b20f0cea87684d59c9fd6e5e59f5553121ff78bc27212f784fe02cc39e"

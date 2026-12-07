@@ -113,13 +113,13 @@ Each phase is built, verified with `real-testing` and full Nix/Rust CI gates, an
 * [x] **Rich Context in Universal Memory**:
   * Enabled Kitty local Unix-socket remote control (`allow_remote_control = "socket-only"`), upgraded the shell failure hook + `record-shell-failure --stderr-excerpt` to store bounded terminal error output in `timeline.db`, and added `isolinear-agent context`.
 
-### Phase 5: Isolinear Chips & Bare-Metal Targets
-* **Isolinear Chips Specification & Registry**:
-  * Formalize the `chip.toml` + Nix flake schema for cross-user shareable building blocks (QML applets, screensavers, NixOS/HM modules, tools).
-  * Implement `isolinear-chip` CLI & MCP tools (`chip_search`, `chip_install`, `chip_create`, `chip_publish`) backed by Git registries and binary caches.
-* **Bare-Metal Workstation & Raspberry Pi 4 "Bridge Console"**:
-  * Add hardware profiles (Intel/AMD/Nvidia GPU, Bluetooth, printing, suspend, guided installer wrapper).
-  * Add `nixosConfigurations.pi4` (`aarch64-linux`) tailored for Raspberry Pi 4 (4 GB RAM) using remote/API LLMs and Nix remote builders as a dedicated physical Star Trek Bridge Console.
+### Phase 5: Isolinear Chips & Bare-Metal Targets *(Completed in `v1.0.0`)*
+* [x] **Isolinear Chips Specification & Registry**:
+  * Formalized the `chip.toml` + reproducible Nix flake schema with zero-dependency FIPS 180-4 SHA-256 content addressing (`isolinear-core::chips`) and shipped 3 verified starter chips in `chips/` (`warp-core-monitor`, `deep-space-screensaver`, `media-studio-module`, installed to `/etc/isolinear/chips` on all hosts).
+  * Implemented the standalone `isolinear-chip` CLI (`search`, `list`, `inspect`, `create`, `install`, `export`) and 4 new MCP tools (`chip_search`, `chip_create`, `chip_install`, `chip_export` — 46 MCP tools total) with live Dynamic QML Canvas activation and unified Time-Travel Undo integration.
+* [x] **Bare-Metal Workstation & Raspberry Pi 4 "Bridge Console"**:
+  * Added declarative hardware profiles (`modules/hardware/default.nix`: `auto`/`intel`/`amd`/`nvidia` GPU, CUPS + Avahi printing, suspend control) and guided installer wrapper (`scripts/install-isolinear.sh`, packaged as `isolinear-install` in the live ISO).
+  * Added `nixosConfigurations.pi4` (`aarch64-linux`, `hosts/pi4/default.nix`) tailored for Raspberry Pi 4 (4 GB RAM) with zstd zramSwap, VC4/V3D CMA tuning, `nix.distributedBuilds`, and remote/API LLM defaults.
 
 ---
 

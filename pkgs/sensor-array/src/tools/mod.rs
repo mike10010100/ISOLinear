@@ -97,6 +97,7 @@ impl ToolRegistry {
         tools.extend(hyprland_tools());
         tools.extend(holodeck_tools());
         tools.extend(workspace_and_os_tools());
+        tools.extend(chip_tools());
         tools.extend(timeline_tools());
         tools
     }
@@ -147,6 +148,10 @@ impl ToolRegistry {
             "os_validate_adaptive_module" => {
                 self.handle_os_validate_adaptive_module(args.clone()).await
             }
+            "chip_search" => self.handle_chip_search(&args),
+            "chip_create" => self.handle_chip_create(&args),
+            "chip_install" => self.handle_chip_install(args.clone()).await,
+            "chip_export" => self.handle_chip_export(&args),
             "timeline_query" => self.handle_timeline_query(args.clone()).await,
             "timeline_record_event" => self.handle_timeline_record(args.clone()).await,
             unknown => Err(SensorError::InvalidRequest(format!(
@@ -1163,6 +1168,181 @@ impl ToolRegistry {
         }
     }
 
+    fn build_chip_manager(args: &Value) -> Result<isolinear_core::ChipManager> {
+        let base = isolinear_core::ChipManager::new();
+        let mut registries: Vec<std::path::PathBuf> = base.registry_dirs().to_vec();
+        if let Some(reg_str) = args.get("registry_dir").and_then(Value::as_str) {
+            let safe_reg = isolinear_core::validate_workspace_path_str(reg_str)
+                .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+            if !registries.contains(&safe_reg) {
+                registries.insert(0, safe_reg);
+            }
+        }
+        Ok(isolinear_core::ChipManager::with_paths(
+            base.install_dir().to_path_buf(),
+            registries,
+        ))
+    }
+
+    fn handle_chip_search(&self, args: &Value) -> Result<CallToolResult> {
+        let _ = self;
+        let mgr = Self::build_chip_manager(args)?;
+        let query = args.get("query").and_then(Value::as_str);
+        let kind = match args.get("kind").and_then(Value::as_str) {
+            Some(raw) if !raw.trim().is_empty() => Some(
+                isolinear_core::ChipKind::parse(raw)
+                    .map_err(|e| SensorError::InvalidRequest(e.to_string()))?,
+            ),
+            _ => None,
+        };
+        let chips = mgr.search_chips(query, kind);
+        let res = json!({
+            "count": chips.len(),
+            "install_dir": mgr.install_dir().to_string_lossy(),
+            "chips": chips,
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
+    }
+
+    fn handle_chip_create(&self, args: &Value) -> Result<CallToolResult> {
+        let _ = self;
+        let dest_raw = args
+            .get("dest_dir")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing 'dest_dir' argument".to_string())
+            })?;
+        let safe_dest = isolinear_core::validate_workspace_path_str(dest_raw)
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+        let content = args
+            .get("content")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'content' argument".to_string()))?;
+
+        let manifest = parse_chip_manifest_from_args(args)?;
+        let mgr = isolinear_core::ChipManager::new();
+        let rec = mgr
+            .create_chip(&safe_dest, &manifest, content)
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&rec)?))
+    }
+
+    async fn handle_chip_install(&self, args: Value) -> Result<CallToolResult> {
+        let target = args
+            .get("target")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'target' argument".to_string()))?;
+        let activate = args
+            .get("activate")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+
+        // If the caller supplied a filesystem path rather than a registry slug, validate it first.
+        let resolved_target = if target.contains('/') || target.starts_with('.') {
+            isolinear_core::validate_workspace_path_str(target)
+                .map_err(|e| SensorError::InvalidRequest(e.to_string()))?
+                .to_string_lossy()
+                .to_string()
+        } else {
+            target.to_string()
+        };
+
+        let mgr = Self::build_chip_manager(&args)?;
+        let installed = mgr
+            .install_chip(&resolved_target)
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+
+        let activation = if activate {
+            self.activate_installed_chip(&installed).await?
+        } else {
+            json!({ "activated": false })
+        };
+
+        let res = json!({
+            "chip": installed,
+            "activation": activation,
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
+    }
+
+    async fn activate_installed_chip(
+        &self,
+        installed: &isolinear_core::ChipRecord,
+    ) -> Result<Value> {
+        let entry_text = std::fs::read_to_string(&installed.entrypoint_path)
+            .map_err(|e| SensorError::ServiceUnavailable(e.to_string()))?;
+        match installed.manifest.kind {
+            isolinear_core::ChipKind::QmlPanel => {
+                let meta = self
+                    .canvas
+                    .render_qml(
+                        &installed.manifest.id,
+                        &installed.manifest.name,
+                        "panel",
+                        &entry_text,
+                    )
+                    .await?;
+                Ok(json!({ "activated": true, "mode": "canvas_panel", "panel": meta }))
+            }
+            isolinear_core::ChipKind::Screensaver => {
+                let meta = self
+                    .canvas
+                    .render_qml(
+                        &installed.manifest.id,
+                        &installed.manifest.name,
+                        "screensaver",
+                        &entry_text,
+                    )
+                    .await?;
+                Ok(json!({ "activated": true, "mode": "screensaver", "panel": meta }))
+            }
+            isolinear_core::ChipKind::Theme => {
+                let patch_val: Value = serde_json::from_str(&entry_text)
+                    .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+                let patch = theme_patch_from_json(&patch_val);
+                let theme = self.canvas.set_theme(&patch).await?;
+                Ok(json!({ "activated": true, "mode": "theme", "theme": theme }))
+            }
+            isolinear_core::ChipKind::AdaptiveModule => Ok(json!({
+                "activated": false,
+                "mode": "adaptive_module_ready",
+                "recommended_module_name": format!("{}.nix", installed.manifest.id),
+                "nix_source": entry_text,
+                "next_step": "Validate via os_validate_adaptive_module and stage a reversible proposal before switching NixOS generations."
+            })),
+            isolinear_core::ChipKind::Bundle => {
+                Ok(json!({ "activated": false, "mode": "bundle_installed" }))
+            }
+        }
+    }
+
+    fn handle_chip_export(&self, args: &Value) -> Result<CallToolResult> {
+        let _ = self;
+        let source_raw = args
+            .get("source_file")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing 'source_file' argument".to_string())
+            })?;
+        let dest_raw = args
+            .get("dest_dir")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing 'dest_dir' argument".to_string())
+            })?;
+        let safe_dest = isolinear_core::validate_workspace_path_str(dest_raw)
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+
+        let manifest = parse_chip_manifest_from_args(args)?;
+        let mgr = isolinear_core::ChipManager::new();
+        let exported = mgr
+            .export_asset_as_chip(std::path::Path::new(source_raw), &safe_dest, &manifest)
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &exported,
+        )?))
+    }
+
     async fn handle_timeline_query(&self, args: Value) -> Result<CallToolResult> {
         let event_types = args
             .get("event_types")
@@ -1288,7 +1468,113 @@ pub fn is_audit_worthy_tool(name: &str) -> bool {
             | "holodeck_session_destroy"
             | "intent_open_file"
             | "os_validate_adaptive_module"
+            | "chip_create"
+            | "chip_install"
+            | "chip_export"
     )
+}
+
+fn theme_patch_from_json(patch_val: &Value) -> ThemePatch {
+    ThemePatch {
+        preset: patch_val
+            .get("preset")
+            .and_then(Value::as_str)
+            .map(String::from),
+        accent: patch_val
+            .get("accent")
+            .and_then(Value::as_str)
+            .map(String::from),
+        bg: patch_val
+            .get("bg")
+            .and_then(Value::as_str)
+            .map(String::from),
+        wallpaper_style: patch_val
+            .get("wallpaper_style")
+            .and_then(Value::as_str)
+            .map(String::from),
+        screensaver_style: patch_val
+            .get("screensaver_style")
+            .and_then(Value::as_str)
+            .map(String::from),
+        rounding: patch_val
+            .get("rounding")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok()),
+        gaps_in: patch_val
+            .get("gaps_in")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok()),
+        gaps_out: patch_val
+            .get("gaps_out")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok()),
+        blur_enabled: patch_val.get("blur_enabled").and_then(Value::as_bool),
+        preview_screensaver: false,
+    }
+}
+
+fn parse_chip_manifest_from_args(args: &Value) -> Result<isolinear_core::ChipManifest> {
+    let id = args
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| SensorError::InvalidRequest("Missing 'id' argument".to_string()))?;
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| SensorError::InvalidRequest("Missing 'name' argument".to_string()))?;
+    let kind_raw = args
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| SensorError::InvalidRequest("Missing 'kind' argument".to_string()))?;
+    let kind = isolinear_core::ChipKind::parse(kind_raw)
+        .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+    let description = args
+        .get("description")
+        .and_then(Value::as_str)
+        .ok_or_else(|| SensorError::InvalidRequest("Missing 'description' argument".to_string()))?;
+    let author = args
+        .get("author")
+        .and_then(Value::as_str)
+        .unwrap_or("isolinear-operator");
+    let version = args
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("1.0.0");
+    let entrypoint = args
+        .get("entrypoint")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| kind.default_entrypoint());
+    let tags = args
+        .get("tags")
+        .and_then(Value::as_array)
+        .map_or_default(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        });
+    let nixpkgs_packages = args
+        .get("nixpkgs_packages")
+        .and_then(Value::as_array)
+        .map_or_default(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        });
+
+    Ok(isolinear_core::ChipManifest {
+        id: id.to_string(),
+        name: name.to_string(),
+        version: version.to_string(),
+        kind,
+        description: description.to_string(),
+        author: author.to_string(),
+        tags,
+        entrypoint: entrypoint.to_string(),
+        nixpkgs_packages,
+        integrity: None,
+    })
 }
 
 fn parse_resource_limits(args: &Value) -> holodeck::ResourceLimits {
@@ -2191,6 +2477,114 @@ fn workspace_and_os_tools() -> Vec<Tool> {
     ]
 }
 
+fn chip_tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "chip_search".to_string(),
+            description: "Searches installed and registry Isolinear Chips (shareable QML panels, screensavers, themes, and adaptive NixOS modules) by keyword or kind.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Optional keyword query matching chip id, name, description, author, tags, or packages"
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["qml_panel", "screensaver", "theme", "adaptive_module", "bundle"],
+                        "description": "Optional filter by Isolinear Chip category"
+                    },
+                    "registry_dir": {
+                        "type": "string",
+                        "description": "Optional validated local registry directory to include in search"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "chip_create".to_string(),
+            description: "Creates a new content-addressed Isolinear Chip (chip.toml, reproducible flake.nix, SHA-256 digest, and validated entrypoint asset).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["dest_dir", "id", "name", "kind", "description", "content"],
+                "properties": {
+                    "dest_dir": {
+                        "type": "string",
+                        "description": "Validated destination directory where the chip flake will be written"
+                    },
+                    "id": { "type": "string", "description": "Unique lowercase slug identifier" },
+                    "name": { "type": "string", "description": "Human-readable chip title" },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["qml_panel", "screensaver", "theme", "adaptive_module", "bundle"]
+                    },
+                    "description": { "type": "string", "description": "Concise description of the chip" },
+                    "content": { "type": "string", "description": "Validated entrypoint source content (QML, theme JSON, or NixOS module)" },
+                    "author": { "type": "string", "description": "Author name or handle" },
+                    "version": { "type": "string", "description": "Semantic version (default: '1.0.0')" },
+                    "entrypoint": { "type": "string", "description": "Relative entrypoint filename" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "nixpkgs_packages": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+        },
+        Tool {
+            name: "chip_install".to_string(),
+            description: "Verifies SHA-256 integrity and safety of an Isolinear Chip (by registry id or path), installs it locally, and optionally activates QML panels, screensavers, or themes immediately.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["target"],
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "Chip slug id in configured registries or validated local chip directory path"
+                    },
+                    "registry_dir": {
+                        "type": "string",
+                        "description": "Optional validated registry directory to search when installing by id"
+                    },
+                    "activate": {
+                        "type": "boolean",
+                        "description": "If true (default), immediately hot-loads QML panels/screensavers/themes into the live Canvas"
+                    }
+                }
+            }),
+        },
+        chip_export_tool(),
+    ]
+}
+
+fn chip_export_tool() -> Tool {
+    Tool {
+        name: "chip_export".to_string(),
+        description: "Exports an existing live QML panel, screensaver, theme JSON, or adaptive NixOS module file into a shareable, content-addressed Isolinear Chip flake.".to_string(),
+        input_schema: json!({
+            "type": "object",
+            "required": ["source_file", "dest_dir", "id", "name", "kind", "description"],
+            "properties": {
+                "source_file": {
+                    "type": "string",
+                    "description": "Path to an existing workspace file or live ISOLinear canvas/theme asset"
+                },
+                "dest_dir": {
+                    "type": "string",
+                    "description": "Validated destination directory for the exported chip flake"
+                },
+                "id": { "type": "string", "description": "Unique lowercase slug identifier" },
+                "name": { "type": "string", "description": "Human-readable chip title" },
+                "kind": {
+                    "type": "string",
+                    "enum": ["qml_panel", "screensaver", "theme", "adaptive_module", "bundle"]
+                },
+                "description": { "type": "string", "description": "Concise description of the exported chip" },
+                "author": { "type": "string" },
+                "version": { "type": "string" },
+                "tags": { "type": "array", "items": { "type": "string" } }
+            }
+        }),
+    }
+}
+
 fn timeline_tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -2296,6 +2690,8 @@ fn tool_category(name: &str) -> &'static str {
         "opener"
     } else if name.starts_with("fs_") || name.starts_with("nix_") || name.starts_with("os_") {
         "workspace"
+    } else if name.starts_with("chip_") {
+        "chips"
     } else if name.starts_with("timeline") {
         "timeline"
     } else {

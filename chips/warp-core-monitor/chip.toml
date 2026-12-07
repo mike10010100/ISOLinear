@@ -1,0 +1,10 @@
+[chip]
+id = "warp-core-monitor"
+name = "Warp Core Monitor"
+version = "1.0.0"
+kind = "qml_panel"
+description = "Live animated Warp Core M/ARA-IV harmonic schematic and telemetry panel for the ISOLinear Dynamic QML Canvas."
+author = "isolinear-core"
+entrypoint = "panel.qml"
+tags = ["schematic", "warp-core", "telemetry", "lcars", "qml"]
+integrity = "sha256:dfcde578c99077da992c7762a30252c9fe562087c6cf124a97a0cd8061cf1012"

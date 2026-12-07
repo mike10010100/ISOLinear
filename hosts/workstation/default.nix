@@ -13,6 +13,7 @@
   imports = [
     ../../modules/core
     ../../modules/desktop
+    ../../modules/hardware
     ../../modules/sensor-array
     ../../modules/holodeck
     ../../modules/adaptive

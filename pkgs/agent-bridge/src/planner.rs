@@ -260,6 +260,7 @@ impl AgentOrchestrator {
             For schematics, dashboards, custom interfaces, screensavers, wallpapers, or live theme changes, use `canvas_render_qml`, `theme_set`, `theme_get`, `canvas_dismiss`, and `canvas_undo`.\n\
             For inspecting files/directories or discovering packages, use `fs_list`, `fs_read`, `nix_search`, and `intent_open_file`.\n\
             For multi-step repository edits and tests, use `holodeck_session_create`, `holodeck_session_exec`, `holodeck_session_diff`, and `holodeck_session_destroy`.\n\
+            For shareable community capabilities (QML panels, screensavers, themes, adaptive NixOS modules), use `chip_search`, `chip_install`, `chip_create`, and `chip_export`.\n\
             For self-modifying declarative OS changes, write a NixOS module for `modules/adaptive/<name>.nix`, verify it in a detached flake worktree with `os_validate_adaptive_module`, and stage it via `propose_action_card`.\n\
             When asked to undo, revert, or roll back the last applied change, call `undo_last_action`.\n\
             Always keep responses concise, direct, and formatted in clean GitHub-flavored markdown.{ctx_block}"
@@ -386,11 +387,23 @@ impl AgentOrchestrator {
                         });
 
                         if !is_error
-                            && matches!(call.name.as_str(), "canvas_render_qml" | "theme_set")
+                            && (matches!(call.name.as_str(), "canvas_render_qml" | "theme_set")
+                                || (call.name == "chip_install"
+                                    && output_val
+                                        .get("activation")
+                                        .and_then(|a| a.get("activated"))
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false)))
                         {
                             let target_label = output_val
                                 .get("qml_path")
                                 .or_else(|| output_val.get("name"))
+                                .or_else(|| {
+                                    output_val
+                                        .get("chip")
+                                        .and_then(|c| c.get("manifest"))
+                                        .and_then(|m| m.get("id"))
+                                })
                                 .and_then(Value::as_str)
                                 .unwrap_or(call.name.as_str());
                             let _ = record_canvas_or_theme_ledger_entry(
@@ -479,8 +492,12 @@ impl AgentOrchestrator {
             return Ok(());
         }
 
+        // 0a. Isolinear Chips discovery & installation (Tier 2)
+        if is_chip_prompt(&p_lower) {
+            self.handle_chip_intent(prompt, &p_lower).await?;
+        }
         // 0b. Dynamic QML Canvas, Live Schematics, Screensavers & Live Theme Engine (Tier 1)
-        if is_canvas_dismiss_prompt(&p_lower) {
+        else if is_canvas_dismiss_prompt(&p_lower) {
             self.handle_canvas_dismiss().await?;
         } else if is_canvas_list_prompt(&p_lower) {
             self.handle_canvas_list().await?;
@@ -1081,6 +1098,150 @@ impl AgentOrchestrator {
                 });
                 emit_event(&AgentEvent::Token {
                     content: format!("Failed to update live theme: {e}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_chip_intent(&self, prompt: &str, p_lower: &str) -> Result<()> {
+        if p_lower.contains("install") {
+            self.handle_chip_install_intent(prompt).await
+        } else {
+            self.handle_chip_search_intent(prompt).await
+        }
+    }
+
+    async fn handle_chip_install_intent(&self, prompt: &str) -> Result<()> {
+        let target = extract_chip_install_target(prompt).unwrap_or_default();
+        if target.is_empty() {
+            emit_event(&AgentEvent::Token {
+                content: "Please specify which Isolinear Chip id or path to install (e.g. `install chip warp-core-monitor`).".to_string(),
+            });
+            return Ok(());
+        }
+        emit_event(&AgentEvent::Thought {
+            content: format!(
+                "Verifying SHA-256 integrity and installing Isolinear Chip `{target}`..."
+            ),
+        });
+        let args = json!({ "target": target, "activate": true });
+        emit_event(&AgentEvent::ToolCall {
+            name: "chip_install".to_string(),
+            arguments: args.clone(),
+        });
+        match self.mcp.call_tool("chip_install", args).await {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "chip_install".to_string(),
+                    output: output.clone(),
+                    is_error: false,
+                });
+                let id = output
+                    .get("chip")
+                    .and_then(|c| c.get("manifest"))
+                    .and_then(|m| m.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(&target);
+                let activated = output
+                    .get("activation")
+                    .and_then(|a| a.get("activated"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if activated {
+                    let _ = record_canvas_or_theme_ledger_entry(
+                        &ProposalStore::new(),
+                        "chip-install",
+                        id,
+                        vec![id.to_string()],
+                    );
+                }
+                let note = if activated {
+                    "Installed, SHA-256 verified, and hot-loaded live. Say **\"Computer, undo that\"** to revert."
+                } else {
+                    "Installed and SHA-256 verified in your local Isolinear Chip library."
+                };
+                emit_event(&AgentEvent::Token {
+                    content: format!("### Isolinear Chip Installed: `{id}`\n\n{note}"),
+                });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "chip_install".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Failed to install Isolinear Chip `{target}`: {e}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_chip_search_intent(&self, prompt: &str) -> Result<()> {
+        let query = extract_chip_search_query(prompt);
+        emit_event(&AgentEvent::Thought {
+            content: "Querying Isolinear Chip registries and local chip library...".to_string(),
+        });
+        let args = query
+            .as_deref()
+            .map_or_else(|| json!({}), |q| json!({ "query": q }));
+        emit_event(&AgentEvent::ToolCall {
+            name: "chip_search".to_string(),
+            arguments: args.clone(),
+        });
+        match self.mcp.call_tool("chip_search", args).await {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "chip_search".to_string(),
+                    output: output.clone(),
+                    is_error: false,
+                });
+                let chips = output
+                    .get("chips")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if chips.is_empty() {
+                    emit_event(&AgentEvent::Token {
+                        content: "No matching Isolinear Chips found in configured registries."
+                            .to_string(),
+                    });
+                } else {
+                    let mut md = format!("### Available Isolinear Chips ({})\n\n", chips.len());
+                    for c in chips {
+                        let id = c
+                            .get("manifest")
+                            .and_then(|m| m.get("id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        let kind = c
+                            .get("manifest")
+                            .and_then(|m| m.get("kind"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("bundle");
+                        let desc = c
+                            .get("manifest")
+                            .and_then(|m| m.get("description"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let _ = std::fmt::Write::write_fmt(
+                            &mut md,
+                            format_args!("- **`{id}`** (`{kind}`) — {desc}\n"),
+                        );
+                    }
+                    emit_event(&AgentEvent::Token { content: md });
+                }
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "chip_search".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Failed to search Isolinear Chips: {e}"),
                 });
             }
         }
@@ -3188,6 +3349,65 @@ fn build_proposal_from_args(args: &Value) -> PendingProposal {
         target,
         created_at: now_epoch_secs(),
     }
+}
+
+fn is_chip_prompt(p_lower: &str) -> bool {
+    let mentions_chip = p_lower.contains("isolinear chip")
+        || has_word(p_lower, "chip")
+        || has_word(p_lower, "chips");
+    let has_action = p_lower.contains("search")
+        || p_lower.contains("list")
+        || p_lower.contains("find")
+        || p_lower.contains("check")
+        || p_lower.contains("browse")
+        || p_lower.contains("show")
+        || p_lower.contains("install");
+    mentions_chip && has_action
+}
+
+fn extract_chip_install_target(prompt: &str) -> Option<String> {
+    let tokens: Vec<&str> = prompt.split_whitespace().collect();
+    for (idx, tok) in tokens.iter().enumerate() {
+        let low = tok
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+            .to_ascii_lowercase();
+        if matches!(low.as_str(), "chip" | "chips") {
+            if let Some(next) = tokens.get(idx + 1) {
+                let candidate = next
+                    .trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | '.' | '?' | '!'));
+                if !candidate.is_empty()
+                    && !matches!(
+                        candidate.to_ascii_lowercase().as_str(),
+                        "for" | "named" | "called" | "from"
+                    )
+                {
+                    return Some(candidate.to_string());
+                }
+                if let Some(after) = tokens.get(idx + 2) {
+                    let cand2 = after.trim_matches(|c: char| {
+                        matches!(c, '`' | '"' | '\'' | ',' | '.' | '?' | '!')
+                    });
+                    if !cand2.is_empty() {
+                        return Some(cand2.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_chip_search_query(prompt: &str) -> Option<String> {
+    let low = prompt.to_ascii_lowercase();
+    if let Some(idx) = low.find(" for ") {
+        let rest = prompt[idx + 5..]
+            .trim()
+            .trim_matches(|c: char| matches!(c, '?' | '.' | '!' | '"' | '\''));
+        if !rest.is_empty() {
+            return Some(rest.to_string());
+        }
+    }
+    None
 }
 
 fn is_canvas_dismiss_prompt(p_lower: &str) -> bool {

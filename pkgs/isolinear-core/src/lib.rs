@@ -10,11 +10,17 @@
 #![allow(clippy::module_name_repetitions)]
 #![allow(clippy::missing_errors_doc)]
 
+pub mod chips;
 pub mod error;
 pub mod opener;
 pub mod path;
 pub mod types;
 
+pub use chips::{
+    format_integrity, parse_chip_toml, render_chip_flake_nix, render_chip_toml, sha256_hex,
+    validate_chip_asset, validate_chip_entrypoint, validate_chip_id, validate_manifest, ChipKind,
+    ChipManager, ChipManifest, ChipRecord,
+};
 pub use error::{IsolinearError, Result};
 pub use opener::{
     detect_file_type, is_untrusted_download_path, normalize_file_uri, resolve_open_plan,

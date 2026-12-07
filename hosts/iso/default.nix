@@ -18,6 +18,17 @@
 }:
 let
   userName = config.isolinear.user.name or "iso";
+  isolinearInstall = pkgs.writeShellApplication {
+    name = "isolinear-install";
+    runtimeInputs = with pkgs; [
+      coreutils
+      disko
+      git
+      openssl
+      util-linux
+    ];
+    text = builtins.readFile ../../scripts/install-isolinear.sh;
+  };
 in
 {
   imports = [
@@ -25,11 +36,12 @@ in
     ../../modules/isolinear.nix
   ];
 
-  # Make the ISOLinear flake and disko reachable from the live environment so
-  # an operator (or an agent) can partition and install unattended.
+  # Make the ISOLinear flake, guided installer, and disko reachable from the live
+  # environment so an operator (or an agent) can partition and install cleanly.
   environment.systemPackages = with pkgs; [
     disko
     git
+    isolinearInstall
     jq
     nvme-cli
     parted

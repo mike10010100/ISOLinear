@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-07
+
+### Added
+
+- **Phase 5: Isolinear Chips — Shareable, Content-Addressed Capability Bundles (`pkgs/isolinear-core`, `pkgs/sensor-array`, `pkgs/agent-bridge`, `chips/`)**:
+  - **Chip Specification & Pure-Rust SHA-256 Integrity Engine (`pkgs/isolinear-core/src/chips.rs`)**: Formalized `ChipManifest` (`chip.toml` parser/serializer), reproducible `flake.nix` generator (`render_chip_flake_nix`), zero-dependency FIPS 180-4 SHA-256 content verification (`sha256:<64-hex>`), kind-aware payload safety validator (`qml_panel`, `screensaver`, `theme`, `adaptive_module`, `bundle`), and `ChipManager` (`create_chip`, `inspect_chip`, `search_chips`, `list_installed`, `install_chip`, `export_asset_as_chip`).
+  - **3 Verified Starter Isolinear Chips (`chips/`)**: Shipped `warp-core-monitor` (live animated QML schematic), `deep-space-screensaver` (drifting starfield & orbital chronometer QML screensaver), and `media-studio-module` (declarative NixOS adaptive module), pre-installed into `/etc/isolinear/chips` on all ISOLinear hosts.
+  - **Standalone `isolinear-chip` CLI (`pkgs/agent-bridge/src/bin/isolinear-chip.rs`)**: Added `search`, `list`, `inspect`, `create`, `install`, and `export` subcommands with `--json` output and custom registry support.
+  - **4 New Chip MCP Tools (`pkgs/sensor-array`, 46 MCP Tools Total)**: Registered `chip_search`, `chip_create`, `chip_install` (with immediate live Canvas hot-loading for QML panels, screensavers, and themes), and `chip_export`, plus conversational routing and Time-Travel Undo Ledger integration in `agent-bridge`.
+- **Bare-Metal Hardware Profiles & Guided Installer (`modules/hardware/`, `scripts/install-isolinear.sh`, `hosts/iso/`)**:
+  - Added `modules/hardware/default.nix` exposing declarative `isolinear.hardware.{gpu,printing,suspend}` options (`auto`, `intel`, `amd`, `nvidia` Wayland/DRM profiles, CUPS + Avahi network printing, and sleep/suspend toggles) and guarded 32-bit graphics enablement to `x86_64-linux`.
+  - Added `scripts/install-isolinear.sh` (packaged as `isolinear-install` in `hosts/iso/default.nix`) with `--dry-run` preview mode, explicit destructive confirmation, Disko LUKS2+Btrfs partitioning, `/persist/secrets/iso-password.hash` setup, and `nixos-install`.
+- **Raspberry Pi 4 "Bridge Console" Target (`hosts/pi4/default.nix`, `flake.nix`)**:
+  - Added `nixosConfigurations.pi4` (`aarch64-linux`) tailored for 4 GB RAM Raspberry Pi 4 hardware with mainline ARM64 kernel + extlinux boot, VC4/V3D `cma=256M`, 50% `zstd` zramSwap, `nix.distributedBuilds = true`, and remote/API LLM defaults (`isolinear.services.agent-bridge.llm.provider`).
+
 ## [0.10.0] - 2026-12-07
 
 ### Added
