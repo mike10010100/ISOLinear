@@ -135,10 +135,13 @@ in
         ".local/state"
         ".local/bin"
         ".cache/nix"
+        ".config/isolinear"
         ".config/nix"
         ".config/git"
         ".config/direnv"
         ".config/gh"
+        ".config/nvim"
+        ".mozilla"
         {
           directory = ".ssh";
           mode = "0700";

@@ -386,7 +386,39 @@ impl AgentOrchestrator {
         {
             self.handle_network_status().await?;
         }
-        // 2. Power / battery queries
+        // 2. Display brightness dials (Tier 0)
+        else if p_lower.contains("brightness")
+            || p_lower.contains("backlight")
+            || p_lower.contains("dim the screen")
+            || p_lower.contains("dim screen")
+            || p_lower.contains("brighten screen")
+        {
+            self.handle_brightness(&p_lower).await?;
+        }
+        // 2b. Bluetooth telemetry & device control (Tier 0)
+        else if p_lower.contains("bluetooth") || has_word(&p_lower, "bt") {
+            self.handle_bluetooth(prompt, &p_lower).await?;
+        }
+        // 2c. System health, memory, CPU load, & hardware thermals (Tier 0)
+        else if p_lower.contains("system health")
+            || p_lower.contains("thermal")
+            || p_lower.contains("temperature")
+            || p_lower.contains("cpu temp")
+            || p_lower.contains("memory usage")
+            || p_lower.contains("ram usage")
+            || p_lower.contains("uptime")
+        {
+            self.handle_system_health().await?;
+        }
+        // 2d. Session screen lock (Tier 0)
+        else if p_lower.contains("lock screen")
+            || p_lower.contains("lock the screen")
+            || p_lower.contains("lock workstation")
+            || p_lower == "lock"
+        {
+            self.handle_session_lock().await?;
+        }
+        // 2e. Power / battery queries
         else if p_lower.contains("power")
             || p_lower.contains("battery")
             || p_lower.contains("charge")
@@ -677,6 +709,336 @@ impl AgentOrchestrator {
                 });
                 emit_event(&AgentEvent::Token {
                     content: format!("Wi-Fi scan failed: {e}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn handle_brightness(&self, p_lower: &str) -> Result<()> {
+        let explicit_pct = extract_brightness_percentage(p_lower);
+        let is_dim = p_lower.contains("down")
+            || p_lower.contains("dim")
+            || p_lower.contains("lower")
+            || p_lower.contains("darker")
+            || p_lower.contains("decrease");
+        let is_up = p_lower.contains("up")
+            || p_lower.contains("brighten")
+            || p_lower.contains("higher")
+            || p_lower.contains("brighter")
+            || p_lower.contains("increase");
+
+        if explicit_pct.is_some() || is_dim || is_up {
+            let args = explicit_pct.map_or_else(
+                || {
+                    if is_dim {
+                        json!({ "delta": -15.0 })
+                    } else {
+                        json!({ "delta": 15.0 })
+                    }
+                },
+                |pct| json!({ "percentage": pct }),
+            );
+            emit_event(&AgentEvent::Thought {
+                content: "Adjusting display backlight brightness via Sensor Array...".to_string(),
+            });
+            emit_event(&AgentEvent::ToolCall {
+                name: "display_set_brightness".to_string(),
+                arguments: args.clone(),
+            });
+            match self.mcp.call_tool("display_set_brightness", args).await {
+                Ok(output) => {
+                    emit_event(&AgentEvent::ToolResult {
+                        name: "display_set_brightness".to_string(),
+                        output: output.clone(),
+                        is_error: false,
+                    });
+                    let pct = output
+                        .get("primary_percentage")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    emit_event(&AgentEvent::Token {
+                        content: format!("Display brightness adjusted to **{pct:.0}%**."),
+                    });
+                }
+                Err(e) => {
+                    emit_event(&AgentEvent::ToolResult {
+                        name: "display_set_brightness".to_string(),
+                        output: json!({ "error": e.to_string() }),
+                        is_error: true,
+                    });
+                    emit_event(&AgentEvent::Token {
+                        content: format!("Display brightness adjustment failed: {e}"),
+                    });
+                }
+            }
+        } else {
+            emit_event(&AgentEvent::Thought {
+                content: "Reading display backlight brightness from Linux sysfs...".to_string(),
+            });
+            emit_event(&AgentEvent::ToolCall {
+                name: "display_get_brightness".to_string(),
+                arguments: json!({}),
+            });
+            match self
+                .mcp
+                .call_tool("display_get_brightness", json!({}))
+                .await
+            {
+                Ok(output) => {
+                    emit_event(&AgentEvent::ToolResult {
+                        name: "display_get_brightness".to_string(),
+                        output: output.clone(),
+                        is_error: false,
+                    });
+                    let avail = output
+                        .get("available")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if avail {
+                        let pct = output
+                            .get("primary_percentage")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0);
+                        emit_event(&AgentEvent::Token {
+                            content: format!(
+                                "### Display Brightness\n* **Primary Backlight**: `{pct:.0}%`"
+                            ),
+                        });
+                    } else {
+                        emit_event(&AgentEvent::Token {
+                            content: "No controllable hardware backlight device detected on this display.".to_string(),
+                        });
+                    }
+                }
+                Err(e) => {
+                    emit_event(&AgentEvent::ToolResult {
+                        name: "display_get_brightness".to_string(),
+                        output: json!({ "error": e.to_string() }),
+                        is_error: true,
+                    });
+                    emit_event(&AgentEvent::Token {
+                        content: format!("Display brightness query failed: {e}"),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn handle_bluetooth(&self, prompt: &str, p_lower: &str) -> Result<()> {
+        let action_args = if p_lower.contains("turn off") || p_lower.contains("disable") {
+            Some(json!({ "action": "power_off" }))
+        } else if p_lower.contains("turn on") || p_lower.contains("enable") {
+            Some(json!({ "action": "power_on" }))
+        } else if p_lower.contains("scan") || p_lower.contains("discover") {
+            Some(json!({ "action": "scan" }))
+        } else if p_lower.contains("disconnect") {
+            extract_bluetooth_device_query(prompt, "disconnect")
+                .map(|dev| json!({ "action": "disconnect", "device": dev }))
+        } else if p_lower.contains("connect") {
+            extract_bluetooth_device_query(prompt, "connect")
+                .map(|dev| json!({ "action": "connect", "device": dev }))
+        } else {
+            None
+        };
+
+        if let Some(args) = action_args {
+            emit_event(&AgentEvent::Thought {
+                content: "Dispatching Bluetooth command via BlueZ D-Bus...".to_string(),
+            });
+            emit_event(&AgentEvent::ToolCall {
+                name: "bluetooth_control".to_string(),
+                arguments: args.clone(),
+            });
+            match self.mcp.call_tool("bluetooth_control", args).await {
+                Ok(output) => {
+                    emit_event(&AgentEvent::ToolResult {
+                        name: "bluetooth_control".to_string(),
+                        output: output.clone(),
+                        is_error: false,
+                    });
+                    emit_event(&AgentEvent::Token {
+                        content: format!(
+                            "### Bluetooth Control\n```json\n{}\n```",
+                            serde_json::to_string_pretty(&output).unwrap_or_default()
+                        ),
+                    });
+                }
+                Err(e) => {
+                    emit_event(&AgentEvent::ToolResult {
+                        name: "bluetooth_control".to_string(),
+                        output: json!({ "error": e.to_string() }),
+                        is_error: true,
+                    });
+                    emit_event(&AgentEvent::Token {
+                        content: format!("Bluetooth control failed: {e}"),
+                    });
+                }
+            }
+            return Ok(());
+        }
+
+        emit_event(&AgentEvent::Thought {
+            content: "Querying BlueZ D-Bus for Bluetooth adapters and known devices...".to_string(),
+        });
+        emit_event(&AgentEvent::ToolCall {
+            name: "bluetooth_get_status".to_string(),
+            arguments: json!({}),
+        });
+        match self.mcp.call_tool("bluetooth_get_status", json!({})).await {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "bluetooth_get_status".to_string(),
+                    output: output.clone(),
+                    is_error: false,
+                });
+                let avail = output
+                    .get("available")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !avail {
+                    emit_event(&AgentEvent::Token {
+                        content: "### Bluetooth Status\nBlueZ daemon is unavailable on this host."
+                            .to_string(),
+                    });
+                    return Ok(());
+                }
+                let mut lines = vec!["### Bluetooth Status\n".to_string()];
+                if let Some(devs) = output.get("devices").and_then(Value::as_array) {
+                    if devs.is_empty() {
+                        lines.push("No paired or discovered Bluetooth devices.".to_string());
+                    } else {
+                        for d in devs {
+                            let alias = d.get("alias").and_then(Value::as_str).unwrap_or("device");
+                            let addr = d.get("address").and_then(Value::as_str).unwrap_or("?");
+                            let conn = d.get("connected").and_then(Value::as_bool).unwrap_or(false);
+                            let state = if conn { "connected" } else { "disconnected" };
+                            lines.push(format!("* **{alias}** (`{addr}`) — `{state}`"));
+                        }
+                    }
+                }
+                emit_event(&AgentEvent::Token {
+                    content: lines.join("\n"),
+                });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "bluetooth_get_status".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Bluetooth status query failed: {e}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_system_health(&self) -> Result<()> {
+        emit_event(&AgentEvent::Thought {
+            content: "Reading live CPU load, memory/swap utilization, uptime, and hardware thermal sensors...".to_string(),
+        });
+        emit_event(&AgentEvent::ToolCall {
+            name: "system_get_health".to_string(),
+            arguments: json!({}),
+        });
+        match self.mcp.call_tool("system_get_health", json!({})).await {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "system_get_health".to_string(),
+                    output: output.clone(),
+                    is_error: false,
+                });
+                let mut lines = vec!["### System Health & Thermals\n".to_string()];
+                if let Some(up) = output.get("uptime_secs").and_then(Value::as_u64) {
+                    lines.push(format!(
+                        "* **Uptime**: `{}h {}m`",
+                        up / 3600,
+                        (up % 3600) / 60
+                    ));
+                }
+                if let Some(load) = output.get("load_average") {
+                    let l1 = load.get("one_min").and_then(Value::as_f64).unwrap_or(0.0);
+                    let l5 = load.get("five_min").and_then(Value::as_f64).unwrap_or(0.0);
+                    let l15 = load
+                        .get("fifteen_min")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    lines.push(format!(
+                        "* **Load Average**: `{l1:.2} / {l5:.2} / {l15:.2}`"
+                    ));
+                }
+                if let Some(mem) = output.get("memory") {
+                    let used = mem.get("used_mb").and_then(Value::as_u64).unwrap_or(0);
+                    let total = mem.get("total_mb").and_then(Value::as_u64).unwrap_or(0);
+                    let pct = mem
+                        .get("used_percent")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    lines.push(format!(
+                        "* **Memory**: `{used} / {total} MiB` (`{pct:.1}%`)"
+                    ));
+                }
+                if let Some(thermals) = output.get("thermals").and_then(Value::as_array) {
+                    if !thermals.is_empty() {
+                        lines.push("* **Thermal Sensors**:".to_string());
+                        for t in thermals.iter().take(6) {
+                            let label = t.get("label").and_then(Value::as_str).unwrap_or("sensor");
+                            let c = t.get("temp_celsius").and_then(Value::as_f64).unwrap_or(0.0);
+                            lines.push(format!("  - `{label}`: **{c:.1}°C**"));
+                        }
+                    }
+                }
+                emit_event(&AgentEvent::Token {
+                    content: lines.join("\n"),
+                });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "system_get_health".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("System health query failed: {e}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_session_lock(&self) -> Result<()> {
+        emit_event(&AgentEvent::Thought {
+            content: "Locking graphical session via logind / hyprlock...".to_string(),
+        });
+        let args = json!({ "action": "lock" });
+        emit_event(&AgentEvent::ToolCall {
+            name: "system_session_control".to_string(),
+            arguments: args.clone(),
+        });
+        match self.mcp.call_tool("system_session_control", args).await {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "system_session_control".to_string(),
+                    output,
+                    is_error: false,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: "Session locked.".to_string(),
+                });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "system_session_control".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Failed to lock session: {e}"),
                 });
             }
         }
@@ -2203,6 +2565,38 @@ fn extract_packages_from_prompt(prompt: &str) -> Vec<String> {
     }
 
     packages
+}
+
+fn extract_brightness_percentage(text: &str) -> Option<f64> {
+    for word in text.split_whitespace() {
+        let cleaned: String = word
+            .chars()
+            .filter(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        if let Ok(num) = cleaned.parse::<f64>() {
+            if num.is_finite() {
+                return Some(num.clamp(0.0, 100.0));
+            }
+        }
+    }
+    None
+}
+
+fn extract_bluetooth_device_query(prompt: &str, verb: &str) -> Option<String> {
+    let lower = prompt.to_lowercase();
+    let idx = lower.find(verb)?;
+    let rest = prompt[idx + verb.len()..].trim();
+    let cleaned = rest
+        .trim_start_matches("to ")
+        .trim_start_matches("from ")
+        .trim_start_matches("bluetooth ")
+        .trim_start_matches("my ")
+        .trim_matches(|c: char| matches!(c, '.' | '!' | '?' | '"' | '\''));
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.to_string())
+    }
 }
 
 fn extract_volume_level(text: &str) -> Option<f64> {

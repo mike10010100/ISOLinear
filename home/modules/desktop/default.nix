@@ -12,6 +12,7 @@
   imports = [
     ./hud
     ./hyprland.nix
+    ./hyprlock.nix
     ./kitty.nix
     ./mako.nix
   ];

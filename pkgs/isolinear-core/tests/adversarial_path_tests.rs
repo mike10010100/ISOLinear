@@ -281,7 +281,7 @@ fn test_adversarial_sensitive_components_and_dotfiles() {
 
 #[test]
 fn test_adversarial_allowlist_enforcement() {
-    // 1. Host system directories outside /tmp and outside allowed project subdirectories
+    // 1. Host system directories, bare home root, and hidden config/credential directories
     let unauthorized_dirs = [
         "/var/log",
         "/opt",
@@ -291,11 +291,11 @@ fn test_adversarial_allowlist_enforcement() {
         "/usr/bin",
         "/home",
         "/home/iso",
-        "/home/iso/Downloads",
-        "/home/iso/Desktop",
-        "/home/iso/Documents",
-        "/home/iso/Music",
         "/home/iso/.config",
+        "/home/iso/.ssh",
+        "/home/iso/.mozilla",
+        "/home/iso/Downloads/secrets",
+        "/home/iso/Documents/keyrings",
     ];
 
     for unauthorized in unauthorized_dirs {
@@ -306,13 +306,28 @@ fn test_adversarial_allowlist_enforcement() {
         );
     }
 
-    // 2. Allowed project directories helper checks
-    let allowed_project_subdirs = ["workspace", "src", "git", "projects", "dev", "code"];
-    for sub in allowed_project_subdirs {
-        let p = PathBuf::from(format!("/home/iso/{sub}/my_app"));
+    // 2. Allowed operator user & project directories
+    let allowed_subdirs = [
+        "workspace",
+        "src",
+        "git",
+        "projects",
+        "dev",
+        "code",
+        "Downloads",
+        "Documents",
+        "Desktop",
+        "Pictures",
+        "Videos",
+        "Music",
+        "Public",
+        "Templates",
+    ];
+    for sub in allowed_subdirs {
+        let p = PathBuf::from(format!("/home/iso/{sub}/item"));
         assert!(
             is_within_allowed_project_dir(&p),
-            "Directory '/home/iso/{sub}/my_app' must be recognized as allowed project dir"
+            "Directory '/home/iso/{sub}/item' must be recognized as allowed operator dir"
         );
     }
 }

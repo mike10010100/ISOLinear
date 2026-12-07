@@ -253,6 +253,21 @@ async fn test_hyprland_dispatch_exec_blocks_arbitrary_host_commands() {
     assert!(sensor_array::hyprland::is_allowed_hyprland_exec(
         "xdg-open http://localhost:3000"
     ));
+    assert!(sensor_array::hyprland::is_allowed_hyprland_exec(
+        "libreoffice /home/iso/Downloads/report.docx"
+    ));
+    assert!(sensor_array::hyprland::is_allowed_hyprland_exec(
+        "xdg-open /home/iso/Downloads/report.pdf"
+    ));
+    assert!(sensor_array::hyprland::is_allowed_hyprland_exec(
+        "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-evince-46.0/bin/evince /home/iso/Documents/manual.pdf"
+    ));
+    assert!(!sensor_array::hyprland::is_allowed_hyprland_exec(
+        "libreoffice /etc/shadow"
+    ));
+    assert!(!sensor_array::hyprland::is_allowed_hyprland_exec(
+        "/tmp/evil-binary"
+    ));
 }
 
 #[test]

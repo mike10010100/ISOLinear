@@ -31,6 +31,8 @@ ShellRoot {
     property bool telAcOnline: true
     property real telAudioVol: 0.75
     property bool telAudioMuted: false
+    property real telBrightness: -1.0
+    property int telBtConnected: 0
     property int telWorkspace: 1
     property string telAlertLevel: "nominal"
     property string telAlertSummary: ""
@@ -105,6 +107,14 @@ ShellRoot {
                     }
                     if (data.audio_muted !== null && data.audio_muted !== undefined) {
                         root.telAudioMuted = data.audio_muted;
+                    }
+                    if (data.brightness_percentage !== null && data.brightness_percentage !== undefined) {
+                        root.telBrightness = data.brightness_percentage;
+                    } else {
+                        root.telBrightness = -1.0;
+                    }
+                    if (data.bluetooth_connected !== null && data.bluetooth_connected !== undefined) {
+                        root.telBtConnected = data.bluetooth_connected;
                     }
                     if (data.active_workspace !== null && data.active_workspace !== undefined) {
                         root.telWorkspace = data.active_workspace;
@@ -806,6 +816,42 @@ ShellRoot {
                 }
 
                 Rectangle {
+                    visible: root.telBrightness >= 0
+                    height: 22
+                    implicitWidth: topBriText.implicitWidth + 16
+                    Layout.preferredWidth: implicitWidth
+                    radius: 4
+                    color: "#12151f"
+                    border.color: "#1c2132"
+                    Text {
+                        id: topBriText
+                        anchors.centerIn: parent
+                        text: "Bri: " + Math.round(root.telBrightness) + "%"
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 10
+                        color: "#8b949e"
+                    }
+                }
+
+                Rectangle {
+                    visible: root.telBtConnected > 0
+                    height: 22
+                    implicitWidth: topBtText.implicitWidth + 16
+                    Layout.preferredWidth: implicitWidth
+                    radius: 4
+                    color: "#12151f"
+                    border.color: "#1c2132"
+                    Text {
+                        id: topBtText
+                        anchors.centerIn: parent
+                        text: "BT: " + root.telBtConnected
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 10
+                        color: "#00e5ff"
+                    }
+                }
+
+                Rectangle {
                     height: 22
                     implicitWidth: topVolText.implicitWidth + 16
                     Layout.preferredWidth: implicitWidth
@@ -1105,13 +1151,15 @@ ShellRoot {
                                 Repeater {
                                     model: [
                                         "Computer, status report",
+                                        "Turn down screen brightness",
+                                        "Check system health & thermals",
+                                        "Inspect Bluetooth devices",
                                         "Inspect network status & VPNs",
                                         "Scan Wi-Fi access points",
                                         "Check battery discharge and power",
                                         "Show failed systemd units and logs",
                                         "Query Hyprland windows & workspaces",
                                         "Spin up a holodeck with python3 and jq",
-                                        "Simulate system update in MicroVM",
                                         "Show Universal Memory audit timeline",
                                         "Mute audio output sink"
                                     ]

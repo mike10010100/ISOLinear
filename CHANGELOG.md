@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-07
+
+### Added
+
+- **Phase 1: Complete OS Control Surface (`pkgs/sensor-array`, 27 MCP Tools)**:
+  - **Display Brightness (`display/mod.rs`)**: Added `display_get_brightness` (pure safe Rust `/sys/class/backlight` reader with `brightnessctl -m` fallback) and `display_set_brightness` (absolute percentage or relative delta via native `org.freedesktop.login1` D-Bus `SetBrightness` with `brightnessctl` fallback).
+  - **Bluetooth (`dbus/bluetooth.rs`)**: Added native `BlueZ` (`org.bluez`) D-Bus `bluetooth_get_status` and `bluetooth_control` (`power_on`, `power_off`, `scan`, `connect`, `disconnect`).
+  - **System Health & Session Control (`system/mod.rs`)**: Added pure-Rust `system_get_health` (`/proc/uptime`, `/proc/loadavg`, `/proc/meminfo`, `/sys/class/hwmon` & `thermal_zone` temperatures) and `system_session_control` (`lock`, plus confirmation-gated `suspend`, `reboot`, `poweroff` via `org.freedesktop.login1`).
+  - **Desktop Notifications & Clipboard (`desktop/mod.rs`)**: Added native D-Bus `notify_send` (`org.freedesktop.Notifications`) and bounded 64 KiB Wayland `clipboard_get` / `clipboard_set`.
+  - **Event-Driven Yellow Alert Watcher (`watcher.rs`)**: Upgraded `spawn_systemd_failure_watcher` to subscribe directly to `org.freedesktop.systemd1.Manager` `JobRemoved` D-Bus signals on system and user buses (with a 30s safety-net sweep) for immediate crash detection.
+- **Agent Bridge & Ambient HUD Dial Integration (`pkgs/agent-bridge`, `home/modules/desktop/hud/shell.qml`)**:
+  - Extended `HudTelemetry` and the Quickshell top telemetry bar with live display brightness and connected Bluetooth device indicators (over the existing pooled MCP connection).
+  - Added Tier-0 fast-path conversational routing for display brightness, Bluetooth control, system health/thermals, and session locking.
+- **Living Desktop NixOS & Home Manager Essentials (`modules/`, `home/`)**:
+  - Enabled `hardware.bluetooth` (`powerOnBoot = true`) in `modules/core/default.nix`.
+  - Added `services.hyprpolkitagent` (graphical Wayland Polkit auth for `pkexec`), `programs.hyprlock` (ISOLinear Abyssal Void/Cyan lockscreen bound to `SUPER + SHIFT + L`), and `services.hypridle` in `home/modules/desktop/hyprlock.nix`.
+  - Installed living desktop essentials (`firefox`, `neovim`, `pavucontrol`, `networkmanagerapplet`, `bluez`, `xdg-utils`, `hyprpolkitagent`, `hyprlock`, `hypridle`) and persisted `.mozilla`, `.config/isolinear`, and `.config/nvim` across ephemeral reboots in `modules/core/impermanence.nix`.
+
+### Changed
+
+- **Redrawn Trust Boundary for Everyday OS Freedom (`pkgs/isolinear-core`, `pkgs/sensor-array`)**:
+  - Expanded `isolinear-core::path` allowed user roots to include everyday operator directories (`Downloads`, `Documents`, `Desktop`, `Pictures`, `Videos`, `Music`, `Public`, `Templates`) alongside developer directories while tightening protection on credential stores (`.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`, `.mozilla`, `.password-store`, `keyrings`, `secrets`).
+  - Replaced the rigid 11-app `hyprland_dispatch exec` allowlist with safe desktop application and immutable `/nix/store/.../bin/...` launching (including validated user file paths and URLs) while continuing to block shell metacharacters, shell interpreters, privilege escalators, and unvalidated host paths.
+
 ## [0.6.0] - 2026-12-07
 
 ### Changed
