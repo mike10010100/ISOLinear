@@ -282,7 +282,7 @@ mod tests {
             .final_diff
             .as_deref()
             .is_some_and(|d| d.contains("+step-2")));
-        assert!(mgr.list_sessions().await.is_empty());
+        assert_eq!(mgr.list_sessions().await, Vec::new());
 
         // Host repository remains completely untouched
         assert_eq!(
