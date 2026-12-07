@@ -20,11 +20,11 @@ async fn test_planner_tool_result_execution_offline_mcp() {
 
     let orchestrator = AgentOrchestrator::with_llm(mcp, None);
 
-    // Prompt that triggers heuristic workspace layout synthesis
-    let res = orchestrator.execute("set up my workspace").await;
+    // Prompt that dispatches a Hyprland workspace switch via MCP
+    let res = orchestrator.execute("switch to workspace 2").await;
     assert!(
         res.is_ok(),
-        "Orchestrator should gracefully handle MCP connection failure in layout synthesis"
+        "Orchestrator should gracefully handle MCP connection failure in workspace dispatch"
     );
 }
 

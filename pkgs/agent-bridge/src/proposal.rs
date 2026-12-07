@@ -1,8 +1,8 @@
 //! Transactional Proposal Store and Approval Execution Engine.
 //!
-//! Persists verified system configuration proposals (Scenario A) and isolated
-//! Git worktree patches (Scenario B) on disk so human confirmation in the HUD
-//! (`[Apply]` or *"Computer, engage"*) executes real, auditable mutations.
+//! Persists staged system configuration proposals, synthesized environments,
+//! and Git worktree patches on disk so human confirmation in the HUD
+//! (`[Apply]` or *"Computer, engage"*) executes real, auditable, reversible mutations.
 
 use crate::error::Result;
 use crate::mcp_client::McpClient;
@@ -715,10 +715,7 @@ pub async fn execute_approved_proposal(
                 false
             };
 
-            let mut files_modified = extract_diff_files(&diff_text);
-            if files_modified.is_empty() {
-                files_modified.push("src/main.cpp".to_string());
-            }
+            let files_modified = extract_diff_files(&diff_text);
             let (added_lines, removed_lines) = count_diff_line_stats(&diff_text);
 
             let ledger_id = format!(
@@ -1091,7 +1088,7 @@ fn extract_nix_service_identifier(diff: &str) -> String {
             }
         }
     }
-    "ollama".to_string()
+    "custom".to_string()
 }
 
 fn count_diff_line_stats(diff: &str) -> (usize, usize) {

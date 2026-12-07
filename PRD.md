@@ -1,204 +1,132 @@
 # ISOLinear: Product Requirements Document (PRD)
 
-> **"Computer, run diagnostic on the primary subroutines."**  
-> *An agent-native, declarative, immutable operating system engineered for autonomous human-AI collaboration.*
+> **"Computer, make it so."**
+> *Product architecture, everyday user scenarios, current baseline, and phased engineering roadmap for the Star Trek Ship's Computer OS.*
 
 ---
 
-## 1. Executive Summary & Vision
+## 1. Executive Summary
 
-> **See also**: [🛸 `VISION.md` — First-Principles Vision & "Star Trek Computer" Architecture](./VISION.md) for the bottom-up derivation of ISOLinear's four axioms, transactional proposal engine, and omniscient memory loops.
+> **See also**: [🛸 `VISION.md` — Mission Statement & First-Principles Vision](./VISION.md) for the philosophical foundation, the "Freedom Through Reversibility" principle, the 5-Tier Latency Model, and the Isolinear Chips architecture.
 
-**ISOLinear** is an opinionated, immutable, and declarative Linux distribution designed from the ground up for the agentic computing era. While conventional modern "hacker distributions" (such as Omarchy or Omakub) are essentially curated sets of shell scripts and mutable dotfiles overlaid on traditional distributions, **ISOLinear** is an architectural rethink:
+**ISOLinear** is an intent-driven, declarative, self-synthesizing Linux operating system built on **NixOS**, **Hyprland (Wayland)**, **Quickshell (Qt6/QML)**, and pure safe **Rust** MCP daemons.
 
-Operating systems were originally built around the assumption that human users manually execute shell commands and modify configuration files. In an era where autonomous AI agents research, build, test, and manipulate operating system environments, treating the OS as a mutable, stateful bag of files is fundamentally unsafe and brittle.
-
-ISOLinear solves this by unifying **NixOS pure-functional immutability**, **hermetic sandboxing (The Holodeck)**, and **structured OS-level introspection (The Sensor Array)** into an ambient, keyboard- and voice-first interface.
-
-### The Quadruple Resonance of ISOLinear (Triple Entendre + Federation Heritage)
-1. **`.iso`**: Bootable, deterministic, bit-reproducible image generation (`nixos-generate -f iso`).
-2. **Isolation**: Zero-trust, hermetically sealed sandboxes ("Holodecks") where AI agents generate and execute code without ever threatening host system integrity.
-3. **Linearity**: The immutable, strictly ordered generational timeline of the system state (`Generation N -> Generation N+1`), providing instant, mathematically guaranteed rollbacks.
-4. *(Heritage)*: A deliberate homage to the optical **Isolinear chips** that powered 24th-century Federation computing in *Star Trek: The Next Generation*.
+Rather than bolting a chatbot onto a fragile mutable distribution—or caging an agent inside a narrow developer container—ISOLinear turns the **entire operating system** into a malleable, declarative, instantaneously reversible canvas operated directly by an ambient AI Computer.
 
 ---
 
-## 2. Core Pillars & Architecture
+## 2. Core User Scenarios (What Success Looks Like)
 
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│                   Ambient HUD / Compositor Layer                       │
-│      (Hyprland Wayland IPC + Quickshell Ambient HUD + Voice Wake)      │
-├────────────────────────────────────────────────────────────────────────┤
-│                     Agent Core & Context Engine                        │
-│          (Local/Remote LLM Orchestrator + Local Event Vector/DB)       │
-├────────────────────────────────────────────────────────────────────────┤
-│                 The Sensor Array (OS Telemetry via MCP)                │
-│    (Structured JSON-RPC over D-Bus, systemd, PipeWire, NetworkManager) │
-├────────────────────────────────────────────────────────────────────────┤
-│                The Holodeck Engine (Blast Radius Control)              │
-│       (Ephemeral MicroVMs, bubblewrap sandboxes, nix develop shells)   │
-├────────────────────────────────────────────────────────────────────────┤
-│                  Immutable Core (NixOS Flake Base)                     │
-│      (Erase-your-darlings ephemeral root, /nix store, Disko, Btrfs)    │
-└────────────────────────────────────────────────────────────────────────┘
-```
+### Scenario 1: Smart-Home-Simple OS Dials (Tier 0 — `< 200 ms`)
+* **User**: *"Computer, turn the screen brightness down to 35% and connect my Sony headphones."*
+* **Computer**: Invokes typed `sensor-array` MCP tools (`display_set_brightness`, `bluetooth_connect`) directly over sysfs/D-Bus. No shell scraping, sub-second response, logged in Universal Memory.
 
----
+### Scenario 2: Live Aesthetics & Screensaver Redesign (Tier 1 — `< 2 s`)
+* **User**: *"The screensaver is ugly, let's change it to a minimal dark starfield with a subtle cyan clock."*
+* **Computer**: Generates a clean Quickshell QML screensaver module in the live hot-reload canvas (backed by Git + Undo Ledger), reloads it immediately, and presents a live preview. If the user says *"make the stars slower"* it iterates in under a second; if the user says *"undo that"*, the previous screensaver returns instantaneously.
 
-## 3. Subsystem Specifications
+### Scenario 3: On-Demand Compliance for Downloaded Files (Tier 2 — `seconds`)
+* **User** downloads `quarterly-report.docx` or `bracket.stl` from email and double-clicks it (or says *"Computer, open that file I just downloaded"*).
+* **Computer**: `isolinear-open` (registered XDG MIME handler) notices no local handler is installed, identifies the MIME type and best verified Nixpkgs application (e.g., LibreOffice / `f3d`), materializes it via binary-cached `nix run` (inside a Holodeck `bwrap` sandbox for untrusted downloads), opens the document seamlessly, and offers a single click or voice prompt (*"Keep this permanently?"*) to promote it into `modules/adaptive/`.
 
-### 3.1. Layer 1: The Immutable Core (NixOS Foundation)
-The base operating system is non-negotiably declarative and immutable.
+### Scenario 4: On-the-Fly Schematics & Bespoke Interfaces (Tier 1 / Tier 4)
+* **User**: *"Computer, pull up a live schematic of my network interfaces, active services, and disk usage."*
+* **Computer**: Synthesizes a native Quickshell QML panel wired to live `sensor-array` telemetry and opens it immediately as a Wayland surface—like Barclay conjuring a custom console on demand. Optionally saves and shares it as an **Isolinear Chip**.
 
-* **Flake-Driven Architecture**: The entire machine configuration (kernel parameters, drivers, desktop compositor, default toolchains, network configurations) is defined in a hermetic `flake.nix`.
-* **"Erase Your Darlings" (Stateless Root)**:
-  * The root filesystem (`/`) is an ephemeral Btrfs subvolume, wiped and recreated on every boot (initrd-stage erase unit). This achieves the same outcome as a RAM-backed tmpfs root without its memory and disk-full hazards.
-  * Only strictly designated directories (`/nix`, `/persist`, and whitelisted paths under `/home/<user>` such as workspaces, keys, and dotfiles) persist across reboots via declarative impermanence.
-  * No stray files, zombie configurations, or rogue packages can survive a restart.
-* **Instant Generational Rollbacks**:
-  * Every system rebuild creates an immutable generation symlink.
-  * If an update, driver, or agent modification fails, the system can instantly rollback (`nixos-rebuild switch --rollback`) or select any prior generation from the bootloader (systemd-boot / GRUB).
-* **Declarative Storage with Disko**:
-  * Disk partitioning, LUKS2 full-disk encryption, and Btrfs/ZFS subvolume layouts are specified as pure code in `disko.nix`.
+### Scenario 5: Self-Evolving OS Configuration (Tier 3 — `10–60 s`)
+* **User**: *"Computer, enable printing support and run Syncthing in the background."*
+* **Computer**: Inspects the live host flake, writes a clean declarative Nix module under `modules/adaptive/` (auto-imported by the host configuration), validates it in a detached Git worktree (`nix flake check` / `nixos-rebuild dry-build`, plus `holodeck test-vm` with guest unit assertions for high-impact changes), presents a crisp confirmation card, and switches generations live via Polkit (`hyprpolkitagent` + `pkexec`). *"Computer, undo that"* rolls back both the file and the active generation.
 
-### 3.2. Layer 2: The Holodeck Engine (Execution Sandboxing)
-An agent must never run unverified, generative code directly against the host user session. All agent-driven development happens in a Holodeck.
-
-* **Ephemeral Workspaces**:
-  * When an agent is tasked with building or testing software, it provisions a throwaway Git worktree coupled with a sandboxed environment (`bwrap` / `bubblewrap` or `podman`).
-  * The sandbox has read-only access to host system libraries via the Nix store, but zero access to personal credentials, SSH keys, browser cookies, or home directories unless explicitly granted.
-* **MicroVM Simulations (`nixos-rebuild build-vm`)**:
-  * For operating system modifications, driver changes, or service adjustments, the agent synthesizes a lightweight QEMU MicroVM of the proposed system state.
-  * The agent tests its modifications inside the simulation, validates that services reach healthy state, captures telemetry/screenshots, and presents the verified diff to the human for approval.
-* **Zero-Pollution Toolchain Resolution**:
-  * On-demand tools are executed via `nix run nixpkgs#<tool>` or within transient `nix shell` environments. The host system remains pristine.
-
-### 3.3. Layer 3: The Sensor Array (OS Telemetry & MCP Daemon)
-Unix traditionally treats inter-process communication as unstructured text streams (`stdout`/`stderr`), forcing agents to parse brittle CLI outputs (e.g., `grep` on `ps aux` or `nmcli`). ISOLinear replaces this with structured APIs.
-
-* **The Sensor Daemon**:
-  * A lightweight local daemon written in pure safe Rust connecting to the Linux **D-Bus** message bus and **systemd** APIs.
-  * Adheres strictly to the [Rust Best Practices Blueprint](https://github.com/mike10010100/rust-best-practices) (`#![forbid(unsafe_code)]`, zero-panic runtime paths, defensive async concurrency with lock-guard drops before `.await`, clock-warp safety, and typed `thiserror` domain errors).
-  * Exposes an MCP (Model Context Protocol) server over standard input/output or Unix domain sockets.
-* **Exposed Telemetry & Control Surfaces**:
-  * **Network**: Real-time Wi-Fi scanning, connection strength, VPN status via `org.freedesktop.NetworkManager`.
-  * **Power & Thermal**: Battery discharge rate, thermal throttling, AC state via `org.freedesktop.UPower`.
-  * **Audio & Media**: Input/output device routing, active stream volumes, MPRIS playback controls via PipeWire.
-  * **System Services**: Unit states, failure logs, real-time journal streaming via `systemd` DBus.
-  * **Window State**: Active workspaces, focused window titles, geometry via Hyprland IPC.
-
-### 3.4. Layer 4: The Interface & Ambient HUD
-ISOLinear rejects the clunky 1980s neon-orange LCARS pastiche in favor of a sleek, ultra-modern, high-contrast visual language that feels diegetic to high-performance sci-fi while maintaining absolute developer ergonomics.
-
-* **Compositor**: [Hyprland](https://hyprland.org/) (Wayland), chosen for its dynamic tiling, Wayland-native security, smooth animations, and comprehensive JSON IPC socket (`hyprctl -j`).
-* **The Ambient HUD**:
-  * Triggered via global keybinding (`SUPER + Space`) or push-to-talk voice capture (`SUPER + C`).
-  * Built using **Quickshell** (Qt/QML) or lightweight Wayland Layer Shell overlay.
-  * Displays a non-intrusive modal overlay with:
-    * Natural language prompt input.
-    * Real-time streaming agent thought processes and tool calls.
-    * Visual artifacts (formatted markdown, diff inspectors, confirmation cards).
-* **Agentic Workspace Orchestration**:
-  * The agent can programmatically interact with `hyprctl` to organize user workspaces:
-    * E.g., *"Set up my full-stack debugging environment"* -> creates a dedicated workspace, opens Neovim with the relevant project, splits a terminal with live server logs, and tiles a browser window pointed at `localhost:3000`.
-
-### 3.5. Layer 5: Universal Memory & Audit Trail
-* **Local Event Store**: A local SQLite WAL + FTS5 + BM25 database (protected at rest by Layer 1 LUKS2 full-disk encryption, bounded to 10,000 rows) logging auditable MCP actions, background systemd failures, failed shell commands, and transactional rollbacks.
-* **Contextual Recall**: When the user asks, *"Why did my build fail 20 minutes ago?"*, the agent queries the local timeline using Porter stemming and domain intent expansion without needing the user to copy-paste terminal logs.
-* **Privacy-First**: No system telemetry, user logs, or workspace context ever leaves the machine without explicit human consent.
+### Scenario 6: Omniscient Troubleshooting & Cross-User Chips (Layer 5 & Tier 4)
+* **User**: *"Computer, why did that command fail two minutes ago?"* or *"Check if there's an Isolinear Chip for controlling Hue lights."*
+* **Computer**: Queries Universal Memory (`timeline.db`, including captured command stderr and systemd crash logs) to explain the exact root cause without copy-pasting—or pulls a pre-verified community Isolinear Chip flake by hash.
 
 ---
 
-## 4. User Experience & Workflows
+## 3. Technical Stack
 
-### Scenario A: System Modification via Simulation
-1. **User**: *"Computer, enable local Ollama LLM service with ROCm acceleration."*
-2. **Agent**:
-   * Evaluates `modules/services/ollama.nix`.
-   * Proposes the declarative Nix module configuration.
-   * Runs `nixos-rebuild build-vm` to verify that Ollama boots cleanly without dependency errors.
-   * Emits a UI card in the HUD:
-     ```
-     [Proposed Change: +services.ollama.enable, +services.ollama.acceleration = "rocm"]
-     [Simulation Status: PASSED (Booted in 3.4s, Port 11434 responding)]
-     [Button: Apply to Bare Metal (Gen 42)] [Button: Discard]
-     ```
-3. **User** clicks `Apply` (or presses Enter). The system switches generation live with zero downtime.
-
-### Scenario B: Zero-Pollution Disposable Dev Workspace
-1. **User**: *"Computer, pull down this PR on GitHub, compile the C++ binary, and see why the tests fail."*
-2. **Agent**:
-   * Creates an ephemeral `bwrap` container with an isolated git worktree.
-   * Derives a temporary `flake.nix` with `cmake`, `clang`, and dependencies.
-   * Runs the test suite inside the sandbox.
-   * Isolates the failing test, identifies a memory leak, generates a patch, and displays the side-by-side diff in the HUD.
-   * The host system remains 100% untouched.
-
----
-
-## 5. Technical Stack
-
-| Component | Technology | Rationale |
+| Layer | Technology | Rationale |
 | :--- | :--- | :--- |
-| **Base Distribution** | **NixOS** (Unstable / Stable Channels) | Declarative, pure-functional, atomic generational rollbacks. |
-| **Partitioning & FS** | **Disko + Btrfs on LUKS2** | Declarative disks, ephemeral root subvolume, transparent compression. (ZFS was rejected: ZFS-on-LUKS2 is redundant and ZFS would pin the kernel to 6.18 while nixpkgs-unstable is on 7.2.) |
-| **Compositor** | **Hyprland (Wayland)** | High performance, JSON-RPC socket (`hyprctl -j`), modern Wayland protocols. |
-| **User Space & Dotfiles** | **Home-Manager** | Declarative configuration of user environment, shell, and keybindings. |
-| **OS Telemetry Daemon** | **Rust (`zbus` + MCP)** | Low memory footprint, safe async D-Bus/systemd integration, standard MCP. Adheres to [Rust Best Practices](https://github.com/mike10010100/rust-best-practices). |
-| **Desktop HUD** | **Quickshell (QML) / Wayland Layer Shell** | Native GPU-accelerated rendering, ultra-low latency, modern reactive UI. |
-| **Sandboxing** | **Bubblewrap (`bwrap`) + MicroVM** | Zero-privilege host isolation without Docker daemon overhead. |
-| **Voice / Speech (Optional)** | **Whisper.cpp / Sherpa-onnx** | 100% local, low-latency, private offline speech-to-text. |
+| **Immutable Substrate** | **NixOS Flake + Disko (LUKS2/Btrfs) + Impermanence** | Every OS switch is declarative text; atomic generations and Btrfs snapshots guarantee instant rollback. |
+| **Compositor** | **Hyprland (Wayland, Lua config)** | Dynamic tiling, live hot-reloadable Lua config, structured JSON IPC socket. |
+| **Ambient HUD & Generative UI** | **Quickshell (Qt6/QML) + Wayland Layer Shell** | Native GPU-accelerated UI that hot-reloads generated QML panels, dashboards, and screensavers in `< 1s`. |
+| **OS Telemetry & Control Bus** | **Rust (`sensor-array` — `zbus` + MCP JSON-RPC 2.0)** | Safe, zero-panic (`#![forbid(unsafe_code)]`) typed interface to D-Bus, Wayland IPC, audio, brightness, and Holodeck. |
+| **Workbench & Containment** | **Rust (`holodeck` — `bwrap` + Git worktrees + QEMU)** | Rootless namespace containment for untrusted files, bespoke builds, Nix dev-envs, and MicroVM validation. |
+| **Ship's Computer Core** | **Rust (`agent-bridge` — multi-provider LLM + Ledger)** | Streaming multi-turn orchestrator (API + local LLMs), transactional `ProposalStore`, LIFO Undo Ledger, and voice capture. |
+| **Universal Memory** | **SQLite WAL + FTS5 (`timeline.db`)** | Private, local, LUKS2-encrypted black-box recorder of actions, failures, context, and rollbacks. |
+| **Shareable Building Blocks** | **Isolinear Chips (Nix Flakes + `chip.toml`)** | Content-addressed, cross-user shareable bundles of Nix modules, QML UIs, and tools. |
 
 ---
 
-## 6. Project Roadmap
+## 4. Honest Current Baseline (`v0.6.0`)
 
-### Phase 1: Foundation (The Core Flake)
-- [x] Initialize repository structure with Nix Flakes, Disko, and Home-Manager.
-- [x] Implement declarative base configuration for x86_64 hardware.
-- [x] Configure `disko` profile for encrypted Btrfs with ephemeral root.
-- [x] Produce automated bootable ISO (`nix build .#nixosConfigurations.iso.config.system.build.isoImage`).
+Before starting the phased Ship's Computer build-out, here is what is **already real and verified** in the codebase:
+* **Layer 1 (NixOS Flake)**: Evaluable and buildable `workstation`, `vm`, and `iso` configurations with Disko GPT/LUKS2/Btrfs, Stage-1 initrd `erase-root` wipe with 14-day `/old_roots` archive, UWSM + Hyprland (Lua), greetd/tuigreet, Kitty, Mako, and Quickshell user service.
+* **Layer 2 (`holodeck`)**: Rootless `bwrap --unshare-all --clearenv` runner, RAII detached Git worktree + host diff capture, headless QEMU MicroVM boot harness, and Nix package name validation.
+* **Layer 3 (`sensor-array`)**: MCP JSON-RPC 2.0 server (`--stdio` + `0600` Unix socket, 1 MiB bounded line reads, 18 tools across systemd, NetworkManager, UPower, PipeWire/MPRIS, Hyprland IPC, Holodeck, and Timeline) plus background systemd failure watcher (*Yellow Alert*).
+* **Layer 4 (`agent-bridge` + `shell.qml`)**: Quickshell top telemetry bar + modal overlay (`SUPER + Space`), toggle push-to-talk voice (`SUPER + C` + `pw-record` + `whisper-cli`), streaming Ollama & OpenAI client, persistent `SessionStore`, `ProposalStore`, and LIFO Time-Travel Undo Ledger (`git apply` / `git apply -R` + file snapshots).
+* **Layer 5 (`timeline.db`)**: Local SQLite WAL + FTS5 + BM25 store (10,000-row cap) with automatic auditable tool logging, systemd failure capture, and non-blocking shell failure hook.
 
-### Phase 2: Compositor & Aesthetics (The Canvas)
-- [x] Package and configure Hyprland via Home-Manager with custom keybindings.
-- [x] Develop the custom high-contrast, modern sci-fi color palette and typography (JetBrains Mono / Inter).
-- [x] Implement basic window management rules and automated workspace layouts.
-  > *Status: Fully implemented and verified on target QEMU VM (UEFI OVMF, virtio-gpu, encrypted Btrfs with Disko) with UWSM session management, tuigreet console DM, Mako notifications, and Kitty dynamic tiling; bare-metal hardware validation pending.*
-
-### Phase 3: The Sensor Array (MCP Telemetry Daemon)
-- [x] Build the standalone Rust daemon (`sensor-array`) interfacing with D-Bus (`zbus`) and Hyprland IPC.
-- [x] Implement MCP tools for systemd services (units, status, restart, journal failure logs), UPower (battery, power, AC), and NetworkManager (IPs, gateways, Wi-Fi scanning, VPNs).
-- [x] Implement PipeWire audio volume and MPRIS media player telemetry & playback control tools.
-- [x] Expose Hyprland window/workspace management and dispatches over MCP.
-  > *Status: Fully implemented and verified on target QEMU VM across 15 MCP tools. Adheres strictly to the Rust Best Practices Blueprint (`#![forbid(unsafe_code)]`, zero panics, strict clippy/nursery gates, saturating time math, cancellation tokens). Verified via both Unix domain socket (`/run/user/1000/sensor-array.sock`) and standard I/O (stdio) MCP JSON-RPC 2.0 streaming.*
-
-### Phase 4: The Holodeck (Agent Execution Engine)
-- [x] Script the ephemeral sandbox runner using `bwrap` and transient Nix shells.
-- [x] Implement the `build-vm` validation workflow for system configuration proposals.
-  > *Status: Fully implemented and verified on target QEMU VM. Written in pure safe Rust adhering to the [Rust Best Practices](https://github.com/mike10010100/rust-best-practices) (`#![forbid(unsafe_code)]`, zero panics, `-D warnings`). Provides hermetic Bubblewrap filesystem isolation (`holodeck run`), unshared PID/IPC/UTS/Cgroup/Net namespaces, ephemeral tmpfs scratch mounts, automated headless MicroVM booting (`holodeck test-vm`), and integration into `sensor-array` as MCP tools (`holodeck_exec`, `holodeck_test_vm`).*
-
-### Phase 5: The Ambient HUD (Quickshell Interface)
-- [x] Design and implement the Quickshell HUD overlay.
-- [x] Implement the `agent-bridge` (`isolinear-agent`) MCP routing engine with streaming NDJSON event protocol (`thought`, `tool_call`, `tool_result`, `token`, `done`, `error`).
-- [x] Integrate push-to-talk voice capture pipeline (`SUPER + C` / `isolinear-agent voice`) via PipeWire and local speech engines (`whisper-cli`).
-- [x] Connect HUD to local/remote streaming LLM inference backend (Ollama NDJSON & OpenAI SSE streaming with multi-turn autonomous tool calling and graceful heuristic fallback).
-  > *Status: Fully implemented and verified on target QEMU VM. Built using Quickshell (Qt6/Wayland Layer Shell) with resident systemd user daemon, diegetic abyssal void/isolinear cyan visual styling, real-time Subspace Violet thought streaming, live MCP tool call execution telemetry, PipeWire push-to-talk speech pipeline (`SUPER + C`), and an asynchronous streaming LLM client in `agent-bridge` supporting local Ollama (`/api/chat`) and OpenAI endpoints (`/v1/chat/completions`) with multi-turn autonomous tool execution over MCP and automatic fallback to the deterministic heuristic engine.*
-
-### Phase 6: Universal Memory & Audit Trail (Layer 5)
-- [x] Integrate structured, local SQLite database (`timeline.db`) with WAL mode in `sensor-array`.
-- [x] Automatically capture all tool executions across systemd, NetworkManager, UPower, PipeWire, Hyprland, and Holodeck with execution latency, status, input arguments, and error outputs.
-- [x] Expose `timeline_query` and `timeline_record_event` tools over the Model Context Protocol (MCP).
-- [x] Implement retrospective intent routing in `agent-bridge` for queries like *"Why did my build fail?"*, *"Show recent failures"*, and relative time windows.
-- [x] Expose `isolinear-agent timeline` CLI inspection utility.
-- [x] Embed quick-access chips directly in the Ambient HUD.
-  > *Status: Fully implemented and verified on target QEMU VM. Written in pure safe Rust adhering strictly to the [Rust Best Practices](https://github.com/mike10010100/rust-best-practices) (`#![forbid(unsafe_code)]`, zero unwrap/expect in non-test code, clippy pedantic & nursery gates). Stored durably at `~/.local/share/isolinear/timeline.db` with Btrfs impermanence bind-mount preservation across ephemeral boots.*
+**What has been cleaned up in `v0.6.0`**: Removed canned developer demo theater (hardcoded Ollama/ROCm snippet template, hardcoded C++ `src/main.cpp` `sed` memory-leak fixture, hardcoded workspace-2 `nvim`/`localhost:3000` layout demo, and stale audit snapshots) so the codebase is clean and ready for the real Ship's Computer phases.
 
 ---
 
-## 7. Success Criteria
+## 5. Phased Engineering Roadmap
 
-1. **Host Inviolability**: Zero chance of an unapproved agent command bricking the host operating system.
-2. **Instant Recovery**: 100% of failed configuration changes recoverable via a single reboot or rollback command.
-3. **Structured API Completeness**: The agent never has to run unparsed, raw shell commands to check system health, network, or hardware status.
-4. **Developer Ergonomics**: A sub-second keyboard-driven experience that is faster and more powerful than standard macOS or Ubuntu environments.
+Each phase is built, verified with `real-testing` and full Nix/Rust CI gates, and merged via dedicated Pull Requests into `main`.
+
+### Phase 1: Complete the OS Control Surface & Living Desktop
+* **Missing OS Dials in `sensor-array`**:
+  * Display brightness (`display_get_brightness`, `display_set_brightness` via `brightnessctl`/sysfs).
+  * Bluetooth (`bluetooth_get_status`, `bluetooth_connect`, `bluetooth_scan` via BlueZ D-Bus).
+  * System power & session (`system_lock`, `system_power_action`, CPU/RAM/disk/thermal `hwmon` telemetry).
+  * Clipboard & notifications (`clipboard_get`/`set`, `notify_send`).
+* **Redraw the Trust Boundary (Freedom + Reversibility)**:
+  * Expand `isolinear-core` path access to include everyday user directories (`~/Downloads`, `~/Documents`, `~/Desktop`, `~/Pictures`, `~/Videos`, `~/Music`, and configurable user roots) while strictly protecting credentials (`.ssh`, `.gnupg`, `.aws`, keyrings, browser secrets, `/persist/secrets`).
+  * Replace the rigid 11-app allowlist in `hyprland_dispatch` with safe program/desktop-entry launching (blocking shell metacharacter injection while allowing installed & `nix run` applications).
+* **Living Desktop Essentials**:
+  * Add `hyprpolkitagent` (so `pkexec` prompts work graphically in Wayland), `hyprlock` + `hypridle`, a browser, `neovim`, `pavucontrol`, `nm-connection-editor`, and sane impermanence persistence so daily apps/auth survive reboots.
+* **Event-Driven Efficiency**:
+  * Move `sensor-array` and HUD telemetry toward event-driven subscriptions (Hyprland `.socket2.sock` & D-Bus signals) to eliminate redundant 5-second subprocess polling.
+
+### Phase 2: Dynamic QML Canvas & Live Hot-Reload Aesthetics
+* **Dynamic QML Applet Host**:
+  * Upgrade Quickshell so the Computer can synthesize, validate, and hot-load live native Wayland QML panels, schematics, dashboards, and custom screensavers into `~/.local/state/isolinear/canvas/` in `< 2 seconds`—complete with live access to `sensor-array` telemetry and instant rollback via the Execution Ledger.
+* **Live Theme, Wallpaper & Screensaver Engine**:
+  * Decouple live visual tokens (palette, wallpaper, Hyprland borders/blur, lockscreen/screensaver QML) into a Git-versioned mutable aesthetic layer that reloads instantaneously on voice/text command (*"The screensaver is ugly, let's change it"*).
+
+### Phase 3: Smart Intent Opener & On-Demand Capability Engine
+* **Smart XDG MIME Handler (`isolinear-open`)**:
+  * Intercept unknown or intent-routed files (`.docx`, `.stl`, `.pcap`, etc.) and resolve capabilities automatically: native app → binary-cached `nix run` (optionally sandboxed in `bwrap` for untrusted downloads) → offer promotion to permanent config.
+* **Real Holodeck Upgrades**:
+  * Replace `/nix/store` filename scanning in `holodeck::synth` with real flake-pinned `nix print-dev-env` / `nix shell` synthesis.
+  * Add resource containment to `holodeck` (cgroup/rlimit CPU, memory, PID caps, and bounded stdout/stderr streaming).
+  * Support persistent multi-step worktree sessions (create → exec N times → inspect diff → teardown).
+
+### Phase 4: General-Purpose Ship's Computer Core & Self-Modifying OS
+* **Real Multi-Turn Agent Core**:
+  * Upgrade `agent-bridge` from a 5-turn Ollama/OpenAI loop + large keyword router into a general-purpose multi-turn agent runtime supporting Anthropic, Gemini, OpenAI, and local LLMs, with file inspection, Nix package search, live OS dials, QML canvas synthesis, and Holodeck tools—retaining only a tiny offline emergency fast-path.
+  * Upgrade the Quickshell HUD to a scrollable multi-turn conversation thread with a live Cancel/Abort button.
+* **True Self-Modifying Declarative OS (`modules/adaptive/`)**:
+  * Auto-import `modules/adaptive/*.nix` in the host flake so the Computer can cleanly add, edit, or remove OS capabilities without brittle AST edits.
+  * Wire real pre-flight validation against the **modified** ephemeral flake worktree (`git add` → `nix flake check` → `nixos-rebuild dry-build` → `holodeck test-vm` with guest `systemctl --failed` and service assertions) before atomic `pkexec nixos-rebuild switch`.
+* **Rich Context in Universal Memory**:
+  * Capture real terminal stderr/scrollback on command failure (via Kitty remote control / wrapper), recent downloads, and journald error streams.
+
+### Phase 5: Isolinear Chips & Bare-Metal Targets
+* **Isolinear Chips Specification & Registry**:
+  * Formalize the `chip.toml` + Nix flake schema for cross-user shareable building blocks (QML applets, screensavers, NixOS/HM modules, tools).
+  * Implement `isolinear-chip` CLI & MCP tools (`chip_search`, `chip_install`, `chip_create`, `chip_publish`) backed by Git registries and binary caches.
+* **Bare-Metal Workstation & Raspberry Pi 4 "Bridge Console"**:
+  * Add hardware profiles (Intel/AMD/Nvidia GPU, Bluetooth, printing, suspend, guided installer wrapper).
+  * Add `nixosConfigurations.pi4` (`aarch64-linux`) tailored for Raspberry Pi 4 (4 GB RAM) using remote/API LLMs and Nix remote builders as a dedicated physical Star Trek Bridge Console.
+
+---
+
+## 6. Success Criteria
+
+1. **Effortless Compliance**: Common everyday requests (*"turn down brightness"*, *"change the screensaver"*, *"open this downloaded file"*, *"pull up a live system schematic"*) work naturally without manual package hunting or dotfile editing.
+2. **Reversibility Over Restriction**: The Computer operates freely across the OS while every mutation—live QML, theme, package, or NixOS generation—is cleanly reversible via *"Computer, undo that"* or a reboot.
+3. **Protected Irreversibles**: Personal credentials (`~/.ssh`, `~/.gnupg`, keyrings) and untrusted downloaded payloads remain strictly guarded.
+4. **Light-Switch Latency**: Direct dials execute in `< 200 ms`; visual/UI changes hot-reload in `< 2 s`; full OS rebuilds happen only when system-level state actually changes.
+5. **Shareable Ecosystem**: Any synthesized UI, screensaver, or capability can be exported and shared as a reproducible **Isolinear Chip**.
