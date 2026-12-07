@@ -30,6 +30,7 @@ fn test_sandbox_config_custom() {
         rw_binds: Vec::new(),
         command: vec!["echo".to_string(), "hello".to_string()],
         timeout_secs: 30,
+        ..Default::default()
     };
 
     assert_eq!(config.workspace, Some(PathBuf::from("/tmp/test-ws")));

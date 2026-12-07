@@ -170,6 +170,7 @@ impl AgentOrchestrator {
             You operate as the user's primary interface across Wayland (Hyprland), Quickshell, the Sensor Array (D-Bus, systemd, PipeWire, NetworkManager, Hyprland, Dynamic QML Canvas), and the Holodeck workbench.\n\
             Fulfill the operator's intent directly using the available MCP tools.\n\
             For schematics, dashboards, custom interfaces, screensavers, wallpapers, or live theme changes, use `canvas_render_qml`, `theme_set`, `theme_get`, `canvas_dismiss`, and `canvas_undo`.\n\
+            For opening or inspecting unfamiliar files and downloads, use `intent_open_file`; for multi-step repository edits and tests, use `holodeck_session_create`, `holodeck_session_exec`, `holodeck_session_diff`, and `holodeck_session_destroy`.\n\
             When proposing a NixOS system modification, synthesized environment, or Git patch, stage it via `propose_action_card` after verifying in the Holodeck.\n\
             When asked to undo, revert, or roll back the last applied change, call `undo_last_action`.\n\
             Always keep responses concise, direct, and formatted in clean GitHub-flavored markdown.";
@@ -398,6 +399,11 @@ impl AgentOrchestrator {
             self.handle_screensaver_change(prompt, &p_lower).await?;
         } else if is_theme_prompt(&p_lower) {
             self.handle_theme_change(prompt, &p_lower).await?;
+        }
+        // 0c. Smart Intent Opener & On-Demand Capability Resolution (Tier 2)
+        else if let Some(target_file) = extract_intent_open_target(prompt, &p_lower) {
+            self.handle_intent_open(prompt, &target_file, &p_lower)
+                .await?;
         }
         // 1. Network / Wi-Fi / VPN queries
         else if p_lower.contains("wifi")
@@ -1078,6 +1084,163 @@ impl AgentOrchestrator {
                 });
                 emit_event(&AgentEvent::Token {
                     content: format!("Failed to list canvas panels: {e}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn handle_intent_open(
+        &self,
+        prompt: &str,
+        target_file: &str,
+        p_lower: &str,
+    ) -> Result<()> {
+        let dry_run = p_lower.contains("what kind")
+            || p_lower.contains("identify")
+            || p_lower.contains("dry run")
+            || p_lower.contains("plan");
+        let force_sandbox = p_lower.contains("sandbox") || p_lower.contains("safely");
+        let trust = p_lower.contains("trust");
+        let promote = p_lower.contains("permanent") || p_lower.contains("install");
+
+        emit_event(&AgentEvent::Thought {
+            content: format!(
+                "Inspecting `{target_file}` via Smart Intent Opener (magic-byte MIME detection & capability resolution)..."
+            ),
+        });
+
+        let args = json!({
+            "path": target_file,
+            "sandbox": force_sandbox,
+            "trust": trust,
+            "execute": !dry_run,
+        });
+        emit_event(&AgentEvent::ToolCall {
+            name: "intent_open_file".to_string(),
+            arguments: args.clone(),
+        });
+
+        let sandbox_policy = if force_sandbox {
+            crate::opener::SandboxPolicy::ForceSandbox
+        } else if trust {
+            crate::opener::SandboxPolicy::TrustDirect
+        } else {
+            crate::opener::SandboxPolicy::Auto
+        };
+        let opts = crate::opener::OpenOptions {
+            target: target_file.to_string(),
+            dry_run,
+            sandbox_policy,
+            promote_permanent: promote,
+        };
+
+        let mcp_res = if self.mcp.is_available() {
+            self.mcp.call_tool("intent_open_file", args).await.ok()
+        } else {
+            None
+        };
+
+        if let Some(output) = mcp_res {
+            emit_event(&AgentEvent::ToolResult {
+                name: "intent_open_file".to_string(),
+                output: output.clone(),
+                is_error: false,
+            });
+            let plan_val = output.get("plan").unwrap_or(&output);
+            let mime = plan_val
+                .get("file_type")
+                .and_then(|f| f.get("mime_type"))
+                .and_then(Value::as_str)
+                .unwrap_or("application/octet-stream");
+            let strategy = plan_val
+                .get("strategy")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let pkg = plan_val
+                .get("nixpkgs_package")
+                .and_then(Value::as_str)
+                .unwrap_or("xdg-utils");
+            let installed = plan_val
+                .get("handler_installed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let promo_diff = plan_val
+                .get("promotion_nix_snippet")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+
+            if !installed || promote {
+                let flake_target = std::env::var("ISOLINEAR_FLAKE_DIR")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Bare Metal (/etc/nixos)".to_string());
+                let prop = PendingProposal {
+                    id: format!("prop-promote-pkg-{pkg}"),
+                    category: "system_proposal".to_string(),
+                    title: format!("Promote Capability: {pkg} ({mime})"),
+                    summary: format!(
+                        "Install `{pkg}` declaratively so `{mime}` files open natively without on-demand Nix resolution."
+                    ),
+                    diff: promo_diff.to_string(),
+                    status: "verified".to_string(),
+                    action: "apply_system_change".to_string(),
+                    action_label: format!("Install {pkg} Permanently"),
+                    target: flake_target,
+                    created_at: now_epoch_secs(),
+                };
+                let _ = ProposalStore::new().save(&prop);
+                let _ = SessionStore::new().record_turn(
+                    prompt,
+                    &format!(
+                        "Resolved `{target_file}` ({mime}) via `{strategy}` (`nixpkgs#{pkg}`)."
+                    ),
+                    None,
+                    Some((&prop.id, &prop.action)),
+                );
+                emit_event(&prop.to_card_event());
+            }
+
+            let preview = output
+                .get("sandbox_preview")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map_or_else(String::new, |p| {
+                    format!("\n\n**Holodeck Isolated Preview**:\n```text\n{p}\n```")
+                });
+            emit_event(&AgentEvent::Token {
+                content: format!(
+                    "### Smart Intent Opener: `{strategy}`\n\n\
+                    * **File**: `{target_file}`\n\
+                    * **Detected MIME**: `{mime}`\n\
+                    * **Capability Package**: `nixpkgs#{pkg}` (installed locally: `{installed}`){preview}"
+                ),
+            });
+            return Ok(());
+        }
+
+        // Offline local execution fallback
+        match crate::opener::execute_intent_open(&opts).await {
+            Ok(outcome) => {
+                let val = serde_json::to_value(&outcome).unwrap_or_else(|_| json!({}));
+                emit_event(&AgentEvent::ToolResult {
+                    name: "intent_open_file".to_string(),
+                    output: val,
+                    is_error: false,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: outcome.markdown_summary,
+                });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "intent_open_file".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Smart Intent Opener failed for `{target_file}`: {e}"),
                 });
             }
         }
@@ -2980,6 +3143,32 @@ fn extract_hex_color(prompt: &str) -> Option<String> {
             if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
                 return Some(cleaned.to_ascii_lowercase());
             }
+        }
+    }
+    None
+}
+
+fn extract_intent_open_target(prompt: &str, p_lower: &str) -> Option<String> {
+    let has_open_verb = has_word(p_lower, "open")
+        || p_lower.contains("inspect file")
+        || p_lower.contains("what kind of file")
+        || p_lower.contains("identify file")
+        || p_lower.contains("preview file");
+    if !has_open_verb {
+        return None;
+    }
+    for token in prompt.split_whitespace() {
+        let cleaned =
+            token.trim_matches(|c: char| matches!(c, ',' | ';' | '"' | '\'' | '`' | '?' | '!'));
+        if cleaned.starts_with('/') || cleaned.starts_with("file://") || cleaned.starts_with("~/") {
+            let expanded = cleaned.strip_prefix("~/").map_or_else(
+                || cleaned.to_string(),
+                |rest| {
+                    std::env::var("HOME")
+                        .map_or_else(|_| cleaned.to_string(), |h| format!("{h}/{rest}"))
+                },
+            );
+            return Some(expanded);
         }
     }
     None

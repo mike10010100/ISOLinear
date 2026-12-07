@@ -10,10 +10,49 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tempfile::TempDir;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tracing::{debug, info};
 
 use crate::worktree::{EphemeralWorktree, GitWorktreeConfig};
+
+/// Default per-stream output cap (1 MiB) preventing runaway child stdout/stderr from exhausting RAM.
+pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 1_048_576;
+
+/// Resource containment caps enforced on a Holodeck sandbox execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceLimits {
+    /// Maximum bytes retained per stdout/stderr stream (default: 1 MiB).
+    pub max_output_bytes: usize,
+    /// Optional virtual memory / address-space limit in MiB (`ulimit -v`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_memory_mb: Option<u64>,
+    /// Optional CPU time limit in seconds (`ulimit -t`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cpu_secs: Option<u64>,
+    /// Optional max process/thread count limit (`ulimit -u`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_pids: Option<u64>,
+}
+
+impl Default for ResourceLimits {
+    fn default() -> Self {
+        Self {
+            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            max_memory_mb: None,
+            max_cpu_secs: None,
+            max_pids: None,
+        }
+    }
+}
+
+impl ResourceLimits {
+    /// Returns true if any kernel `ulimit` cap (`max_memory_mb`, `max_cpu_secs`, `max_pids`) is configured.
+    #[must_use]
+    pub const fn has_rlimits(&self) -> bool {
+        self.max_memory_mb.is_some() || self.max_cpu_secs.is_some() || self.max_pids.is_some()
+    }
+}
 
 /// Configuration parameters for launching an ephemeral sandbox.
 #[derive(Debug, Clone)]
@@ -36,6 +75,8 @@ pub struct SandboxConfig {
     pub command: Vec<String>,
     /// Maximum execution duration in seconds before terminating the sandbox (default: 120s).
     pub timeout_secs: u64,
+    /// Resource and output containment limits enforced on the sandbox process.
+    pub limits: ResourceLimits,
 }
 
 impl Default for SandboxConfig {
@@ -49,6 +90,7 @@ impl Default for SandboxConfig {
             rw_binds: Vec::new(),
             command: vec!["/bin/sh".to_string()],
             timeout_secs: 120,
+            limits: ResourceLimits::default(),
         }
     }
 }
@@ -58,12 +100,18 @@ impl Default for SandboxConfig {
 pub struct SandboxOutput {
     /// Process exit code (0 indicates success).
     pub exit_code: i32,
-    /// Standard output stream bytes decoded as UTF-8.
+    /// Standard output stream bytes decoded as UTF-8 (bounded by `max_output_bytes`).
     pub stdout: String,
-    /// Standard error stream bytes decoded as UTF-8.
+    /// Standard error stream bytes decoded as UTF-8 (bounded by `max_output_bytes`).
     pub stderr: String,
     /// Execution duration in milliseconds.
     pub duration_ms: u64,
+    /// Whether stdout exceeded `max_output_bytes` and was truncated.
+    #[serde(default)]
+    pub stdout_truncated: bool,
+    /// Whether stderr exceeded `max_output_bytes` and was truncated.
+    #[serde(default)]
+    pub stderr_truncated: bool,
     /// Git diff of changes made inside the ephemeral worktree, if enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_diff: Option<String>,
@@ -243,6 +291,7 @@ fn prepare_etc_dir() -> Result<TempDir> {
     Ok(etc_dir)
 }
 
+#[allow(clippy::too_many_lines)]
 fn configure_bwrap_cmd(
     bwrap: &Path,
     config: &SandboxConfig,
@@ -304,6 +353,7 @@ fn configure_bwrap_cmd(
         }
     }
 
+    cmd.args(["--bind", &workspace_path.to_string_lossy(), "/workspace"]);
     for (src, dest) in &config.ro_binds {
         cmd.args(["--ro-bind", &src.to_string_lossy(), &dest.to_string_lossy()]);
     }
@@ -311,7 +361,6 @@ fn configure_bwrap_cmd(
         cmd.args(["--bind", &src.to_string_lossy(), &dest.to_string_lossy()]);
     }
 
-    cmd.args(["--bind", &workspace_path.to_string_lossy(), "/workspace"]);
     cmd.args(["--chdir", "/workspace"]);
     cmd.args(["--die-with-parent"]);
     cmd.args(["--new-session"]);
@@ -342,13 +391,59 @@ fn configure_bwrap_cmd(
     }
 
     cmd.arg("--");
-    if config.command.is_empty() {
-        cmd.arg("/bin/sh");
+    let effective_cmd: Vec<String> = if config.command.is_empty() {
+        vec!["/bin/sh".to_string()]
     } else {
-        cmd.args(&config.command);
+        config.command.clone()
+    };
+
+    if config.limits.has_rlimits() {
+        let mut rlimit_clauses = Vec::new();
+        if let Some(mem_mb) = config.limits.max_memory_mb {
+            let kb = mem_mb.saturating_mul(1024);
+            rlimit_clauses.push(format!("ulimit -v {kb} 2>/dev/null || true"));
+        }
+        if let Some(cpu_secs) = config.limits.max_cpu_secs {
+            rlimit_clauses.push(format!("ulimit -t {cpu_secs} 2>/dev/null || true"));
+        }
+        if let Some(pids) = config.limits.max_pids {
+            rlimit_clauses.push(format!("ulimit -u {pids} 2>/dev/null || true"));
+        }
+        rlimit_clauses.push("exec \"$@\"".to_string());
+        cmd.args(["/bin/sh", "-c", &rlimit_clauses.join("; "), "--"]);
     }
+    cmd.args(&effective_cmd);
 
     cmd
+}
+
+/// Reads an async stream up to `max_bytes`, draining any excess so the child never stalls on a full pipe.
+async fn read_bounded_stream<R: AsyncRead + Unpin>(
+    mut reader: R,
+    max_bytes: usize,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut captured = Vec::with_capacity(max_bytes.min(65_536));
+    let mut buf = vec![0u8; 8192];
+    let mut truncated = false;
+
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        if captured.len() < max_bytes {
+            let remaining = max_bytes - captured.len();
+            let take = n.min(remaining);
+            captured.extend_from_slice(&buf[..take]);
+            if n > remaining {
+                truncated = true;
+            }
+        } else {
+            truncated = true;
+        }
+    }
+
+    Ok((captured, truncated))
 }
 
 /// Runs a command inside a hermetic Bubblewrap container.
@@ -414,7 +509,7 @@ pub async fn run_sandbox(mut config: SandboxConfig) -> Result<SandboxOutput> {
     debug!("Executing bwrap command: {:?}", cmd);
     let start_instant = Instant::now();
 
-    let child = cmd
+    let mut child = cmd
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -422,11 +517,37 @@ pub async fn run_sandbox(mut config: SandboxConfig) -> Result<SandboxOutput> {
             HolodeckError::SandboxExecution(format!("Failed to spawn sandbox process: {e}"))
         })?;
 
-    let timeout_duration = std::time::Duration::from_secs(config.timeout_secs);
-    let wait_res = tokio::time::timeout(timeout_duration, child.wait_with_output()).await;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let max_bytes = config.limits.max_output_bytes.max(1024);
 
-    let output = match wait_res {
-        Ok(Ok(out)) => out,
+    let timeout_duration = std::time::Duration::from_secs(config.timeout_secs);
+    let wait_fut = async {
+        let stdout_task = async {
+            if let Some(out) = stdout_pipe {
+                read_bounded_stream(out, max_bytes).await
+            } else {
+                Ok((Vec::new(), false))
+            }
+        };
+        let stderr_task = async {
+            if let Some(err) = stderr_pipe {
+                read_bounded_stream(err, max_bytes).await
+            } else {
+                Ok((Vec::new(), false))
+            }
+        };
+        let (status_res, out_res, err_res) = tokio::join!(child.wait(), stdout_task, stderr_task);
+        let status = status_res?;
+        let (out_bytes, out_trunc) = out_res?;
+        let (err_bytes, err_trunc) = err_res?;
+        std::io::Result::Ok((status, out_bytes, out_trunc, err_bytes, err_trunc))
+    };
+
+    let wait_res = tokio::time::timeout(timeout_duration, wait_fut).await;
+
+    let (status, out_bytes, stdout_truncated, err_bytes, stderr_truncated) = match wait_res {
+        Ok(Ok(tuple)) => tuple,
         Ok(Err(e)) => {
             if let Some(mut wt) = worktree_guard {
                 let _ = wt.cleanup().await;
@@ -436,6 +557,8 @@ pub async fn run_sandbox(mut config: SandboxConfig) -> Result<SandboxOutput> {
             )));
         }
         Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
             if let Some(mut wt) = worktree_guard {
                 let _ = wt.cleanup().await;
             }
@@ -455,15 +578,23 @@ pub async fn run_sandbox(mut config: SandboxConfig) -> Result<SandboxOutput> {
     let elapsed = Instant::now().saturating_duration_since(start_instant);
     let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
 
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    let exit_code = output.status.code().unwrap_or(-1);
+    let mut stdout = String::from_utf8_lossy(&out_bytes).to_string();
+    if stdout_truncated {
+        stdout.push_str("\n...[stdout truncated at resource limit]...");
+    }
+    let mut stderr = String::from_utf8_lossy(&err_bytes).to_string();
+    if stderr_truncated {
+        stderr.push_str("\n...[stderr truncated at resource limit]...");
+    }
+    let exit_code = status.code().unwrap_or(-1);
 
     Ok(SandboxOutput {
         exit_code,
         stdout,
         stderr,
         duration_ms,
+        stdout_truncated,
+        stderr_truncated,
         worktree_diff,
     })
 }

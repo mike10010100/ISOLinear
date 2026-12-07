@@ -5,7 +5,9 @@
 //! Bubblewrap (`bwrap`) containers without polluting the host environment.
 
 use crate::error::{HolodeckError, Result};
-use crate::sandbox::{run_sandbox, validate_workspace_path, SandboxConfig, SandboxOutput};
+use crate::sandbox::{
+    run_sandbox, validate_workspace_path, ResourceLimits, SandboxConfig, SandboxOutput,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,6 +37,12 @@ pub struct SynthConfig {
     pub network: bool,
     /// Maximum execution time in seconds before terminating the sandbox (default: `120`).
     pub timeout_secs: u64,
+    /// Optional Nixpkgs flake reference to pin `nix print-dev-env` synthesis (e.g. `nixpkgs` or `github:NixOS/nixpkgs/nixos-unstable`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flake_ref: Option<String>,
+    /// Resource and output containment limits enforced on the sandbox.
+    #[serde(default)]
+    pub limits: ResourceLimits,
 }
 
 impl Default for SynthConfig {
@@ -46,6 +54,8 @@ impl Default for SynthConfig {
             persist_shell_nix: false,
             network: false,
             timeout_secs: 120,
+            flake_ref: None,
+            limits: ResourceLimits::default(),
         }
     }
 }
@@ -57,6 +67,12 @@ pub struct SynthResult {
     pub packages: Vec<String>,
     /// Declarative `shell.nix` expression synthesized for the requested toolchain.
     pub shell_nix: String,
+    /// Reproducible flake-pinned `flake.nix` expression synthesized for the requested toolchain.
+    #[serde(default)]
+    pub flake_nix: String,
+    /// Resolution strategy used (`"nix_print_dev_env"`, `"nix_build"`, or `"local_store_cache"`).
+    #[serde(default)]
+    pub resolution_method: String,
     /// Resolved `/nix/store/.../bin` or system binary directories provisioned on `PATH`.
     pub resolved_paths: Vec<String>,
     /// Path where `shell.nix` was persisted on the host, if `persist_shell_nix` was enabled.
@@ -187,6 +203,121 @@ pub fn synthesize_shell_nix(packages: &[String]) -> Result<(Vec<String>, String)
     );
 
     Ok((normalized, shell_nix))
+}
+
+/// Validates a nixpkgs flake input reference used by flake-pinned synthesis.
+pub fn validate_nixpkgs_flake_ref(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return Err(HolodeckError::InvalidConfig(
+            "Flake reference must be 1..=256 characters".to_string(),
+        ));
+    }
+    if trimmed.starts_with('-')
+        || trimmed.contains('"')
+        || trimmed.contains('\'')
+        || trimmed.contains(';')
+        || trimmed.contains('$')
+        || trimmed.contains('`')
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+    {
+        return Err(HolodeckError::SecurityViolation(format!(
+            "Flake reference '{trimmed}' contains forbidden characters"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Synthesizes a reproducible flake-pinned `flake.nix` devShell for the requested packages.
+pub fn synthesize_flake_nix(packages: &[String], nixpkgs_ref: &str) -> Result<String> {
+    let safe_ref = validate_nixpkgs_flake_ref(nixpkgs_ref)?;
+    let (normalized, _) = synthesize_shell_nix(packages)?;
+    let pkg_lines = normalized
+        .iter()
+        .map(|p| format!("          {p}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let system = current_nix_system();
+
+    Ok(format!(
+        "# Synthesized by ISOLinear Holodeck Environment Engine\n\
+         {{\n\
+           description = \"ISOLinear ephemeral Holodeck devShell\";\n\
+           inputs.nixpkgs.url = \"{safe_ref}\";\n\
+           outputs = {{ self, nixpkgs }}: let\n\
+             pkgs = import nixpkgs {{ system = \"{system}\"; }};\n\
+           in {{\n\
+             devShells.\"{system}\".default = pkgs.mkShell {{\n\
+               name = \"isolinear-ephemeral-holodeck\";\n\
+               packages = with pkgs; [\n\
+         {pkg_lines}\n\
+               ];\n\
+             }};\n\
+           }};\n\
+         }}\n"
+    ))
+}
+
+fn current_nix_system() -> &'static str {
+    match (std::env::consts::ARCH, std::env::consts::OS) {
+        ("aarch64", "linux") => "aarch64-linux",
+        _ => "x86_64-linux",
+    }
+}
+
+/// Resolves package binary directories using real flake-pinned `nix print-dev-env --json`.
+async fn resolve_via_nix_print_dev_env(flake_nix: &str, network: bool) -> Option<Vec<String>> {
+    let nix_bin = crate::simulation::discover_nix().ok()?;
+    let staging = tempfile::Builder::new()
+        .prefix("holodeck-flake-")
+        .tempdir()
+        .ok()?;
+    std::fs::write(staging.path().join("flake.nix"), flake_nix).ok()?;
+
+    let target = format!("path:{}", staging.path().display());
+    let mut cmd = tokio::process::Command::new(&nix_bin);
+    cmd.args([
+        "--extra-experimental-features",
+        "nix-command flakes",
+        "print-dev-env",
+        "--json",
+        "--no-write-lock-file",
+    ]);
+    if !network {
+        cmd.arg("--offline");
+    }
+    cmd.arg(&target);
+
+    let output = tokio::time::timeout(std::time::Duration::from_secs(45), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let path_val = parsed
+        .get("variables")
+        .and_then(|v| v.get("PATH"))
+        .and_then(|p| p.get("value"))
+        .and_then(serde_json::Value::as_str)?;
+
+    let mut dirs = Vec::new();
+    for entry in std::env::split_paths(path_val) {
+        if entry.is_dir() && is_hermetic_store_or_system_bin_dir(&entry) {
+            let s = entry.to_string_lossy().to_string();
+            if !dirs.contains(&s) {
+                dirs.push(s);
+            }
+        }
+    }
+    if dirs.is_empty() {
+        None
+    } else {
+        Some(dirs)
+    }
 }
 
 /// Resolves `/nix/store/.../bin` or system binary directories that provide the requested packages.
@@ -349,13 +480,45 @@ async fn resolve_missing_via_nix_build(packages: &[String], resolved: &mut Vec<S
     }
 }
 
-/// Synthesizes a declarative `shell.nix` environment and executes the requested command
-/// inside an isolated Bubblewrap (`bwrap`) container.
+/// Synthesizes a declarative `shell.nix` and flake-pinned `flake.nix` environment and executes
+/// the requested command inside an isolated Bubblewrap (`bwrap`) container.
 pub async fn run_synthesized_sandbox(config: SynthConfig) -> Result<SynthResult> {
     let (normalized_packages, shell_nix) = synthesize_shell_nix(&config.packages)?;
-    let mut resolved_paths = resolve_package_bin_dirs(&normalized_packages);
+    let nixpkgs_ref = config
+        .flake_ref
+        .clone()
+        .or_else(|| std::env::var("ISOLINEAR_NIXPKGS_REF").ok())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "nixpkgs".to_string());
+    let flake_nix = synthesize_flake_nix(&normalized_packages, &nixpkgs_ref)?;
+
+    // 1. Try real flake-pinned `nix print-dev-env --json` resolution first when requested or online
+    let mut resolution_method = "local_store_cache".to_string();
+    let mut resolved_paths = if config.network || config.flake_ref.is_some() {
+        resolve_via_nix_print_dev_env(&flake_nix, config.network)
+            .await
+            .map_or_else(Vec::new, |dev_env_dirs| {
+                resolution_method = "nix_print_dev_env".to_string();
+                dev_env_dirs
+            })
+    } else {
+        Vec::new()
+    };
+
+    // 2. Supplement from hermetic local Nix store / system PATH cache
+    for dir in resolve_package_bin_dirs(&normalized_packages) {
+        if !resolved_paths.contains(&dir) {
+            resolved_paths.push(dir);
+        }
+    }
+
+    // 3. If still missing packages and network is enabled, resolve via `nix build`
     if config.network {
+        let before = resolved_paths.len();
         resolve_missing_via_nix_build(&normalized_packages, &mut resolved_paths).await;
+        if resolved_paths.len() > before && resolution_method == "local_store_cache" {
+            resolution_method = "nix_build".to_string();
+        }
     }
 
     // Prepare workspace or temporary staging directory for shell.nix
@@ -389,6 +552,7 @@ pub async fn run_synthesized_sandbox(config: SynthConfig) -> Result<SynthResult>
     info!(
         packages = ?normalized_packages,
         resolved_count = resolved_paths.len(),
+        method = %resolution_method,
         persist = config.persist_shell_nix,
         "Executing synthesized Holodeck environment"
     );
@@ -403,6 +567,7 @@ pub async fn run_synthesized_sandbox(config: SynthConfig) -> Result<SynthResult>
         rw_binds: Vec::new(),
         command,
         timeout_secs: config.timeout_secs,
+        limits: config.limits,
     };
 
     let sandbox_output = run_sandbox(sandbox_cfg).await?;
@@ -410,6 +575,8 @@ pub async fn run_synthesized_sandbox(config: SynthConfig) -> Result<SynthResult>
     Ok(SynthResult {
         packages: normalized_packages,
         shell_nix,
+        flake_nix,
+        resolution_method,
         resolved_paths,
         persisted_path,
         sandbox_output,

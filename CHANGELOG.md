@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-07
+
+### Added
+
+- **Phase 3: Smart Intent Opener & On-Demand Capability Engine (`pkgs/isolinear-core`, `pkgs/agent-bridge`, `home/modules/desktop/opener.nix`)**:
+  - **Magic-Byte & Extension MIME Resolver (`isolinear-core::opener`)**: Added pure-Rust `detect_file_type`, `normalize_file_uri` (with `%XX` XDG URI decoding), `is_untrusted_download_path`, and `resolve_open_plan` mapping documents (`.docx`, `.odt`, `.xlsx`, `.pdf`, `.epub`), 3D models (`.stl`, `.obj`), packet captures (`.pcap`/`.pcapng`), SQLite databases, media, archives, and source code to installed native apps or binary-cached `nixpkgs#<pkg>` packages while blocking protected credential paths.
+  - **Standalone `isolinear-open` Binary & `isolinear-agent open` CLI (`pkgs/agent-bridge`)**: Added `execute_intent_open` supporting `--dry-run`, automatic Bubblewrap Holodeck preview isolation for untrusted `~/Downloads` and `/tmp` payloads, direct native/`nix run` launch for trusted files, and `--promote` to stage a reversible NixOS declarative promotion proposal in `ProposalStore`.
+  - **XDG MIME Handler Registration (`home/modules/desktop/opener.nix`)**: Registered `isolinear-open.desktop` and `xdg.mimeApps.defaultApplications` in Home Manager so double-clicking unfamiliar or downloaded files routes directly through the Ship's Computer.
+- **Holodeck Workbench Upgrades (`pkgs/holodeck`)**:
+  - **Resource Containment & Bounded Output Streaming (`sandbox.rs`)**: Added `ResourceLimits` (`max_output_bytes`, `max_memory_mb`, `max_cpu_secs`, `max_pids`), replaced unbounded `wait_with_output()` with concurrent bounded async stream readers (`stdout_truncated`/`stderr_truncated`), and enforced guest `ulimit` caps in pure safe Rust.
+  - **Flake-Pinned Nix Synthesis (`synth.rs`)**: Added `synthesize_flake_nix`, `validate_nixpkgs_flake_ref`, and real `nix print-dev-env --json` resolution (`flake_ref`, `resolution_method`, `flake_nix`) with hermetic offline store cache fallback.
+  - **Stateful Multi-Step Worktree Sessions (`session.rs`)**: Added `WorktreeSessionManager` enabling persistent detached Git worktrees across multiple sandboxed turns (`create_session`, `exec_in_session`, `diff_session`, `list_sessions`, `destroy_session`).
+- **5 New Phase 3 MCP Tools (`pkgs/sensor-array`, 38 MCP Tools Total)**:
+  - Registered `holodeck_session_create`, `holodeck_session_exec`, `holodeck_session_diff`, `holodeck_session_destroy`, and `intent_open_file`, and extended `holodeck_exec`/`holodeck_synthesize` schemas with resource limit and `flake_ref` parameters.
+
 ## [0.8.0] - 2026-12-07
 
 ### Added

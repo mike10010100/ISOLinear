@@ -95,13 +95,13 @@ Each phase is built, verified with `real-testing` and full Nix/Rust CI gates, an
 * [x] **Live Theme, Wallpaper & Screensaver Engine**:
   * Decoupled live visual tokens (`~/.config/isolinear/theme.json`, 5 presets, 4 GPU-accelerated wallpaper styles, 4 screensaver templates, live Hyprland border/rounding/gaps/blur IPC sync) with 6 new MCP tools (`canvas_render_qml`, `canvas_list_panels`, `canvas_dismiss`, `canvas_undo`, `theme_get`, `theme_set` — 33 total) and instant rollback via *"Computer, undo that"*.
 
-### Phase 3: Smart Intent Opener & On-Demand Capability Engine
-* **Smart XDG MIME Handler (`isolinear-open`)**:
-  * Intercept unknown or intent-routed files (`.docx`, `.stl`, `.pcap`, etc.) and resolve capabilities automatically: native app → binary-cached `nix run` (optionally sandboxed in `bwrap` for untrusted downloads) → offer promotion to permanent config.
-* **Real Holodeck Upgrades**:
-  * Replace `/nix/store` filename scanning in `holodeck::synth` with real flake-pinned `nix print-dev-env` / `nix shell` synthesis.
-  * Add resource containment to `holodeck` (cgroup/rlimit CPU, memory, PID caps, and bounded stdout/stderr streaming).
-  * Support persistent multi-step worktree sessions (create → exec N times → inspect diff → teardown).
+### Phase 3: Smart Intent Opener & On-Demand Capability Engine *(Completed in `v0.9.0`)*
+* [x] **Smart XDG MIME Handler (`isolinear-open`)**:
+  * Implemented pure-Rust magic-byte/extension MIME detection & capability resolution (`isolinear-core::opener`), standalone `isolinear-open` binary & `isolinear-agent open` CLI, Home Manager XDG `.desktop`/`mimeApps` registration (`home/modules/desktop/opener.nix`), and `intent_open_file` MCP tool resolving native apps → binary-cached `nix run` → isolated Holodeck preview for untrusted `~/Downloads` payloads → reversible permanent promotion via `ProposalStore`.
+* [x] **Real Holodeck Upgrades**:
+  * Added flake-pinned `nix print-dev-env --json` resolution and `flake.nix` generation (`holodeck::synth`).
+  * Added `ResourceLimits` (`ulimit` memory/CPU/PID caps) and concurrent bounded stdout/stderr streaming (`stdout_truncated`/`stderr_truncated`) in `holodeck::sandbox`.
+  * Implemented persistent multi-step worktree sessions (`WorktreeSessionManager`) exposed via 4 new MCP tools (`holodeck_session_create`, `holodeck_session_exec`, `holodeck_session_diff`, `holodeck_session_destroy` — 38 MCP tools total).
 
 ### Phase 4: General-Purpose Ship's Computer Core & Self-Modifying OS
 * **Real Multi-Turn Agent Core**:

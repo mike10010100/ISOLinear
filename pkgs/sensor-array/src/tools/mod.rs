@@ -28,6 +28,7 @@ pub struct ToolRegistry {
     canvas: CanvasManager,
     hyprland: HyprlandClient,
     media: MediaClient,
+    holodeck_sessions: Arc<holodeck::WorktreeSessionManager>,
     timeline: Arc<TimelineStore>,
 }
 
@@ -46,6 +47,7 @@ impl ToolRegistry {
         let canvas = CanvasManager::new();
         let hyprland = HyprlandClient::new();
         let media = MediaClient::new(session_conn);
+        let holodeck_sessions = Arc::new(holodeck::WorktreeSessionManager::new());
         let timeline = Arc::new(TimelineStore::open_default()?);
 
         Ok(Self {
@@ -59,6 +61,7 @@ impl ToolRegistry {
             canvas,
             hyprland,
             media,
+            holodeck_sessions,
             timeline,
         })
     }
@@ -132,6 +135,11 @@ impl ToolRegistry {
             "holodeck_exec" => self.handle_holodeck_exec(args.clone()).await,
             "holodeck_synthesize" => self.handle_holodeck_synthesize(args.clone()).await,
             "holodeck_test_vm" => self.handle_holodeck_test_vm(args.clone()).await,
+            "holodeck_session_create" => self.handle_holodeck_session_create(args.clone()).await,
+            "holodeck_session_exec" => self.handle_holodeck_session_exec(args.clone()).await,
+            "holodeck_session_diff" => self.handle_holodeck_session_diff(args.clone()).await,
+            "holodeck_session_destroy" => self.handle_holodeck_session_destroy(args.clone()).await,
+            "intent_open_file" => self.handle_intent_open_file(args.clone()).await,
             "timeline_query" => self.handle_timeline_query(args.clone()).await,
             "timeline_record_event" => self.handle_timeline_record(args.clone()).await,
             unknown => Err(SensorError::InvalidRequest(format!(
@@ -675,6 +683,8 @@ impl ToolRegistry {
             }
         }
 
+        let limits = parse_resource_limits(&args);
+
         let sandbox_cfg = holodeck::SandboxConfig {
             workspace,
             worktree,
@@ -684,6 +694,7 @@ impl ToolRegistry {
             rw_binds: profile_rw_binds,
             command: command_args,
             timeout_secs,
+            limits,
         };
 
         match holodeck::run_sandbox(sandbox_cfg).await {
@@ -771,6 +782,11 @@ impl ToolRegistry {
             .and_then(Value::as_u64)
             .unwrap_or(120);
 
+        let flake_ref = args
+            .get("flake_ref")
+            .and_then(Value::as_str)
+            .map(String::from);
+
         let synth_cfg = holodeck::SynthConfig {
             packages,
             command,
@@ -778,6 +794,8 @@ impl ToolRegistry {
             persist_shell_nix,
             network,
             timeout_secs,
+            flake_ref,
+            limits: parse_resource_limits(&args),
         };
 
         match holodeck::run_synthesized_sandbox(synth_cfg).await {
@@ -824,6 +842,219 @@ impl ToolRegistry {
                 "Holodeck test-vm failed: {e}"
             ))),
         }
+    }
+
+    async fn handle_holodeck_session_create(&self, args: Value) -> Result<CallToolResult> {
+        let repo_str = args
+            .get("repo_path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing 'repo_path' argument".to_string())
+            })?;
+        let repo_path = validate_workspace_path_str(repo_str)?;
+        let commit_ish = args
+            .get("commit_ish")
+            .and_then(Value::as_str)
+            .map(String::from);
+
+        let info = self
+            .holodeck_sessions
+            .create_session(repo_path, commit_ish)
+            .await
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &info,
+        )?))
+    }
+
+    async fn handle_holodeck_session_exec(&self, args: Value) -> Result<CallToolResult> {
+        let session_id = args
+            .get("session_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing 'session_id' argument".to_string())
+            })?;
+        let cmd_values = args
+            .get("command")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing 'command' array argument".to_string())
+            })?;
+        let mut command = Vec::with_capacity(cmd_values.len());
+        for v in cmd_values {
+            let s = v.as_str().ok_or_else(|| {
+                SensorError::InvalidRequest(format!("Command argument must be a string, got: {v}"))
+            })?;
+            command.push(s.to_string());
+        }
+        if command.is_empty() {
+            return Err(SensorError::InvalidRequest(
+                "Command array cannot be empty".to_string(),
+            ));
+        }
+
+        let network = args
+            .get("network")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let timeout_secs = args
+            .get("timeout_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(120);
+        let mut env = std::collections::HashMap::new();
+        if let Some(env_obj) = args.get("env").and_then(Value::as_object) {
+            for (k, v) in env_obj {
+                holodeck::sandbox::validate_env_key(k)
+                    .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+                if let Some(val_str) = v.as_str() {
+                    env.insert(k.clone(), val_str.to_string());
+                }
+            }
+        }
+
+        let out = self
+            .holodeck_sessions
+            .exec_in_session(
+                session_id,
+                command,
+                network,
+                env,
+                timeout_secs,
+                parse_resource_limits(&args),
+            )
+            .await
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+
+        let json_str = serde_json::to_string_pretty(&out)?;
+        if out.exit_code == 0 {
+            Ok(CallToolResult::success(json_str))
+        } else {
+            Ok(CallToolResult::error(json_str))
+        }
+    }
+
+    async fn handle_holodeck_session_diff(&self, args: Value) -> Result<CallToolResult> {
+        let session_id = args
+            .get("session_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing 'session_id' argument".to_string())
+            })?;
+        let diff = self
+            .holodeck_sessions
+            .diff_session(session_id)
+            .await
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+        let res = json!({
+            "session_id": session_id,
+            "has_changes": diff.is_some(),
+            "diff": diff.unwrap_or_default(),
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
+    }
+
+    async fn handle_holodeck_session_destroy(&self, args: Value) -> Result<CallToolResult> {
+        let session_id = args
+            .get("session_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing 'session_id' argument".to_string())
+            })?;
+        let res = self
+            .holodeck_sessions
+            .destroy_session(session_id)
+            .await
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
+    }
+
+    async fn handle_intent_open_file(&self, args: Value) -> Result<CallToolResult> {
+        let target = args
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'path' argument".to_string()))?;
+        let force_sandbox = args
+            .get("sandbox")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let trust = args.get("trust").and_then(Value::as_bool).unwrap_or(false);
+        let execute = args
+            .get("execute")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let plan = isolinear_core::opener::resolve_open_plan(target, force_sandbox, trust)
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+
+        let mut sandbox_preview: Option<String> = None;
+        let mut executed = false;
+
+        if execute {
+            if plan.strategy.starts_with("holodeck_sandboxed") {
+                let host_file = std::path::PathBuf::from(&plan.resolved_path);
+                let safe_name: String = host_file
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("payload")
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                let sandbox_cfg = holodeck::SandboxConfig {
+                    workspace: None,
+                    worktree: None,
+                    network: false,
+                    env: std::collections::HashMap::new(),
+                    ro_binds: vec![(
+                        host_file,
+                        std::path::PathBuf::from(format!("/workspace/{safe_name}")),
+                    )],
+                    rw_binds: Vec::new(),
+                    command: plan.sandbox_inspect_command.clone(),
+                    timeout_secs: 30,
+                    limits: holodeck::ResourceLimits {
+                        max_output_bytes: 65_536,
+                        max_memory_mb: Some(512),
+                        max_cpu_secs: Some(15),
+                        max_pids: Some(64),
+                    },
+                };
+                if let Ok(out) = holodeck::run_sandbox(sandbox_cfg).await {
+                    executed = true;
+                    let text = if out.stdout.trim().is_empty() {
+                        out.stderr.trim().to_string()
+                    } else {
+                        out.stdout.trim().to_string()
+                    };
+                    if !text.is_empty() {
+                        sandbox_preview = Some(text);
+                    }
+                }
+            } else if let Some((bin, cmd_args)) = plan.launch_command.split_first() {
+                if tokio::process::Command::new(bin)
+                    .args(cmd_args)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .is_ok()
+                {
+                    executed = true;
+                }
+            }
+        }
+
+        let res = json!({
+            "plan": plan,
+            "executed": executed,
+            "sandbox_preview": sandbox_preview,
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
     }
 
     async fn handle_timeline_query(&self, args: Value) -> Result<CallToolResult> {
@@ -946,7 +1177,24 @@ pub fn is_audit_worthy_tool(name: &str) -> bool {
             | "holodeck_exec"
             | "holodeck_synthesize"
             | "holodeck_test_vm"
+            | "holodeck_session_create"
+            | "holodeck_session_exec"
+            | "holodeck_session_destroy"
+            | "intent_open_file"
     )
+}
+
+fn parse_resource_limits(args: &Value) -> holodeck::ResourceLimits {
+    holodeck::ResourceLimits {
+        max_output_bytes: args
+            .get("max_output_bytes")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(holodeck::DEFAULT_MAX_OUTPUT_BYTES),
+        max_memory_mb: args.get("max_memory_mb").and_then(Value::as_u64),
+        max_cpu_secs: args.get("max_cpu_secs").and_then(Value::as_u64),
+        max_pids: args.get("max_pids").and_then(Value::as_u64),
+    }
 }
 
 /// Validates whether a systemd unit may be restarted via MCP `systemd_restart_unit`.
@@ -1560,6 +1808,22 @@ fn holodeck_tools() -> Vec<Tool> {
                         "type": "integer",
                         "description": "Maximum execution duration in seconds (default: 120 or profile timeout)"
                     },
+                    "max_memory_mb": {
+                        "type": "integer",
+                        "description": "Optional virtual memory cap in MiB (ulimit -v)"
+                    },
+                    "max_cpu_secs": {
+                        "type": "integer",
+                        "description": "Optional CPU time cap in seconds (ulimit -t)"
+                    },
+                    "max_pids": {
+                        "type": "integer",
+                        "description": "Optional max process count cap (ulimit -u)"
+                    },
+                    "max_output_bytes": {
+                        "type": "integer",
+                        "description": "Maximum captured bytes per stdout/stderr stream (default: 1048576)"
+                    },
                     "env": {
                         "type": "object",
                         "description": "Optional environment variables to inject into the sandbox"
@@ -1599,6 +1863,10 @@ fn holodeck_tools() -> Vec<Tool> {
                     "timeout_secs": {
                         "type": "integer",
                         "description": "Maximum execution duration in seconds (default: 120)"
+                    },
+                    "flake_ref": {
+                        "type": "string",
+                        "description": "Optional nixpkgs flake input reference for flake-pinned nix print-dev-env resolution"
                     }
                 }
             }),
@@ -1618,6 +1886,104 @@ fn holodeck_tools() -> Vec<Tool> {
                     "timeout_secs": {
                         "type": "integer",
                         "description": "Maximum seconds to wait for boot completion (default: 60)"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "holodeck_session_create".to_string(),
+            description: "Allocate a stateful multi-step detached Git worktree session so commands and edits persist across turns without touching the host repo.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["repo_path"],
+                "properties": {
+                    "repo_path": {
+                        "type": "string",
+                        "description": "Validated host Git repository path"
+                    },
+                    "commit_ish": {
+                        "type": "string",
+                        "description": "Optional commit, branch, or tag reference to checkout (default: 'HEAD')"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "holodeck_session_exec".to_string(),
+            description: "Execute a Bubblewrap-sandboxed command inside an active stateful Holodeck worktree session.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["session_id", "command"],
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "description": "Active worktree session identifier returned by holodeck_session_create"
+                    },
+                    "command": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Command and arguments to execute inside the session worktree"
+                    },
+                    "network": { "type": "boolean" },
+                    "timeout_secs": { "type": "integer" },
+                    "max_memory_mb": { "type": "integer" },
+                    "max_cpu_secs": { "type": "integer" },
+                    "max_pids": { "type": "integer" },
+                    "max_output_bytes": { "type": "integer" },
+                    "env": { "type": "object" }
+                }
+            }),
+        },
+        Tool {
+            name: "holodeck_session_diff".to_string(),
+            description: "Inspect the cumulative unified git diff of an active stateful Holodeck worktree session without destroying it.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["session_id"],
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "description": "Active worktree session identifier"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "holodeck_session_destroy".to_string(),
+            description: "Capture the final unified diff and cleanly remove a stateful Holodeck worktree session.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["session_id"],
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "description": "Active worktree session identifier"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "intent_open_file".to_string(),
+            description: "Detect a file's MIME type via magic bytes, resolve native or binary-cached nixpkgs#<pkg> capability, optionally sandbox-preview untrusted downloads in Holodeck, and return a declarative Nix promotion snippet.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute user file path or file:// URI to inspect or open"
+                    },
+                    "sandbox": {
+                        "type": "boolean",
+                        "description": "Force Bubblewrap Holodeck sandbox isolation (default: auto-enabled for ~/Downloads and /tmp)"
+                    },
+                    "trust": {
+                        "type": "boolean",
+                        "description": "Explicitly trust an untrusted download path to open outside Holodeck"
+                    },
+                    "execute": {
+                        "type": "boolean",
+                        "description": "When true, execute the sandbox preview or launch the resolved handler (default: false dry-run plan)"
                     }
                 }
             }),
@@ -1726,6 +2092,8 @@ fn tool_category(name: &str) -> &'static str {
         "hyprland"
     } else if name.starts_with("holodeck") {
         "holodeck"
+    } else if name.starts_with("intent_") {
+        "opener"
     } else if name.starts_with("timeline") {
         "timeline"
     } else {

@@ -809,3 +809,55 @@ async fn test_phase2_dynamic_canvas_screensaver_and_unified_undo_over_mcp(
     server_handle.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn test_phase3_isolinear_open_binary_and_promotion_staging(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let opener_bin = env!("CARGO_BIN_EXE_isolinear-open");
+    let tmp = tempfile::tempdir()?;
+    let proposal_dir = tmp.path().join("proposals");
+    let downloads = tmp.path().join("Downloads");
+    std::fs::create_dir_all(&downloads)?;
+
+    // Create a mock OOXML .docx (ZIP magic bytes) with a space in the filename
+    let docx = downloads.join("Mission Briefing.docx");
+    std::fs::write(&docx, b"PK\x03\x04mock-docx-stream")?;
+    let uri = format!("file://{}", docx.to_string_lossy().replace(' ', "%20"));
+
+    let out = tokio::process::Command::new(opener_bin)
+        .args([&uri, "--dry-run", "--promote", "--json"])
+        .env("ISOLINEAR_PROPOSAL_DIR", &proposal_dir)
+        .output()
+        .await?;
+    assert!(
+        out.status.success(),
+        "isolinear-open failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(parsed["executed"], false);
+    assert_eq!(
+        parsed["plan"]["file_type"]["mime_type"],
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    assert_eq!(parsed["plan"]["nixpkgs_package"], "libreoffice");
+    assert_eq!(parsed["plan"]["untrusted_download"], true);
+    assert_eq!(
+        parsed["promoted_proposal_id"],
+        "prop-promote-pkg-libreoffice"
+    );
+
+    // Verify proposal was genuinely persisted in ProposalStore
+    let store = ProposalStore::with_dir(&proposal_dir);
+    let staged = store.load("prop-promote-pkg-libreoffice");
+    assert!(staged.is_some());
+
+    // Blocked credential path must exit non-zero
+    let denied = tokio::process::Command::new(opener_bin)
+        .args(["/etc/passwd", "--dry-run"])
+        .output()
+        .await?;
+    assert!(!denied.status.success());
+
+    Ok(())
+}

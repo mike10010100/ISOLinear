@@ -147,6 +147,31 @@ enum Commands {
     Theme,
     /// Dismisses the active Dynamic QML Canvas overlay via `sensor-array`.
     CanvasDismiss,
+    /// Smart Intent Opener: detect MIME type, isolate untrusted downloads, or launch on-demand Nix capability.
+    Open {
+        /// Target file path or `file://` URI.
+        target: String,
+
+        /// Return the resolved capability plan without launching any handler or sandbox.
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Force Holodeck Bubblewrap isolation even for trusted directories.
+        #[arg(long)]
+        sandbox: bool,
+
+        /// Explicitly trust an untrusted download path to launch outside Holodeck.
+        #[arg(long, conflicts_with = "sandbox")]
+        trust: bool,
+
+        /// Stage a reversible NixOS promotion proposal to install the resolved package permanently.
+        #[arg(long)]
+        promote: bool,
+
+        /// Output structured JSON instead of markdown.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn safe_println(s: &str) {
@@ -518,6 +543,41 @@ async fn main() -> Result<()> {
         Commands::CanvasDismiss => {
             let _ = mcp.call_tool("canvas_dismiss", serde_json::json!({})).await;
             safe_println(r#"{"dismissed":true}"#);
+        }
+        Commands::Open {
+            target,
+            dry_run,
+            sandbox,
+            trust,
+            promote,
+            json,
+        } => {
+            let sandbox_policy = if sandbox {
+                agent_bridge::SandboxPolicy::ForceSandbox
+            } else if trust {
+                agent_bridge::SandboxPolicy::TrustDirect
+            } else {
+                agent_bridge::SandboxPolicy::Auto
+            };
+            let opts = agent_bridge::OpenOptions {
+                target,
+                dry_run,
+                sandbox_policy,
+                promote_permanent: promote,
+            };
+            match agent_bridge::execute_intent_open(&opts).await {
+                Ok(outcome) => {
+                    if json {
+                        safe_println(&serde_json::to_string_pretty(&outcome)?);
+                    } else {
+                        safe_println(&outcome.markdown_summary);
+                    }
+                }
+                Err(e) => {
+                    safe_eprintln(&format!("Smart Intent Opener failed: {e}"));
+                    std::process::exit(1);
+                }
+            }
         }
     }
 
