@@ -314,7 +314,9 @@ Item {{
 import QtQuick.Layouts
 
 Item {{
+    id: sysPanel
     anchors.fill: parent
+    property var liveTelemetry: ({{}})
 
     ColumnLayout {{
         anchors.fill: parent
@@ -341,8 +343,13 @@ Item {{
                 color: "#12151f"; border.color: "{accent}"; border.width: 1
                 Column {{
                     anchors.centerIn: parent; spacing: 4
-                    Text {{ anchors.horizontalCenter: parent.horizontalCenter; text: "NETWORK CONDUIT"; font.family: "JetBrains Mono"; font.pixelSize: 10; color: "#8b949e" }}
-                    Text {{ anchors.horizontalCenter: parent.horizontalCenter; text: typeof root !== "undefined" ? (root.telNetIface + " · " + root.telNetIp) : "NOMINAL"; font.family: "JetBrains Mono"; font.pixelSize: 12; font.bold: true; color: "#e6edf3" }}
+                    Text {{ anchors.horizontalCenter: parent.horizontalCenter; text: "CPU & THERMALS"; font.family: "JetBrains Mono"; font.pixelSize: 10; color: "#8b949e" }}
+                    Text {{
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: (sysPanel.liveTelemetry.cpuLoad !== undefined ? ("LOAD " + Number(sysPanel.liveTelemetry.cpuLoad).toFixed(2)) : "LOAD --")
+                            + (sysPanel.liveTelemetry.maxTempC > 0 ? (" · " + Math.round(sysPanel.liveTelemetry.maxTempC) + "°C") : "")
+                        font.family: "JetBrains Mono"; font.pixelSize: 12; font.bold: true; color: "#e6edf3"
+                    }}
                 }}
             }}
 
@@ -351,8 +358,14 @@ Item {{
                 color: "#12151f"; border.color: "#2ea043"; border.width: 1
                 Column {{
                     anchors.centerIn: parent; spacing: 4
-                    Text {{ anchors.horizontalCenter: parent.horizontalCenter; text: "POWER CORE"; font.family: "JetBrains Mono"; font.pixelSize: 10; color: "#8b949e" }}
-                    Text {{ anchors.horizontalCenter: parent.horizontalCenter; text: typeof root !== "undefined" ? (root.telAcOnline ? "AC LINE ONLINE" : (Math.round(root.telBattery) + "% BATTERY")) : "ONLINE"; font.family: "JetBrains Mono"; font.pixelSize: 12; font.bold: true; color: "#2ea043" }}
+                    Text {{ anchors.horizontalCenter: parent.horizontalCenter; text: "MEMORY & POWER"; font.family: "JetBrains Mono"; font.pixelSize: 10; color: "#8b949e" }}
+                    Text {{
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: (sysPanel.liveTelemetry.memTotalMb > 0 ? (Math.round(sysPanel.liveTelemetry.memUsedPct) + "% RAM") : "RAM --")
+                            + " · "
+                            + (sysPanel.liveTelemetry.acOnline !== false ? "AC ONLINE" : (Math.round(sysPanel.liveTelemetry.battery || 0) + "% BAT"))
+                        font.family: "JetBrains Mono"; font.pixelSize: 12; font.bold: true; color: "#2ea043"
+                    }}
                 }}
             }}
 
@@ -361,18 +374,26 @@ Item {{
                 color: "#12151f"; border.color: "#a371f7"; border.width: 1
                 Column {{
                     anchors.centerIn: parent; spacing: 4
-                    Text {{ anchors.horizontalCenter: parent.horizontalCenter; text: "AUDIO & DISPLAY"; font.family: "JetBrains Mono"; font.pixelSize: 10; color: "#8b949e" }}
-                    Text {{ anchors.horizontalCenter: parent.horizontalCenter; text: typeof root !== "undefined" ? ((root.telAudioMuted ? "MUTED" : ("VOL " + Math.round(root.telAudioVol * 100) + "%")) + (root.telBrightness >= 0 ? (" · BRI " + Math.round(root.telBrightness) + "%") : "")) : "NOMINAL"; font.family: "JetBrains Mono"; font.pixelSize: 12; font.bold: true; color: "#e6edf3" }}
+                    Text {{ anchors.horizontalCenter: parent.horizontalCenter; text: "NETWORK CONDUIT"; font.family: "JetBrains Mono"; font.pixelSize: 10; color: "#8b949e" }}
+                    Text {{
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: (sysPanel.liveTelemetry.netIface || "lo") + " · " + (sysPanel.liveTelemetry.netIp || "127.0.0.1")
+                        font.family: "JetBrains Mono"; font.pixelSize: 12; font.bold: true; color: "#e6edf3"
+                    }}
                 }}
             }}
 
             Rectangle {{
                 Layout.fillWidth: true; Layout.fillHeight: true; radius: 8
-                color: "#12151f"; border.color: typeof root !== "undefined" && root.telAlertLevel === "yellow" ? "#f5a623" : "{accent}"; border.width: 1
+                color: "#12151f"; border.color: (sysPanel.liveTelemetry.alertLevel === "yellow") ? "#f5a623" : "{accent}"; border.width: 1
                 Column {{
                     anchors.centerIn: parent; spacing: 4
                     Text {{ anchors.horizontalCenter: parent.horizontalCenter; text: "SHIP POSTURE"; font.family: "JetBrains Mono"; font.pixelSize: 10; color: "#8b949e" }}
-                    Text {{ anchors.horizontalCenter: parent.horizontalCenter; text: typeof root !== "undefined" ? ("WS " + root.telWorkspace + " · " + root.telAlertLevel.toUpperCase()) : "NOMINAL"; font.family: "JetBrains Mono"; font.pixelSize: 12; font.bold: true; color: "{accent}" }}
+                    Text {{
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: "WS " + (sysPanel.liveTelemetry.workspace || 1) + " · " + String(sysPanel.liveTelemetry.alertLevel || "nominal").toUpperCase()
+                        font.family: "JetBrains Mono"; font.pixelSize: 12; font.bold: true; color: "{accent}"
+                    }}
                 }}
             }}
         }}

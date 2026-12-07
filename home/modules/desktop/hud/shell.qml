@@ -35,9 +35,84 @@ ShellRoot {
     property real telBrightness: -1.0
     property int telBtConnected: 0
     property int telWorkspace: 1
+    property real telCpuLoad: 0.0
+    property real telMemUsedPct: 0.0
+    property int telMemUsedMb: 0
+    property int telMemTotalMb: 0
+    property real telMaxTempC: -1.0
+    property int telUptimeSecs: 0
     property string telAlertLevel: "nominal"
     property string telAlertSummary: ""
     property var telFailedUnits: []
+
+    // Reactive live telemetry snapshot injected into loaded Dynamic QML Canvas panels & screensavers
+    property var liveTelemetry: ({
+        netState: "nominal",
+        netIp: "127.0.0.1",
+        netIface: "lo",
+        battery: 100.0,
+        acOnline: true,
+        audioVol: 0.75,
+        audioMuted: false,
+        brightness: -1.0,
+        btConnected: 0,
+        workspace: 1,
+        cpuLoad: 0.0,
+        memUsedPct: 0.0,
+        memUsedMb: 0,
+        memTotalMb: 0,
+        maxTempC: -1.0,
+        uptimeSecs: 0,
+        alertLevel: "nominal",
+        alertSummary: "",
+        failedUnits: [],
+        clockTime: "",
+        themeAccent: "#00e5ff",
+        themeBg: "#0a0b10",
+        themeSurface: "#12151f",
+        themeText: "#e6edf3",
+        themeMuted: "#8b949e"
+    })
+
+    function rebuildLiveTelemetry(): void {
+        root.liveTelemetry = {
+            netState: root.telNetState,
+            netIp: root.telNetIp,
+            netIface: root.telNetIface,
+            battery: root.telBattery,
+            acOnline: root.telAcOnline,
+            audioVol: root.telAudioVol,
+            audioMuted: root.telAudioMuted,
+            brightness: root.telBrightness,
+            btConnected: root.telBtConnected,
+            workspace: root.telWorkspace,
+            cpuLoad: root.telCpuLoad,
+            memUsedPct: root.telMemUsedPct,
+            memUsedMb: root.telMemUsedMb,
+            memTotalMb: root.telMemTotalMb,
+            maxTempC: root.telMaxTempC,
+            uptimeSecs: root.telUptimeSecs,
+            alertLevel: root.telAlertLevel,
+            alertSummary: root.telAlertSummary,
+            failedUnits: root.telFailedUnits,
+            clockTime: root.clockTime,
+            themeAccent: root.themeAccent.toString(),
+            themeBg: root.themeBg.toString(),
+            themeSurface: root.themeSurface.toString(),
+            themeText: root.themeText.toString(),
+            themeMuted: root.themeMuted.toString()
+        };
+        root.syncCanvasTelemetry();
+    }
+
+    function syncCanvasTelemetry(): void {
+        if (dynamicCanvasLoader.item && ("liveTelemetry" in dynamicCanvasLoader.item)) {
+            dynamicCanvasLoader.item.liveTelemetry = root.liveTelemetry;
+        }
+        if (screensaverLoader.item && ("liveTelemetry" in screensaverLoader.item)) {
+            screensaverLoader.item.liveTelemetry = root.liveTelemetry;
+        }
+    }
 
     // Live Theme State (reloaded from ~/.config/isolinear/theme.json)
     property bool themeInitialized: false
@@ -80,6 +155,11 @@ ShellRoot {
             telemetryProc.running = true;
         }
 
+        function openHud(): void {
+            root.hudOpen = true;
+            telemetryProc.running = true;
+        }
+
         function hide(): void {
             root.hudOpen = false;
         }
@@ -105,7 +185,10 @@ ShellRoot {
         function reloadCanvas(qmlPath: string, title: string, rev: string): void {
             root.canvasLoadError = "";
             root.canvasTitle = title && title.length > 0 ? title : "DYNAMIC CANVAS";
-            root.canvasQmlUrl = "file://" + qmlPath + "?v=" + (rev || Date.now());
+            // Reset source first and load clean `file://` URL (no `?v=` query string on file URLs)
+            // so Qt6 QQmlTypeLoader cleanly instantiates the staged revision directory.
+            root.canvasQmlUrl = "";
+            root.canvasQmlUrl = "file://" + qmlPath;
             root.canvasOpen = true;
         }
 
@@ -172,11 +255,12 @@ ShellRoot {
                         }
                         if (!root.themeInitialized && payload.canvas.active_panel && payload.canvas.active_panel.qml_path) {
                             root.canvasTitle = payload.canvas.active_panel.title || "DYNAMIC CANVAS";
-                            root.canvasQmlUrl = "file://" + payload.canvas.active_panel.qml_path + "?v=" + (payload.canvas.active_panel.revision || 1);
+                            root.canvasQmlUrl = "file://" + payload.canvas.active_panel.qml_path;
                             root.canvasOpen = true;
                         }
                     }
                     root.themeInitialized = true;
+                    root.rebuildLiveTelemetry();
                     backdropCanvas.requestPaint();
                 } catch (e) {
                     // Ignore transient theme parse error
@@ -248,11 +332,32 @@ ShellRoot {
                     if (data.active_workspace !== null && data.active_workspace !== undefined) {
                         root.telWorkspace = data.active_workspace;
                     }
+                    if (data.cpu_load_1m !== null && data.cpu_load_1m !== undefined) {
+                        root.telCpuLoad = data.cpu_load_1m;
+                    }
+                    if (data.mem_used_percent !== null && data.mem_used_percent !== undefined) {
+                        root.telMemUsedPct = data.mem_used_percent;
+                    }
+                    if (data.mem_used_mb !== null && data.mem_used_mb !== undefined) {
+                        root.telMemUsedMb = data.mem_used_mb;
+                    }
+                    if (data.mem_total_mb !== null && data.mem_total_mb !== undefined) {
+                        root.telMemTotalMb = data.mem_total_mb;
+                    }
+                    if (data.max_temp_c !== null && data.max_temp_c !== undefined) {
+                        root.telMaxTempC = data.max_temp_c;
+                    } else {
+                        root.telMaxTempC = -1.0;
+                    }
+                    if (data.uptime_secs !== null && data.uptime_secs !== undefined) {
+                        root.telUptimeSecs = data.uptime_secs;
+                    }
                     if (data.alert_level) {
                         root.telAlertLevel = data.alert_level;
                     }
                     root.telAlertSummary = data.alert_summary || "";
                     root.telFailedUnits = data.failed_units || [];
+                    root.rebuildLiveTelemetry();
                 } catch (e) {
                     // Ignore transient parse error
                 }
@@ -1288,6 +1393,7 @@ ShellRoot {
                                 root.canvasLoadError = "Failed to load dynamic QML component (" + root.canvasQmlUrl + ")";
                             } else if (status === Loader.Ready) {
                                 root.canvasLoadError = "";
+                                root.syncCanvasTelemetry();
                             }
                         }
                     }
@@ -1332,8 +1438,13 @@ ShellRoot {
                 id: screensaverLoader
                 anchors.fill: parent
                 source: (root.screensaverOpen && root.screensaverUrl.length > 0)
-                    ? (root.screensaverUrl + "?v=" + root.screensaverRev)
+                    ? root.screensaverUrl
                     : ""
+                onStatusChanged: {
+                    if (status === Loader.Ready) {
+                        root.syncCanvasTelemetry();
+                    }
+                }
             }
 
             MouseArea {

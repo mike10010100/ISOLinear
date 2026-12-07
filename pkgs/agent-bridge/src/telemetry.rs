@@ -33,6 +33,24 @@ pub struct HudTelemetry {
     pub bluetooth_connected: u32,
     /// Active Hyprland workspace ID.
     pub active_workspace: Option<i64>,
+    /// 1-minute CPU load average from `/proc/loadavg`.
+    #[serde(default)]
+    pub cpu_load_1m: Option<f64>,
+    /// Physical memory usage percentage (`0.0..=100.0`).
+    #[serde(default)]
+    pub mem_used_percent: Option<f64>,
+    /// Physical memory currently used in MiB.
+    #[serde(default)]
+    pub mem_used_mb: Option<u64>,
+    /// Total physical memory in MiB.
+    #[serde(default)]
+    pub mem_total_mb: Option<u64>,
+    /// Highest kernel thermal reading in degrees Celsius, if available.
+    #[serde(default)]
+    pub max_temp_c: Option<f64>,
+    /// System uptime in seconds.
+    #[serde(default)]
+    pub uptime_secs: Option<u64>,
     /// Ambient ship alert posture ("nominal" | "yellow").
     pub alert_level: String,
     /// Currently failed systemd units requiring operator attention.
@@ -124,6 +142,12 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
     let mut brightness_percentage = None;
     let mut bluetooth_connected: u32 = 0;
     let mut active_workspace = None;
+    let mut cpu_load_1m = None;
+    let mut mem_used_percent = None;
+    let mut mem_used_mb = None;
+    let mut mem_total_mb = None;
+    let mut max_temp_c = None;
+    let mut uptime_secs = None;
 
     // Reuse a single persistent Unix socket connection & MCP handshake across all telemetry calls
     let Ok(mut session) = mcp.connect().await else {
@@ -138,6 +162,12 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
             brightness_percentage,
             bluetooth_connected,
             active_workspace,
+            cpu_load_1m,
+            mem_used_percent,
+            mem_used_mb,
+            mem_total_mb,
+            max_temp_c,
+            uptime_secs,
             alert_level: "nominal".to_string(),
             failed_units: Vec::new(),
             alert_summary: None,
@@ -234,6 +264,29 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
             if let Some(ws) = active {
                 active_workspace = ws.get("id").and_then(Value::as_i64);
             }
+        }
+    }
+
+    // 4b. Query pure-Rust system health (CPU load, RAM, thermals, uptime) for live QML schematics
+    if let Ok(health) = session
+        .call_tool("system_get_health", serde_json::json!({}))
+        .await
+    {
+        uptime_secs = health.get("uptime_secs").and_then(Value::as_u64);
+        cpu_load_1m = health
+            .get("load_average")
+            .and_then(|l| l.get("one_min"))
+            .and_then(Value::as_f64);
+        if let Some(mem) = health.get("memory") {
+            mem_used_percent = mem.get("used_percent").and_then(Value::as_f64);
+            mem_used_mb = mem.get("used_mb").and_then(Value::as_u64);
+            mem_total_mb = mem.get("total_mb").and_then(Value::as_u64);
+        }
+        if let Some(thermals) = health.get("thermals").and_then(Value::as_array) {
+            max_temp_c = thermals
+                .iter()
+                .filter_map(|t| t.get("temp_celsius").and_then(Value::as_f64))
+                .reduce(f64::max);
         }
     }
 
@@ -336,6 +389,12 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
         brightness_percentage,
         bluetooth_connected,
         active_workspace,
+        cpu_load_1m,
+        mem_used_percent,
+        mem_used_mb,
+        mem_total_mb,
+        max_temp_c,
+        uptime_secs,
         alert_level,
         failed_units,
         alert_summary,

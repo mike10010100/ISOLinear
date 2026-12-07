@@ -139,6 +139,7 @@ impl WorktreeSessionManager {
             workspace: Some(worktree_path),
             worktree: None,
             network,
+            allow_wayland: false,
             env,
             ro_binds: Vec::new(),
             rw_binds: Vec::new(),

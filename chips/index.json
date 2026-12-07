@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "registry": "isolinear-official",
+  "chips": [
+    {
+      "id": "warp-core-monitor",
+      "name": "Warp Core Monitor",
+      "version": "1.0.0",
+      "kind": "qml_panel",
+      "description": "Live animated Warp Core M/ARA-IV harmonic schematic and telemetry panel for the ISOLinear Dynamic QML Canvas.",
+      "author": "isolinear-core",
+      "tags": ["schematic", "warp-core", "telemetry", "lcars", "qml"],
+      "source": "github:mike10010100/ISOLinear#warp-core-monitor",
+      "integrity": "sha256:9c84aa4bab6cbb122b1e9834f8017b4e6bba7866bfdc0caad5f3185dc2f99b75"
+    },
+    {
+      "id": "deep-space-screensaver",
+      "name": "Deep Space Orbital Chronometer",
+      "version": "1.0.0",
+      "kind": "screensaver",
+      "description": "Minimal dark drifting starfield screensaver with a subtle cyan orbital chronometer for Quickshell.",
+      "author": "isolinear-core",
+      "tags": ["screensaver", "starfield", "clock", "minimal", "cyan"],
+      "source": "github:mike10010100/ISOLinear#deep-space-screensaver",
+      "integrity": "sha256:ac2d58b20f0cea87684d59c9fd6e5e59f5553121ff78bc27212f784fe02cc39e"
+    },
+    {
+      "id": "media-studio-module",
+      "name": "Media & Audio Studio Adaptive Module",
+      "version": "1.0.0",
+      "kind": "adaptive_module",
+      "description": "Declarative NixOS adaptive module adding OBS Studio, FFmpeg, Audacity, and MPV for media creation and playback.",
+      "author": "isolinear-core",
+      "tags": ["media", "audio", "video", "studio", "nixos", "adaptive"],
+      "source": "github:mike10010100/ISOLinear#media-studio-module",
+      "integrity": "sha256:b94dafe8cbc783f38f7031752d42fbcc3f4c04f36830f68d7448084e55c1776f"
+    }
+  ]
+}

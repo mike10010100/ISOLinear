@@ -7,4 +7,4 @@ description = "Live animated Warp Core M/ARA-IV harmonic schematic and telemetry
 author = "isolinear-core"
 entrypoint = "panel.qml"
 tags = ["schematic", "warp-core", "telemetry", "lcars", "qml"]
-integrity = "sha256:dfcde578c99077da992c7762a30252c9fe562087c6cf124a97a0cd8061cf1012"
+integrity = "sha256:9c84aa4bab6cbb122b1e9834f8017b4e6bba7866bfdc0caad5f3185dc2f99b75"

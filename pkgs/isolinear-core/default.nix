@@ -1,14 +1,17 @@
 {
   lib,
   rustPlatform,
+  git,
 }:
 
 rustPlatform.buildRustPackage {
   pname = "isolinear-core";
-  version = "1.0.0";
+  version = "1.1.0";
 
   src = lib.cleanSource ../..;
   buildAndTestSubdir = "pkgs/isolinear-core";
+
+  nativeCheckInputs = [ git ];
 
   cargoLock = {
     lockFile = ../../Cargo.lock;

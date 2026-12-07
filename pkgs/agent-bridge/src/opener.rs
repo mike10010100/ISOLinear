@@ -109,12 +109,52 @@ pub async fn execute_intent_open(opts: &OpenOptions) -> Result<OpenExecutionOutc
     if plan.strategy.starts_with("holodeck_sandboxed") {
         let host_file = PathBuf::from(&plan.resolved_path);
         let safe_name = sanitize_sandbox_filename(&host_file);
-        let sandbox_dest = PathBuf::from(format!("/workspace/{safe_name}"));
+        let sandbox_dest_str = format!("/workspace/{safe_name}");
+        let sandbox_dest = PathBuf::from(&sandbox_dest_str);
+
+        // In a live Wayland desktop session, launch installed GUI viewers inside an isolated
+        // Wayland-forwarded Holodeck sandbox (zero network, zero credentials, read-only single file).
+        if has_live_wayland_socket() && !plan.terminal_ui && plan.handler_installed {
+            let gui_cfg = holodeck::SandboxConfig {
+                workspace: None,
+                worktree: None,
+                network: false,
+                allow_wayland: true,
+                env: std::collections::HashMap::new(),
+                ro_binds: vec![(host_file.clone(), sandbox_dest.clone())],
+                rw_binds: Vec::new(),
+                command: vec![plan.handler_binary.clone(), sandbox_dest_str],
+                timeout_secs: 3600,
+                limits: holodeck::ResourceLimits::default(),
+            };
+            if let Ok(pid) = holodeck::spawn_sandbox_detached(gui_cfg) {
+                let note = format!(
+                    "Opened `{safe_name}` via `{}` inside Wayland-isolated Holodeck (pid {pid}, offline, no host credentials).",
+                    plan.handler_binary
+                );
+                notify_desktop_best_effort("ISOLinear Holodeck", &note);
+                let markdown_summary = format_summary(
+                    &plan,
+                    "holodeck_wayland_gui",
+                    Some(&note),
+                    promoted_proposal_id.as_deref(),
+                );
+                return Ok(OpenExecutionOutcome {
+                    plan,
+                    executed: true,
+                    execution_mode: "holodeck_wayland_gui".to_string(),
+                    sandbox_preview: Some(note),
+                    promoted_proposal_id,
+                    markdown_summary,
+                });
+            }
+        }
 
         let sandbox_cfg = holodeck::SandboxConfig {
             workspace: None,
             worktree: None,
             network: false,
+            allow_wayland: false,
             env: std::collections::HashMap::new(),
             ro_binds: vec![(host_file, sandbox_dest)],
             rw_binds: Vec::new(),
@@ -142,6 +182,18 @@ pub async fn execute_intent_open(opts: &OpenOptions) -> Result<OpenExecutionOutc
         } else {
             Some(preview)
         };
+        if has_live_wayland_socket() {
+            let body = promoted_proposal_id.as_ref().map_or_else(
+                || format!("Sandboxed preview ready for `{safe_name}` (use --trust to open directly)."),
+                |pid| {
+                    format!(
+                        "Sandboxed preview ready for `{safe_name}`. Promotion `{pid}` staged — say \"Computer, engage\" to install `{}` permanently.",
+                        plan.nixpkgs_package
+                    )
+                },
+            );
+            notify_desktop_best_effort("ISOLinear Intent Opener", &body);
+        }
         let markdown_summary = format_summary(
             &plan,
             "holodeck_sandbox",
@@ -189,6 +241,29 @@ pub async fn execute_intent_open(opts: &OpenOptions) -> Result<OpenExecutionOutc
         promoted_proposal_id,
         markdown_summary,
     })
+}
+
+fn has_live_wayland_socket() -> bool {
+    let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") else {
+        return false;
+    };
+    let Ok(display) = std::env::var("WAYLAND_DISPLAY") else {
+        return false;
+    };
+    let display = display.trim();
+    if display.is_empty() || display.contains('/') || display.contains("..") {
+        return false;
+    }
+    PathBuf::from(runtime_dir).join(display).exists()
+}
+
+fn notify_desktop_best_effort(summary: &str, body: &str) {
+    let _ = std::process::Command::new("notify-send")
+        .args(["-a", "ISOLinear", summary, body])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 fn sanitize_sandbox_filename(path: &Path) -> String {

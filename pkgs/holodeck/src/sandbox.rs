@@ -65,6 +65,9 @@ pub struct SandboxConfig {
     pub worktree: Option<GitWorktreeConfig>,
     /// Whether to enable outbound network connectivity (default: false, offline).
     pub network: bool,
+    /// Whether to forward only the host Wayland compositor socket and `/dev/dri` into the
+    /// sandbox so untrusted GUI viewers can render windows without accessing host credentials.
+    pub allow_wayland: bool,
     /// Additional environment variables explicitly exposed to the sandbox.
     pub env: HashMap<String, String>,
     /// Additional read-only directory binds `(host_source, sandbox_dest)`.
@@ -85,6 +88,7 @@ impl Default for SandboxConfig {
             workspace: None,
             worktree: None,
             network: false,
+            allow_wayland: false,
             env: HashMap::new(),
             ro_binds: Vec::new(),
             rw_binds: Vec::new(),
@@ -340,6 +344,14 @@ fn configure_bwrap_cmd(
         &etc_dir.join("group").to_string_lossy(),
         "/etc/group",
     ]);
+    let machine_id_path = etc_dir.join("machine-id");
+    if machine_id_path.is_file() {
+        cmd.args([
+            "--ro-bind",
+            &machine_id_path.to_string_lossy(),
+            "/etc/machine-id",
+        ]);
+    }
 
     if config.network {
         if Path::new("/etc/resolv.conf").exists() {
@@ -388,6 +400,10 @@ fn configure_bwrap_cmd(
 
     for (k, v) in &config.env {
         cmd.args(["--setenv", k, v]);
+    }
+
+    if config.allow_wayland {
+        configure_wayland_binds(&mut cmd);
     }
 
     cmd.arg("--");
@@ -597,4 +613,105 @@ pub async fn run_sandbox(mut config: SandboxConfig) -> Result<SandboxOutput> {
         stderr_truncated,
         worktree_diff,
     })
+}
+
+/// Validates and binds ONLY the active Wayland compositor socket + `/dev/dri` + fontconfig
+/// into a Bubblewrap command (never mounting the whole `XDG_RUNTIME_DIR` or host credentials).
+fn configure_wayland_binds(cmd: &mut Command) {
+    let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") else {
+        return;
+    };
+    let Ok(display) = std::env::var("WAYLAND_DISPLAY") else {
+        return;
+    };
+    let display = display.trim();
+    if display.is_empty()
+        || display.contains('/')
+        || display.contains("..")
+        || display.contains('\0')
+    {
+        return;
+    }
+    let host_sock = PathBuf::from(&runtime_dir).join(display);
+    if !host_sock.exists() {
+        return;
+    }
+    let guest_runtime = "/run/user/1000";
+    let guest_sock = format!("{guest_runtime}/{display}");
+    cmd.args(["--dir", guest_runtime]);
+    cmd.args(["--bind", &host_sock.to_string_lossy(), &guest_sock]);
+    if Path::new("/dev/dri").exists() {
+        cmd.args(["--dev-bind", "/dev/dri", "/dev/dri"]);
+    }
+    if Path::new("/etc/fonts").exists() {
+        cmd.args(["--ro-bind", "/etc/fonts", "/etc/fonts"]);
+    }
+    cmd.args(["--setenv", "XDG_RUNTIME_DIR", guest_runtime]);
+    cmd.args(["--setenv", "WAYLAND_DISPLAY", display]);
+    cmd.args(["--setenv", "QT_QPA_PLATFORM", "wayland"]);
+    cmd.args(["--setenv", "GDK_BACKEND", "wayland"]);
+    cmd.args(["--setenv", "MOZ_ENABLE_WAYLAND", "1"]);
+    cmd.args(["--setenv", "NIXOS_OZONE_WL", "1"]);
+}
+
+/// Spawns a detached Bubblewrap sandbox (ideal for Wayland-forwarded GUI viewers launched by
+/// `isolinear-open`), returning the spawned child PID immediately without waiting for exit.
+pub fn spawn_sandbox_detached(mut config: SandboxConfig) -> Result<u32> {
+    if config.command.is_empty() {
+        return Err(HolodeckError::InvalidConfig(
+            "Sandbox command cannot be empty".to_string(),
+        ));
+    }
+    for k in config.env.keys() {
+        validate_env_key(k)?;
+    }
+
+    let mut read_only_binds = Vec::with_capacity(config.ro_binds.len());
+    for (src, dest) in &config.ro_binds {
+        let valid_src = validate_bind_mount(src, dest)?;
+        read_only_binds.push((valid_src, dest.clone()));
+    }
+    config.ro_binds = read_only_binds;
+
+    let mut writable_binds = Vec::with_capacity(config.rw_binds.len());
+    for (src, dest) in &config.rw_binds {
+        let valid_src = validate_bind_mount(src, dest)?;
+        writable_binds.push((valid_src, dest.clone()));
+    }
+    config.rw_binds = writable_binds;
+
+    let bwrap = discover_bwrap()?;
+    let runtime_root = std::env::var_os("XDG_RUNTIME_DIR")
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join("isolinear-holodeck-detached");
+    let etc_dir = runtime_root.join("etc");
+    let ws_dir = if let Some(ws) = config.workspace.clone() {
+        validate_workspace_path(&ws)?
+    } else {
+        runtime_root.join("workspace")
+    };
+    std::fs::create_dir_all(&etc_dir)?;
+    std::fs::create_dir_all(&ws_dir)?;
+    std::fs::write(
+        etc_dir.join("passwd"),
+        "root:x:0:0:root:/root:/bin/sh\nholodeck:x:1000:1000:Holodeck User:/workspace:/bin/sh\n",
+    )?;
+    std::fs::write(etc_dir.join("group"), "root:x:0:\nholodeck:x:1000:\n")?;
+    std::fs::write(
+        etc_dir.join("machine-id"),
+        "00000000000000000000000000000000\n",
+    )?;
+
+    let mut cmd = configure_bwrap_cmd(&bwrap, &config, &ws_dir, &etc_dir);
+    // Detached GUI windows should outlive the short-lived `isolinear-open` launcher process.
+    cmd.kill_on_drop(false);
+    let child = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            HolodeckError::SandboxExecution(format!("Failed to spawn detached sandbox: {e}"))
+        })?;
+    Ok(child.id().unwrap_or(0))
 }

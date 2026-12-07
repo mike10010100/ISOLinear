@@ -61,6 +61,7 @@ in
         pkgs.coreutils
         pkgs.git
         pkgs.hyprlock
+        pkgs.quickshell
         pkgs.systemd
         pkgs.wireplumber
         pkgs.wl-clipboard

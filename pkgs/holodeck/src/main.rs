@@ -254,6 +254,7 @@ async fn main() -> Result<()> {
                 workspace: args.workspace,
                 worktree: worktree_cfg,
                 network,
+                allow_wayland: false,
                 env: env_map,
                 ro_binds: Vec::new(),
                 rw_binds: profile_rw_binds,

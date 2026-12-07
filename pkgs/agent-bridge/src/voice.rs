@@ -138,7 +138,7 @@ impl Drop for FileCleanupGuard<'_> {
 async fn notify_hud_listening(listening: bool) {
     let arg = if listening { "true" } else { "false" };
     let _ = Command::new("quickshell")
-        .args(["ipc", "call", "hud", "setListening", arg])
+        .args(["ipc", "--any-display", "call", "hud", "setListening", arg])
         .output()
         .await;
 }
@@ -253,7 +253,7 @@ pub async fn trigger_voice_command(config: &VoiceConfig) -> Result<()> {
     };
 
     let hud_status = Command::new("quickshell")
-        .args(["ipc", "call", "hud", "submit", &message])
+        .args(["ipc", "--any-display", "call", "hud", "submit", &message])
         .output()
         .await;
 

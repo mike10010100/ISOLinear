@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-07
+
+### Added
+
+- **Wayland-Sandboxed GUI Smart Intent Opener (`pkgs/holodeck`, `pkgs/agent-bridge`, `pkgs/isolinear-core`)**:
+  - Added `SandboxConfig.allow_wayland` and `holodeck::spawn_sandbox_detached` in `pkgs/holodeck/src/sandbox.rs` to forward ONLY the single active `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY` socket, `/dev/dri`, `/etc/fonts`, and a synthetic `/etc/machine-id` into offline `--unshare-all` Bubblewrap containers (blocking network, host credentials, and other runtime sockets).
+  - Upgraded `isolinear-open` (`pkgs/agent-bridge/src/opener.rs`) to open untrusted GUI downloads (e.g. HTML/PDF/documents) inside a real native Wayland Bubblewrap window (`execution_mode: "holodeck_wayland_gui"`) and emit desktop notification toasts with permanent-promotion hints.
+- **Live Reactive Telemetry Bridge into Dynamic QML Canvas (`pkgs/agent-bridge`, `pkgs/sensor-array`, `home/modules/desktop/hud/shell.qml`, `chips/warp-core-monitor/`)**:
+  - Extended `isolinear-agent telemetry` (`HudTelemetry`) with live `system_get_health` metrics (`cpu_load_1m`, `mem_used_percent`, `mem_used_mb`, `mem_total_mb`, `max_temp_c`, `uptime_secs`).
+  - Added reactive `liveTelemetry` injection in `shell.qml` into both `dynamicCanvasLoader` and `screensaverLoader`, and upgraded `system_schematic` and the `warp-core-monitor` starter chip to render real live host CPU load, RAM usage, thermals, and network telemetry.
+- **Idle Screensaver & Live Theme-Aware Lockscreen (`home/modules/desktop/hyprlock.nix`, `pkgs/sensor-array/src/canvas/mod.rs`)**:
+  - Wired a 180-second `hypridle` listener to activate/dismiss the live Quickshell screensaver automatically on idle.
+  - Synced `~/.config/isolinear/hyprlock-theme.conf` live from `CanvasManager::set_theme` and `canvas_undo` so `hyprlock` dynamically inherits the active ISOLinear theme palette.
+- **Remote Git/GitHub Chip Install & Registry Index (`pkgs/isolinear-core/src/chips.rs`, `pkgs/agent-bridge/src/bin/isolinear-chip.rs`, `chips/index.json`)**:
+  - Added `parse_remote_chip_ref` and `ChipManager::install_remote_chip` supporting `github:<owner>/<repo>[/<subpath>][#<chip>]`, `https://...`, and `git+file://...` with isolated shallow staging, payload validation, and SHA-256 verification.
+  - Added `ChipRegistryIndex` / `chips/index.json` and `--index-url` / `ISOLINEAR_CHIP_INDEX_URL` remote registry search in `isolinear-chip`.
+
+### Fixed
+
+- **Live Quickshell Hot-Reload & Qt6 Cache-Busting (`modules/sensor-array/default.nix`, `pkgs/sensor-array/src/canvas/mod.rs`, `home/modules/desktop/`)**:
+  - Added `pkgs.quickshell` to `systemd.user.services.sensor-array.path` (previously missing from the systemd service `PATH`, causing silent `ENOENT` on live canvas/theme/screensaver reload IPC) and switched Quickshell IPC calls to `quickshell ipc --any-display call hud ...` plus an `openHud()` alias avoiding CLI11's `show` subcommand collision.
+  - Staged live QML panels and screensavers into fresh revision subdirectories (`live/panel_<rev>/Panel.qml`, `live/saver_<rev>/Screensaver.qml`) with clean `file://` URLs so Qt6's `QQmlTypeLoader` directory cache never rejects consecutive hot-loaded panels with `File name case mismatch`, and ensured `"Computer, undo that"` closes active screensaver previews cleanly.
+- **Self-Modifying NixOS Module Staging & Host Detection (`pkgs/agent-bridge/src/proposal.rs`)**:
+  - Added `format_adaptive_nix_module` so full NixOS modules (`{ pkgs, ... }: { ... }`) are written verbatim without double-wrapping while bare attribute snippets are wrapped with `{ pkgs, ... }:`, defaulted staged modules into auto-imported `modules/adaptive/`, automatically staged/unstaged them with `git add` / `git rm --cached`, and added `resolve_flake_host_target` (`#pi4` on Raspberry Pi 4, `#workstation` on x86_64, or `$ISOLINEAR_FLAKE_HOST`).
+- **Real KVM Boot Verification in `holodeck test-vm` (`pkgs/holodeck/src/simulation.rs`)**:
+  - Removed duplicate `-nographic -serial stdio` flags in `spawn_vm` that conflicted with NixOS's `-nographic` VM runner, added `strip_ansi_escapes` so ANSI-colored systemd target & failure lines match reliably on serial consoles, and raised the configurable VM build timeout (`ISOLINEAR_VM_BUILD_TIMEOUT_SECS`, default `900s`).
+
 ## [1.0.0] - 2026-12-07
 
 ### Added

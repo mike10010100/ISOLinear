@@ -41,6 +41,9 @@ pub struct OpenPlan {
     pub handler_binary: String,
     /// Whether `handler_binary` is currently present on the host `PATH`.
     pub handler_installed: bool,
+    /// Whether the preferred handler is a terminal UI app (`nvim`, `hexyl`, `7z`) rather than GUI.
+    #[serde(default)]
+    pub terminal_ui: bool,
     /// Binary-cached Nixpkgs package attribute that provides this capability.
     pub nixpkgs_package: String,
     /// Resolved host or `nix run` launch command (`argv`).
@@ -524,6 +527,7 @@ pub fn resolve_open_plan(
         strategy,
         handler_binary,
         handler_installed,
+        terminal_ui: spec.terminal_ui,
         nixpkgs_package: pkg.to_string(),
         launch_command,
         sandbox_inspect_command,

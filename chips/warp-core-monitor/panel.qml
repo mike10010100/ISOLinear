@@ -1,8 +1,9 @@
 import QtQuick
 import QtQuick.Layouts
 
-// ISOLinear Starter Chip: Warp Core Harmonic Telemetry Monitor
-// Pure declarative QtQuick panel hot-loaded into the Dynamic Canvas.
+// ISOLinear Starter Chip: Warp Core Live Harmonic Telemetry Monitor
+// Pure declarative QtQuick panel hot-loaded into the Dynamic Canvas and bound
+// reactively to `liveTelemetry` injected by the ISOLinear Quickshell host.
 Rectangle {
     id: warpRoot
     implicitWidth: 680
@@ -12,11 +13,15 @@ Rectangle {
     border.color: "#1c2a3a"
     border.width: 1
 
+    property var liveTelemetry: ({})
     property real pulsePhase: 0.0
-    property color accent: "#00e5ff"
+    property color accent: (liveTelemetry && liveTelemetry.themeAccent) ? liveTelemetry.themeAccent : "#00e5ff"
     property color amber: "#f5a623"
     property color textPrimary: "#e6edf3"
     property color textMuted: "#8b949e"
+
+    property string statusLabel: (liveTelemetry && liveTelemetry.alertLevel === "yellow") ? "YELLOW ALERT" : "NOMINAL"
+    property color statusColor: (liveTelemetry && liveTelemetry.alertLevel === "yellow") ? "#f5a623" : "#3fb950"
 
     NumberAnimation on pulsePhase {
         from: 0.0
@@ -34,7 +39,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             Text {
-                text: "WARP CORE SCHEMATIC // M/ARA-IV"
+                text: "WARP CORE SCHEMATIC // LIVE SHIP TELEMETRY"
                 color: warpRoot.accent
                 font.family: "JetBrains Mono"
                 font.pixelSize: 15
@@ -42,15 +47,15 @@ Rectangle {
             }
             Item { Layout.fillWidth: true }
             Rectangle {
-                width: 112
+                width: 124
                 height: 24
                 radius: 12
-                color: "#0e2b24"
-                border.color: "#3fb950"
+                color: (warpRoot.statusLabel === "NOMINAL") ? "#0e2b24" : "#36250b"
+                border.color: warpRoot.statusColor
                 Text {
                     anchors.centerIn: parent
-                    text: "NOMINAL"
-                    color: "#3fb950"
+                    text: warpRoot.statusLabel
+                    color: warpRoot.statusColor
                     font.family: "JetBrains Mono"
                     font.pixelSize: 11
                     font.bold: true
@@ -94,7 +99,7 @@ Rectangle {
                 }
             }
 
-            // Telemetry Matrix
+            // Live Reactive Telemetry Matrix
             GridLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -102,47 +107,130 @@ Rectangle {
                 columnSpacing: 14
                 rowSpacing: 14
 
-                Repeater {
-                    model: [
-                        { label: "DILITHIUM MATRIX", val: "99.4%", note: "Recrystallization active" },
-                        { label: "INTERMIX RATIO", val: "1 : 1", note: "Matter / Antimatter locked" },
-                        { label: "PLASMA CONDUITS", val: "4,280 K", note: "Thermal variance < 0.2%" },
-                        { label: "CONTAINMENT FIELD", val: "99.98%", note: "Magnetic seals nominal" }
-                    ]
-                    delegate: Rectangle {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        radius: 8
-                        color: "#101726"
-                        border.color: "#1e2c42"
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    radius: 8
+                    color: "#101726"
+                    border.color: "#1e2c42"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 14
+                        spacing: 6
+                        Text { text: "CORE LOAD (1M)"; color: warpRoot.textMuted; font.family: "JetBrains Mono"; font.pixelSize: 10; font.bold: true }
+                        Text {
+                            text: (warpRoot.liveTelemetry && warpRoot.liveTelemetry.cpuLoad !== undefined)
+                                ? Number(warpRoot.liveTelemetry.cpuLoad).toFixed(2)
+                                : "0.00"
+                            color: warpRoot.textPrimary
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 22
+                            font.bold: true
+                        }
+                        Item { Layout.fillHeight: true }
+                        Text {
+                            text: (warpRoot.liveTelemetry && warpRoot.liveTelemetry.uptimeSecs > 0)
+                                ? ("Uptime: " + Math.floor(warpRoot.liveTelemetry.uptimeSecs / 60) + " min")
+                                : "Harmonic chamber active"
+                            color: warpRoot.accent
+                            font.family: "Inter"
+                            font.pixelSize: 11
+                        }
+                    }
+                }
 
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.margins: 14
-                            spacing: 6
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    radius: 8
+                    color: "#101726"
+                    border.color: "#1e2c42"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 14
+                        spacing: 6
+                        Text { text: "MEMORY MATRIX"; color: warpRoot.textMuted; font.family: "JetBrains Mono"; font.pixelSize: 10; font.bold: true }
+                        Text {
+                            text: (warpRoot.liveTelemetry && warpRoot.liveTelemetry.memTotalMb > 0)
+                                ? (Math.round(warpRoot.liveTelemetry.memUsedPct) + "%")
+                                : "NOMINAL"
+                            color: warpRoot.textPrimary
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 22
+                            font.bold: true
+                        }
+                        Item { Layout.fillHeight: true }
+                        Text {
+                            text: (warpRoot.liveTelemetry && warpRoot.liveTelemetry.memTotalMb > 0)
+                                ? (warpRoot.liveTelemetry.memUsedMb + " / " + warpRoot.liveTelemetry.memTotalMb + " MiB")
+                                : "Buffer allocation nominal"
+                            color: warpRoot.accent
+                            font.family: "Inter"
+                            font.pixelSize: 11
+                        }
+                    }
+                }
 
-                            Text {
-                                text: modelData.label
-                                color: warpRoot.textMuted
-                                font.family: "JetBrains Mono"
-                                font.pixelSize: 10
-                                font.bold: true
-                            }
-                            Text {
-                                text: modelData.val
-                                color: warpRoot.textPrimary
-                                font.family: "JetBrains Mono"
-                                font.pixelSize: 22
-                                font.bold: true
-                            }
-                            Item { Layout.fillHeight: true }
-                            Text {
-                                text: modelData.note
-                                color: warpRoot.accent
-                                font.family: "Inter"
-                                font.pixelSize: 11
-                            }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    radius: 8
+                    color: "#101726"
+                    border.color: "#1e2c42"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 14
+                        spacing: 6
+                        Text { text: "THERMAL CONDUITS"; color: warpRoot.textMuted; font.family: "JetBrains Mono"; font.pixelSize: 10; font.bold: true }
+                        Text {
+                            text: (warpRoot.liveTelemetry && warpRoot.liveTelemetry.maxTempC > 0)
+                                ? (Number(warpRoot.liveTelemetry.maxTempC).toFixed(1) + " °C")
+                                : "COOL"
+                            color: warpRoot.textPrimary
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 22
+                            font.bold: true
+                        }
+                        Item { Layout.fillHeight: true }
+                        Text {
+                            text: (warpRoot.liveTelemetry && warpRoot.liveTelemetry.acOnline !== false)
+                                ? "Power: AC Line Online"
+                                : ("Battery: " + Math.round(warpRoot.liveTelemetry.battery || 0) + "%")
+                            color: warpRoot.accent
+                            font.family: "Inter"
+                            font.pixelSize: 11
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    radius: 8
+                    color: "#101726"
+                    border.color: "#1e2c42"
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 14
+                        spacing: 6
+                        Text { text: "SUBSPACE LINK"; color: warpRoot.textMuted; font.family: "JetBrains Mono"; font.pixelSize: 10; font.bold: true }
+                        Text {
+                            text: (warpRoot.liveTelemetry && warpRoot.liveTelemetry.netIface)
+                                ? warpRoot.liveTelemetry.netIface
+                                : "ONLINE"
+                            color: warpRoot.textPrimary
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 20
+                            font.bold: true
+                        }
+                        Item { Layout.fillHeight: true }
+                        Text {
+                            text: (warpRoot.liveTelemetry && warpRoot.liveTelemetry.netIp)
+                                ? warpRoot.liveTelemetry.netIp
+                                : "Conduit synchronized"
+                            color: warpRoot.accent
+                            font.family: "Inter"
+                            font.pixelSize: 11
                         }
                     }
                 }
