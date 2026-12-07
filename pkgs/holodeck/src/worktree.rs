@@ -231,6 +231,37 @@ impl EphemeralWorktree {
         &self.worktree_path
     }
 
+    /// Captures the current unified diff against `HEAD` (including untracked files)
+    /// without destroying the worktree.
+    pub async fn capture_diff(&self) -> Result<Option<String>> {
+        if !self.worktree_path.exists() {
+            return Ok(None);
+        }
+        let mut add_n = Command::new(&self.git_bin);
+        add_n.args([
+            "-C",
+            &self.worktree_path.to_string_lossy(),
+            "add",
+            "-N",
+            ".",
+        ]);
+        let _ = add_n.output().await;
+
+        let mut diff_cmd = Command::new(&self.git_bin);
+        diff_cmd.args(["-C", &self.worktree_path.to_string_lossy(), "diff", "HEAD"]);
+        match diff_cmd.output().await {
+            Ok(out) if out.status.success() => {
+                let s = String::from_utf8_lossy(&out.stdout).to_string();
+                if s.trim().is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(s))
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Captures any diffs generated in the worktree and cleans it up.
     ///
     /// Returns `Some(diff_string)` if changes were detected and `capture_diff` is true.
@@ -241,30 +272,7 @@ impl EphemeralWorktree {
         self.cleaned_up = true;
 
         let diff = if self.capture_diff && self.worktree_path.exists() {
-            // Track untracked files intent-to-add so they appear in diff
-            let mut add_n = Command::new(&self.git_bin);
-            add_n.args([
-                "-C",
-                &self.worktree_path.to_string_lossy(),
-                "add",
-                "-N",
-                ".",
-            ]);
-            let _ = add_n.output().await;
-
-            let mut diff_cmd = Command::new(&self.git_bin);
-            diff_cmd.args(["-C", &self.worktree_path.to_string_lossy(), "diff", "HEAD"]);
-            match diff_cmd.output().await {
-                Ok(out) if out.status.success() => {
-                    let s = String::from_utf8_lossy(&out.stdout).to_string();
-                    if s.trim().is_empty() {
-                        None
-                    } else {
-                        Some(s)
-                    }
-                }
-                _ => None,
-            }
+            self.capture_diff().await.ok().flatten()
         } else {
             None
         };

@@ -15,6 +15,7 @@
     ./hyprlock.nix
     ./kitty.nix
     ./mako.nix
+    ./opener.nix
   ];
 
   # Wayland session variables for seamless tool integration

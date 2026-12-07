@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 isolinear-core = { path = "../isolinear-core" }
+holodeck = { path = "../holodeck" }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -24,6 +25,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "isolinear-agent"
 path = "src/main.rs"
+
+[[bin]]
+name = "isolinear-open"
+path = "src/bin/isolinear-open.rs"
 
 [dev-dependencies]
 tempfile.workspace = true

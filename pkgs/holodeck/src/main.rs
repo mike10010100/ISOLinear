@@ -17,7 +17,7 @@
 
 use clap::{Args, Parser, Subcommand};
 use holodeck::error::Result;
-use holodeck::sandbox::{run_sandbox, SandboxConfig};
+use holodeck::sandbox::{run_sandbox, ResourceLimits, SandboxConfig, DEFAULT_MAX_OUTPUT_BYTES};
 use holodeck::simulation::{simulate_vm, VmTestConfig};
 use holodeck::synth::{run_synthesized_sandbox, SynthConfig};
 use std::collections::HashMap;
@@ -89,6 +89,22 @@ pub struct RunArgs {
     #[arg(short, long, default_value_t = 120, value_name = "SECS")]
     pub timeout: u64,
 
+    /// Optional virtual memory limit in MiB enforced inside the sandbox (`ulimit -v`).
+    #[arg(long, value_name = "MB")]
+    pub max_memory_mb: Option<u64>,
+
+    /// Optional CPU time limit in seconds enforced inside the sandbox (`ulimit -t`).
+    #[arg(long, value_name = "SECS")]
+    pub max_cpu_secs: Option<u64>,
+
+    /// Optional max process/thread limit enforced inside the sandbox (`ulimit -u`).
+    #[arg(long, value_name = "COUNT")]
+    pub max_pids: Option<u64>,
+
+    /// Maximum captured bytes per stdout/stderr stream (default: 1048576).
+    #[arg(long, default_value_t = DEFAULT_MAX_OUTPUT_BYTES, value_name = "BYTES")]
+    pub max_output_bytes: usize,
+
     /// Command and arguments to execute inside the sandbox.
     #[arg(trailing_var_arg = true, value_name = "COMMAND")]
     pub command: Vec<String>,
@@ -122,6 +138,10 @@ pub struct SynthesizeArgs {
     /// Maximum seconds to wait before terminating the sandbox execution (default: 120).
     #[arg(short, long, default_value_t = 120, value_name = "SECS")]
     pub timeout: u64,
+
+    /// Optional nixpkgs flake reference for flake-pinned `nix print-dev-env` synthesis.
+    #[arg(long, value_name = "FLAKE_REF")]
+    pub flake_ref: Option<String>,
 
     /// Emit structured JSON output containing synthesized `shell.nix`, resolved paths, and sandbox output.
     #[arg(long)]
@@ -239,6 +259,12 @@ async fn main() -> Result<()> {
                 rw_binds: profile_rw_binds,
                 command: args.command,
                 timeout_secs,
+                limits: ResourceLimits {
+                    max_output_bytes: args.max_output_bytes,
+                    max_memory_mb: args.max_memory_mb,
+                    max_cpu_secs: args.max_cpu_secs,
+                    max_pids: args.max_pids,
+                },
             };
 
             let output = run_sandbox(config).await?;
@@ -264,6 +290,8 @@ async fn main() -> Result<()> {
                 persist_shell_nix: args.save,
                 network: args.network,
                 timeout_secs: args.timeout,
+                flake_ref: args.flake_ref,
+                limits: ResourceLimits::default(),
             };
 
             let result = run_synthesized_sandbox(config).await?;
