@@ -87,10 +87,22 @@ in
           description = "The agent-bridge package to run.";
         };
         llm = {
+          provider = lib.mkOption {
+            type = lib.types.nullOr (
+              lib.types.enum [
+                "ollama"
+                "openai"
+                "anthropic"
+                "gemini"
+              ]
+            );
+            default = null;
+            description = "Explicit LLM backend provider (null auto-detects from endpoint/API keys).";
+          };
           endpoint = lib.mkOption {
             type = lib.types.str;
             default = "http://127.0.0.1:11434";
-            description = "Ollama or OpenAI-compatible API base URL.";
+            description = "Ollama, OpenAI-compatible, Anthropic, or Gemini API base URL.";
           };
           model = lib.mkOption {
             type = lib.types.str;
@@ -202,9 +214,16 @@ in
         ISOLINEAR_HEURISTIC_FALLBACK = if llmCfg.heuristicFallback then "1" else "0";
         ISOLINEAR_VOICE_DURATION_SECS = toString speechCfg.recordDurationSecs;
       }
+      // lib.optionalAttrs (llmCfg.provider != null) {
+        ISOLINEAR_LLM_PROVIDER = llmCfg.provider;
+      }
       // lib.optionalAttrs (effectiveModel != null) {
         ISOLINEAR_WHISPER_MODEL = toString effectiveModel;
       };
+
+      # Ship starter Isolinear Chips into /etc/isolinear/chips so every host
+      # can discover and install them immediately via `isolinear-chip` or MCP.
+      environment.etc."isolinear/chips".source = ../chips;
 
       environment.etc."isolinear/models/ggml-base.en.bin" = lib.mkIf (effectiveModel != null) {
         source = effectiveModel;

@@ -101,6 +101,16 @@
             ./hosts/iso
           ];
         };
+
+        pi4 = nixpkgs.lib.nixosSystem {
+          system = "aarch64-linux";
+          specialArgs = { inherit inputs self; };
+          modules = [
+            home-manager.nixosModules.home-manager
+            { nixpkgs.overlays = [ self.overlays.default ]; }
+            ./hosts/pi4
+          ];
+        };
       };
 
       # Standalone disko config, consumable via:

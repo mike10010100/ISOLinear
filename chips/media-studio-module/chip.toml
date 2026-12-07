@@ -1,0 +1,11 @@
+[chip]
+id = "media-studio-module"
+name = "Media & Audio Studio Adaptive Module"
+version = "1.0.0"
+kind = "adaptive_module"
+description = "Declarative NixOS adaptive module adding OBS Studio, FFmpeg, Audacity, and MPV for media creation and playback."
+author = "isolinear-core"
+entrypoint = "media-studio.nix"
+tags = ["media", "audio", "video", "studio", "nixos", "adaptive"]
+nixpkgs_packages = ["audacity", "ffmpeg", "mpv", "obs-studio"]
+integrity = "sha256:b94dafe8cbc783f38f7031752d42fbcc3f4c04f36830f68d7448084e55c1776f"

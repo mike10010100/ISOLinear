@@ -28,8 +28,8 @@
 
   # Graphics / Mesa hardware acceleration
   hardware.graphics = {
-    enable = true;
-    enable32Bit = true;
+    enable = lib.mkDefault true;
+    enable32Bit = lib.mkDefault pkgs.stdenv.hostPlatform.isx86_64;
   };
 
   # XDG Desktop Portal (Hyprland + GTK fallback for file pickers)

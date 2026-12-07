@@ -5,7 +5,7 @@
 
 rustPlatform.buildRustPackage {
   pname = "isolinear-core";
-  version = "0.10.0";
+  version = "1.0.0";
 
   src = lib.cleanSource ../..;
   buildAndTestSubdir = "pkgs/isolinear-core";
