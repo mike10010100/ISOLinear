@@ -1121,8 +1121,7 @@ pub fn resolve_flake_host_target(flake_dir: &Path) -> String {
     let hostname = std::fs::read_to_string("/etc/hostname")
         .ok()
         .or_else(|| std::env::var("HOSTNAME").ok())
-        .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|s| s.trim().to_ascii_lowercase());
 
     if hostname == "pi4-bridge" || hostname == "pi4" {
         return "pi4".to_string();
