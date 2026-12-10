@@ -105,7 +105,7 @@ EOF
       general = {
         lock_cmd = "${pkgs.quickshell}/bin/quickshell ipc --any-display call hud previewScreensaver false; pidof hyprlock || ${pkgs.hyprlock}/bin/hyprlock";
         before_sleep_cmd = "loginctl lock-session";
-        after_sleep_cmd = "hyprctl dispatch dpms on";
+        after_sleep_cmd = "hyprctl dispatch 'hl.dsp.dpms(\"on\")'";
       };
 
       listener = [
@@ -125,8 +125,8 @@ EOF
         }
         {
           timeout = 900;
-          on-timeout = "hyprctl dispatch dpms off";
-          on-resume = "hyprctl dispatch dpms on";
+          on-timeout = "hyprctl dispatch 'hl.dsp.dpms(\"off\")'";
+          on-resume = "hyprctl dispatch 'hl.dsp.dpms(\"on\")'";
         }
       ];
     };

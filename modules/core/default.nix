@@ -168,6 +168,23 @@ in
     };
   };
 
+  # --- Git safe directories for root/pkexec NixOS flake rebuilds -----------
+  # When `pkexec nixos-rebuild switch --flake /home/iso/git/ISOLinear#...`
+  # runs as root against an operator-owned checkout, Nix's libgit2 requires
+  # matching `safe.directory` entries in /etc/gitconfig (otherwise error 7).
+  programs.git = {
+    enable = true;
+    config = {
+      safe.directory = [
+        "/home/${userName}/git/ISOLinear"
+        "/home/${userName}/projects/ISOLinear"
+        "/home/${userName}/workspace/ISOLinear"
+        "/etc/isolinear"
+        "/etc/nixos"
+      ];
+    };
+  };
+
   # --- Baseline toolchain --------------------------------------------------
   environment.systemPackages = with pkgs; [
     curl

@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-10
+
+### Fixed
+
+- **Ambient HUD Auto-Focus, Full Input-Bar Click Area & Global `Esc` (`home/modules/desktop/hud/shell.qml`)**:
+  - Automatically focuses `inputField` when `Super+Space` (or IPC) opens the Ambient HUD so typing works immediately without clicking first.
+  - Made the entire 44px prompt input bar clickable (`MouseArea` + full-height vertically centered `TextInput`), added global `Keys.onEscapePressed` on `modalCard`, and forced active focus on `screensaverFocusScope` when live screensaver preview opens.
+- **Ollama Multi-Turn Tool Calling & Context Window Truncation (`pkgs/agent-bridge/src/llm.rs`)**:
+  - Added `LlmClient::format_ollama_messages` so multi-turn `assistant.tool_calls` are serialized with Ollama's required `{"type": "function", "function": {"name", "arguments"}}` structure.
+  - Added `options.num_ctx` (`ISOLINEAR_OLLAMA_NUM_CTX`, default `16384`) to Ollama `/api/chat` payloads so ISOLinear's 46 MCP tool schemas (~6k tokens) are never silently truncated by Ollama's 4096-token default (preserving full tool visibility and KV prompt cache reuse across turns), plus configurable `ISOLINEAR_LLM_TIMEOUT_SECS` (default `180s`).
+- **Hyprland 0.56.2 Lua `hyprctl dispatch` Syntax for `hypridle` DPMS (`home/modules/desktop/hyprlock.nix`)**:
+  - Updated `hypridle` DPMS commands to `hyprctl dispatch 'hl.dsp.dpms("on")'` / `'hl.dsp.dpms("off")'`, fixing Lua dispatch syntax errors on Hyprland 0.56.2.
+- **Instant Self-Modifying `nixos-rebuild switch` Without Rust Recompilation (`pkgs/*/default.nix`)**:
+  - Scoped `src` in all 4 crate derivations with `lib.fileset.toSource` to `Cargo.toml`, `Cargo.lock`, and `pkgs/` (plus `chips/` for `sensor-array` tests) instead of `lib.cleanSource ../..`, preventing edits in `modules/adaptive/` or `hosts/` from invalidating Rust crate hashes and triggering full rebuilds.
+- **Root / `pkexec` Flake Ownership & Pure-Flake Rollback (`modules/core/default.nix`, `pkgs/agent-bridge/src/proposal.rs`)**:
+  - Declared `/etc/gitconfig` `safe.directory` entries for operator flake checkouts so `pkexec nixos-rebuild switch --flake /home/iso/git/ISOLinear#...` succeeds cleanly as root, added direct UID-0 invocation + stderr logging in `run_nixos_rebuild_privileged`, and passed `--no-reexec` to `nixos-rebuild switch --rollback` so pure-flake NixOS systems roll back cleanly without requiring legacy `<nixpkgs/nixos>` in `NIX_PATH`.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added
