@@ -6,9 +6,16 @@
 
 rustPlatform.buildRustPackage {
   pname = "isolinear-core";
-  version = "1.1.0";
+  version = "1.1.1";
 
-  src = lib.cleanSource ../..;
+  src = lib.fileset.toSource {
+    root = ../..;
+    fileset = lib.fileset.unions [
+      ../../Cargo.toml
+      ../../Cargo.lock
+      ../../pkgs
+    ];
+  };
   buildAndTestSubdir = "pkgs/isolinear-core";
 
   nativeCheckInputs = [ git ];

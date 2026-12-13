@@ -112,12 +112,17 @@ impl Default for LlmConfig {
             })
             .filter(|k| !k.is_empty());
 
+        let timeout_secs = std::env::var("ISOLINEAR_LLM_TIMEOUT_SECS")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map_or(180, |v| v.clamp(15, 900));
+
         Self {
             endpoint,
             model,
             api_key,
             provider,
-            timeout_secs: 120,
+            timeout_secs,
         }
     }
 }
@@ -310,6 +315,77 @@ impl LlmClient {
         }
     }
 
+    /// Resolves the Ollama context window (`options.num_ctx`).
+    ///
+    /// `ISOLinear` exposes 40+ MCP tool schemas (~6k tokens total). Ollama's built-in
+    /// default of 4096 silently truncates the system prompt and the first ~40 tools
+    /// (and busts the KV prompt cache on turn 2), so we default to `16384`.
+    #[must_use]
+    pub fn resolve_ollama_num_ctx() -> u32 {
+        std::env::var("ISOLINEAR_OLLAMA_NUM_CTX")
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .map_or(16_384, |v| v.clamp(4_096, 131_072))
+    }
+
+    /// Formats conversation messages into native Ollama `/api/chat` JSON schema,
+    /// wrapping assistant `tool_calls` inside `{"type": "function", "function": {"name", "arguments"}}`.
+    #[must_use]
+    pub fn format_ollama_messages(messages: &[ChatMessage]) -> Vec<Value> {
+        messages
+            .iter()
+            .map(|m| {
+                let mut obj = json!({
+                    "role": m.role,
+                    "content": m.content,
+                });
+                if m.role == "assistant" {
+                    if let Some(ref calls) = m.tool_calls {
+                        let formatted_calls: Vec<Value> = calls
+                            .iter()
+                            .map(|tc| {
+                                json!({
+                                    "type": "function",
+                                    "function": {
+                                        "name": tc.name,
+                                        "arguments": tc.arguments,
+                                    }
+                                })
+                            })
+                            .collect();
+                        obj["tool_calls"] = Value::Array(formatted_calls);
+                    }
+                }
+                obj
+            })
+            .collect()
+    }
+
+    /// Builds the full Ollama `/api/chat` JSON payload with explicit `options.num_ctx`
+    /// and properly formatted multi-turn tool-call history.
+    #[must_use]
+    pub fn format_ollama_payload(
+        model: &str,
+        messages: &[ChatMessage],
+        tools: &[Value],
+        num_ctx: u32,
+    ) -> Value {
+        let mut body = json!({
+            "model": model,
+            "messages": Self::format_ollama_messages(messages),
+            "stream": true,
+            "options": {
+                "num_ctx": num_ctx,
+            },
+        });
+
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(tools.to_vec());
+        }
+
+        body
+    }
+
     async fn stream_ollama<F>(
         &self,
         messages: &[ChatMessage],
@@ -322,15 +398,8 @@ impl LlmClient {
         let base = self.config.endpoint.trim_end_matches('/');
         let url = format!("{base}/api/chat");
 
-        let mut body = json!({
-            "model": self.config.model,
-            "messages": messages,
-            "stream": true,
-        });
-
-        if !tools.is_empty() {
-            body["tools"] = Value::Array(tools.to_vec());
-        }
+        let num_ctx = Self::resolve_ollama_num_ctx();
+        let body = Self::format_ollama_payload(&self.config.model, messages, tools, num_ctx);
 
         let mut req = self
             .http
@@ -1189,7 +1258,7 @@ mod tests {
         let config = LlmConfig::default();
         assert_ne!(config.endpoint, "");
         assert_ne!(config.model, "");
-        assert_eq!(config.timeout_secs, 120);
+        assert_eq!(config.timeout_secs, 180);
     }
 
     #[test]
@@ -1359,5 +1428,38 @@ mod tests {
             payload["contents"][2]["parts"][0]["functionResponse"]["name"],
             "fs_list"
         );
+    }
+
+    #[test]
+    fn test_ollama_payload_formatting_and_num_ctx() {
+        let calls = vec![LlmToolCall {
+            id: Some("call_1".to_string()),
+            name: "theme_set".to_string(),
+            arguments: json!({ "preset": "warp_amber" }),
+        }];
+        let msgs = vec![
+            ChatMessage::system("Ship Computer"),
+            ChatMessage::user("Switch to amber"),
+            ChatMessage::assistant("", Some(calls)),
+            ChatMessage::tool(r#"{"name":"warp_amber"}"#),
+        ];
+        let tools = vec![mcp_tool_to_function_def(&json!({
+            "name": "theme_set",
+            "description": "Update live theme",
+            "inputSchema": { "type": "object", "properties": { "preset": { "type": "string" } } }
+        }))];
+
+        let payload = LlmClient::format_ollama_payload("qwen2.5:3b", &msgs, &tools, 16_384);
+        assert_eq!(payload["options"]["num_ctx"], 16_384);
+        assert_eq!(payload["messages"][2]["tool_calls"][0]["type"], "function");
+        assert_eq!(
+            payload["messages"][2]["tool_calls"][0]["function"]["name"],
+            "theme_set"
+        );
+        assert_eq!(
+            payload["messages"][2]["tool_calls"][0]["function"]["arguments"]["preset"],
+            "warp_amber"
+        );
+        assert_eq!(payload["tools"][0]["function"]["name"], "theme_set");
     }
 }

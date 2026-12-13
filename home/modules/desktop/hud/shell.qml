@@ -1428,8 +1428,26 @@ ShellRoot {
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: root.screensaverOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        onVisibleChanged: {
+            if (visible) {
+                screensaverFocusScope.forceActiveFocus();
+                saverFocusTimer.restart();
+            }
+        }
+
+        Timer {
+            id: saverFocusTimer
+            interval: 40
+            repeat: false
+            onTriggered: {
+                if (root.screensaverOpen) {
+                    screensaverFocusScope.forceActiveFocus();
+                }
+            }
+        }
 
         FocusScope {
+            id: screensaverFocusScope
             anchors.fill: parent
             focus: root.screensaverOpen
             Keys.onEscapePressed: root.screensaverOpen = false
@@ -1488,6 +1506,23 @@ ShellRoot {
 
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: root.hudOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        onVisibleChanged: {
+            if (visible) {
+                inputField.forceActiveFocus();
+                hudFocusTimer.restart();
+            }
+        }
+
+        Timer {
+            id: hudFocusTimer
+            interval: 40
+            repeat: false
+            onTriggered: {
+                if (root.hudOpen) {
+                    inputField.forceActiveFocus();
+                }
+            }
+        }
 
         // Background Dimmer
         Rectangle {
@@ -1511,11 +1546,15 @@ ShellRoot {
             border.width: 2
             radius: 10
             clip: true
+            Keys.onEscapePressed: root.hudOpen = false
 
-            // Stop click propagation to backdrop
+            // Stop click propagation to backdrop and keep keyboard focus responsive
             MouseArea {
                 anchors.fill: parent
-                onClicked: (mouse) => mouse.accepted = true
+                onClicked: (mouse) => {
+                    mouse.accepted = true;
+                    inputField.forceActiveFocus();
+                }
             }
 
             ColumnLayout {
@@ -2293,11 +2332,18 @@ ShellRoot {
                 // --- 3. Prompt Input Bar ------------------------------------
                 Rectangle {
                     Layout.fillWidth: true
+                    Layout.preferredHeight: 44
                     height: 44
                     radius: 8
                     color: root.themeSurface
                     border.color: inputField.activeFocus ? root.themeAccent : root.themeBorder
                     border.width: inputField.activeFocus ? 2 : 1
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.IBeamCursor
+                        onClicked: inputField.forceActiveFocus()
+                    }
 
                     RowLayout {
                         anchors.fill: parent
@@ -2316,6 +2362,10 @@ ShellRoot {
                         TextInput {
                             id: inputField
                             Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            verticalAlignment: TextInput.AlignVCenter
+                            focus: true
+                            selectByMouse: true
                             font.family: "JetBrains Mono"
                             font.pixelSize: 13
                             color: root.themeText

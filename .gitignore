@@ -18,3 +18,5 @@ scratch/
 !.agents/skills/
 target/
 pkgs/**/target/
+*-efi-vars.fd
+*.qcow2

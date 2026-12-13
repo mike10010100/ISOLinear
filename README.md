@@ -129,7 +129,7 @@ sudo nixos-rebuild switch --flake github:mike10010100/ISOLinear#pi4
 
 ---
 
-## Current Capabilities (`v1.1.0`)
+## Current Capabilities (`v1.1.1`)
 
 ### The Sensor Array (`sensor-array` — 46 MCP Tools)
 Connect via `sensor-array --stdio` or `/run/user/$UID/sensor-array.sock`:

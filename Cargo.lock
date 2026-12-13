@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agent-bridge"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "clap",
  "holodeck",
@@ -507,7 +507,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "holodeck"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "clap",
  "isolinear-core",
@@ -748,7 +748,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "isolinear-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1386,7 +1386,7 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "sensor-array"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "clap",
  "futures-util",

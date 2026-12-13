@@ -585,11 +585,17 @@ pub async fn execute_approved_proposal(
                     if !dry_run && valid_dir.join("flake.nix").is_file() {
                         let host_target = resolve_flake_host_target(&valid_dir);
                         let flake_arg = format!("{}#{host_target}", valid_dir.display());
-                        switched_live = tokio::process::Command::new("pkexec")
-                            .args(["nixos-rebuild", "switch", "--flake", &flake_arg])
-                            .status()
-                            .await
-                            .is_ok_and(|s| s.success());
+                        match run_nixos_rebuild_privileged(&["switch", "--flake", &flake_arg]).await
+                        {
+                            Ok(()) => switched_live = true,
+                            Err(err) => {
+                                tracing::warn!(
+                                    flake = %flake_arg,
+                                    error = %err,
+                                    "Live nixos-rebuild switch did not complete"
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -1103,6 +1109,49 @@ pub fn format_adaptive_nix_module(raw_diff: &str) -> String {
     }
 }
 
+/// Checks safely (without unsafe FFI) whether the current process has effective UID 0.
+fn is_effective_uid_root() -> bool {
+    std::fs::read_to_string("/proc/self/status").is_ok_and(|s| {
+        s.lines()
+            .find(|line| line.starts_with("Uid:"))
+            .and_then(|line| line.split_whitespace().nth(2))
+            == Some("0")
+    })
+}
+
+/// Runs `nixos-rebuild <args...>` directly when already running as root, or via `pkexec`
+/// otherwise, returning a concise stderr diagnostic if the rebuild fails.
+async fn run_nixos_rebuild_privileged(args: &[&str]) -> std::result::Result<(), String> {
+    let mut cmd = if is_effective_uid_root() {
+        let mut c = tokio::process::Command::new("nixos-rebuild");
+        c.args(args);
+        c
+    } else {
+        let mut c = tokio::process::Command::new("pkexec");
+        c.arg("nixos-rebuild").args(args);
+        c
+    };
+
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| format!("failed to spawn nixos-rebuild: {e}"))?;
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut tail: Vec<&str> = stderr.lines().rev().take(6).collect();
+        tail.reverse();
+        let detail = tail.join(" | ");
+        Err(format!(
+            "exit {:?}: {}",
+            output.status.code(),
+            detail.trim()
+        ))
+    }
+}
+
 /// Resolves the target NixOS flake configuration name for the live host
 /// (e.g. `pi4` on Raspberry Pi 4 Bridge Console, `workstation` on `x86_64` workstations).
 #[must_use]
@@ -1322,10 +1371,15 @@ pub async fn undo_last_proposal(
                         && entry.switched_live
                         && valid_dir.join("flake.nix").is_file()
                     {
-                        let _ = tokio::process::Command::new("pkexec")
-                            .args(["nixos-rebuild", "switch", "--rollback"])
-                            .status()
-                            .await;
+                        if let Err(err) =
+                            run_nixos_rebuild_privileged(&["switch", "--rollback", "--no-reexec"])
+                                .await
+                        {
+                            tracing::warn!(
+                                error = %err,
+                                "nixos-rebuild switch --rollback --no-reexec did not complete"
+                            );
+                        }
                     }
                 }
             }
