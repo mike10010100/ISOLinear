@@ -68,15 +68,25 @@ jobs:
   nix-flake-gate:
     name: Nix Flake & Hermetic Package Gate
     runs-on: ubuntu-latest
+    needs: [version-bump-check, quality-gate]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.quality-gate.result == 'success' &&
+      (needs.version-bump-check.result == 'success' || needs.version-bump-check.result == 'skipped') &&
+      (github.event_name != 'pull_request' || github.actor != 'dependabot[bot]')
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Nix
-        uses: cachix/install-nix-action@v30
-        with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
+        uses: DeterminateSystems/nix-installer-action@v23
+
+      - name: Enable Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@v15
 
       - name: 1. Flake Evaluation & Packaging Check
         run: nix flake check

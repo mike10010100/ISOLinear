@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Root / `pkexec` Flake Ownership & Pure-Flake Rollback (`modules/core/default.nix`, `pkgs/agent-bridge/src/proposal.rs`)**:
   - Declared `/etc/gitconfig` `safe.directory` entries for operator flake checkouts so `pkexec nixos-rebuild switch --flake /home/iso/git/ISOLinear#...` succeeds cleanly as root, added direct UID-0 invocation + stderr logging in `run_nixos_rebuild_privileged`, and passed `--no-reexec` to `nixos-rebuild switch --rollback` so pure-flake NixOS systems roll back cleanly without requiring legacy `<nixpkgs/nixos>` in `NIX_PATH`.
 
+### Changed
+
+- **CI Pipeline Caching & Fast-Fail Gating (`.github/workflows/ci.yml`)**:
+  - Added `DeterminateSystems/nix-installer-action@v23` + `DeterminateSystems/magic-nix-cache-action@v15` to cache `/nix/store` derivations across PR and `main` runs via GitHub Actions cache.
+  - Gated `nix-flake-gate` behind `needs: [version-bump-check, quality-gate]` (while still running on `push` to `main` where `version-bump-check` is skipped) and skipped heavy Nix builds on `dependabot[bot]` PRs.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added
