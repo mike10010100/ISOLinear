@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-12-13
+
+### Fixed
+
+- **CI Auto-Release Trigger & FlakeHub Login Noise (`.github/workflows/ci.yml`)**:
+  - Updated the `release` job `if:` condition to evaluate explicitly with `always() && !cancelled() && needs.quality-gate.result == 'success' && needs.nix-flake-gate.result == 'success'` so GitHub Actions' transitive `skipped` propagation from `version-bump-check` on `push` to `main` never skips `Auto-Create GitHub Release`.
+  - Configured `DeterminateSystems/magic-nix-cache-action@v15` with `use-gha-cache: true` and `use-flakehub: false` (and removed unused `id-token: write` on `nix-flake-gate`), eliminating FlakeHub OIDC login warning annotations while keeping GitHub Actions cache uploads active.
+
 ## [1.1.1] - 2026-12-10
 
 ### Fixed
