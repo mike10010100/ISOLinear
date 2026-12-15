@@ -93,6 +93,16 @@
           ];
         };
 
+        vm-image = nixpkgs.lib.nixosSystem {
+          system = "x86_64-linux";
+          specialArgs = { inherit inputs self; };
+          modules = [
+            home-manager.nixosModules.home-manager
+            { nixpkgs.overlays = [ self.overlays.default ]; }
+            ./hosts/vm-image
+          ];
+        };
+
         iso = nixpkgs.lib.nixosSystem {
           system = "x86_64-linux";
           specialArgs = { inherit inputs self; };
@@ -109,6 +119,21 @@
             home-manager.nixosModules.home-manager
             { nixpkgs.overlays = [ self.overlays.default ]; }
             ./hosts/pi4
+          ];
+        };
+
+        pi4-sd = self.nixosConfigurations.pi4.extendModules {
+          modules = [
+            (
+              { modulesPath, lib, ... }:
+              {
+                imports = [ "${modulesPath}/installer/sd-card/sd-image-aarch64.nix" ];
+                sdImage = {
+                  compressImage = lib.mkDefault true;
+                  imageBaseName = lib.mkDefault "isolinear-pi4-sd";
+                };
+              }
+            )
           ];
         };
       };
@@ -146,6 +171,10 @@
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           iso = self.nixosConfigurations.iso.config.system.build.isoImage;
           vm = self.nixosConfigurations.vm.config.system.build.vm;
+          vm-image = self.nixosConfigurations.vm-image.config.system.build.image;
+        }
+        // nixpkgs.lib.optionalAttrs (system == "aarch64-linux") {
+          pi4-sd-image = self.nixosConfigurations.pi4-sd.config.system.build.sdImage;
         }
       );
 

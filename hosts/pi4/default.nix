@@ -41,7 +41,10 @@ in
         heuristicFallback = true;
       };
       # Keep local whisper weights disabled by default on 4 GB RAM; flip to true if using a USB mic.
-      speech.enable = lib.mkDefault false;
+      speech = {
+        enable = lib.mkDefault false;
+        ttsEnable = lib.mkDefault true;
+      };
     };
     hardware = {
       gpu = "auto";
@@ -184,6 +187,7 @@ in
       "audio"
       "video"
       "dialout"
+      "ydotool"
     ];
     # Change on first login with `passwd` or set `openssh.authorizedKeys.keys` in modules/adaptive/
     initialPassword = lib.mkDefault "isolinear";

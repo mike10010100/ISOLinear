@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-14
+
+### Added
+
+- **Raspberry Pi 4 Bare-Metal Flashable SD Card Target (`flake.nix`, `hosts/pi4/default.nix`)**:
+  - Added `nixosConfigurations.pi4-sd` extending `hosts/pi4` with `nixpkgs/nixos/modules/installer/sd-card/sd-image-aarch64.nix` (`sdImage.compressImage = true`, `isolinear-pi4-sd`) and exposed `packages.aarch64-linux.pi4-sd-image` while keeping `nixosConfigurations.pi4` clean for live `nixos-rebuild switch --flake .#pi4` updates.
+  - Enabled lightweight offline `espeak-ng` TTS (`speech.ttsEnable = lib.mkDefault true`) and added `ydotool` group membership on the Pi 4 operator account.
+- **Turnkey Persistent UEFI KVM / Libvirt QCOW2 Appliance Image (`hosts/vm-image/default.nix`, `flake.nix`, `README.md`)**:
+  - Added `nixosConfigurations.vm-image` and `packages.x86_64-linux.vm-image` using NixOS's built-in `virtualisation/disk-image.nix` (`format = "qcow2"`, `efiSupport = true`, `boot.growPartition = true`, `autoResize = true`) and `profiles/qemu-guest.nix`.
+  - Preconfigured with `services.qemuGuest.enable = true`, `services.openssh`, VirtIO Wayland KMS smoothness (`AQ_NO_MODIFIERS=1`, `initcall_blacklist=simpledrm_platform_driver_init`), `greetd` auto-login directly into Hyprland + Quickshell Ambient HUD, and `/etc/gitconfig` `safe.directory` entries.
+
 ## [1.4.0] - 2026-12-14
 
 ### Added
