@@ -39,7 +39,11 @@ pub use proposal::{
 };
 pub use session::{resolve_followup_intent, FollowUpIntent, SessionState, SessionStore};
 pub use telemetry::{query_hud_telemetry, HudTelemetry};
-pub use voice::{stop_active_voice_recording, trigger_voice_command, VoiceConfig};
+pub use voice::{
+    compute_wav_rms_i16, extract_wake_word_command, listen_hands_free, sanitize_text_for_speech,
+    speak_response, stop_active_tts, stop_active_voice_recording, stop_hands_free_listener,
+    trigger_voice_command, SpeakOutcome, TtsConfig, VadConfig, VoiceConfig,
+};
 
 #[cfg(test)]
 mod tests {

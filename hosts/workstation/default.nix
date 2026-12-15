@@ -25,7 +25,10 @@
     services.sensor-array.enable = true;
     services.agent-bridge = {
       enable = true;
-      speech.enable = true;
+      speech = {
+        enable = true;
+        ttsEnable = lib.mkDefault true;
+      };
     };
     programs.holodeck = {
       enable = true;

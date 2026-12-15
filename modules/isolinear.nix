@@ -132,6 +132,39 @@ in
             default = 15;
             description = "Push-to-talk recording duration limit in seconds (toggle SUPER+C to stop early).";
           };
+          wakeWord = lib.mkOption {
+            type = lib.types.str;
+            default = "computer";
+            description = "Default wake-word prefix used in hands-free VAD voice mode (`isolinear-agent voice --listen`).";
+          };
+          ttsEnable = lib.mkEnableOption "Offline Ship's Computer voice synthesis (TTS)";
+          ttsBackend = lib.mkOption {
+            type = lib.types.enum [
+              "espeak-ng"
+              "piper"
+            ];
+            default = "espeak-ng";
+            description = "Offline TTS engine to install (`espeak-ng` is lightweight and default; `piper` enables ONNX neural voices).";
+          };
+          ttsPackage = lib.mkOption {
+            type = lib.types.package;
+            default =
+              if cfg.services.agent-bridge.speech.ttsBackend == "piper" then
+                pkgs.piper-tts
+              else
+                pkgs.espeak-ng;
+            description = "The offline TTS package to install when `speech.ttsEnable` is true.";
+          };
+          ttsModelPath = lib.mkOption {
+            type = lib.types.nullOr lib.types.path;
+            default = null;
+            description = "Optional path to a Piper `.onnx` neural voice model file.";
+          };
+          ttsAutoSpeak = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+            description = "Whether spoken responses start enabled by default in the Ambient HUD.";
+          };
         };
       };
     };
@@ -213,12 +246,17 @@ in
         ISOLINEAR_LLM_MODEL = llmCfg.model;
         ISOLINEAR_HEURISTIC_FALLBACK = if llmCfg.heuristicFallback then "1" else "0";
         ISOLINEAR_VOICE_DURATION_SECS = toString speechCfg.recordDurationSecs;
+        ISOLINEAR_WAKE_WORD = speechCfg.wakeWord;
+        ISOLINEAR_TTS_AUTO_SPEAK = if speechCfg.ttsAutoSpeak then "1" else "0";
       }
       // lib.optionalAttrs (llmCfg.provider != null) {
         ISOLINEAR_LLM_PROVIDER = llmCfg.provider;
       }
       // lib.optionalAttrs (effectiveModel != null) {
         ISOLINEAR_WHISPER_MODEL = toString effectiveModel;
+      }
+      // lib.optionalAttrs (speechCfg.ttsModelPath != null) {
+        ISOLINEAR_TTS_MODEL = toString speechCfg.ttsModelPath;
       };
 
       # Ship starter Isolinear Chips into /etc/isolinear/chips so every host
@@ -233,7 +271,8 @@ in
         lib.optional cfg.programs.holodeck.enable cfg.programs.holodeck.package
         ++ lib.optional cfg.services.sensor-array.enable cfg.services.sensor-array.package
         ++ lib.optional cfg.services.agent-bridge.enable cfg.services.agent-bridge.package
-        ++ lib.optional (cfg.services.agent-bridge.enable && speechCfg.enable) speechCfg.package;
+        ++ lib.optional (cfg.services.agent-bridge.enable && speechCfg.enable) speechCfg.package
+        ++ lib.optional (cfg.services.agent-bridge.enable && speechCfg.ttsEnable) speechCfg.ttsPackage;
     }
   );
 }
