@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - 2026-12-15
+
+### Fixed
+
+- **Explicit CamelCase `liveTelemetry` & `hmiBridge` Contract for All LLM Providers (`pkgs/sensor-array/src/tools/mod.rs`, `pkgs/agent-bridge/src/planner.rs`)**:
+  - Documented every exact camelCase property name and unit exposed on `liveTelemetry` (`cpuLoad`, `memUsedPct`, `memUsedMb`, `memTotalMb`, `maxTempC`, `uptimeSecs`, `battery`, `acOnline`, `audioVol`, `audioMuted`, `brightness`, `btConnected`, `workspace`, `netState`, `netIface`, `netIp`, `alertLevel`, `alertSummary`, `failedUnits`, `clockTime`, `themeAccent`, `themeBg`, `themeSurface`, `themeText`, `themeMuted`) and every `hmiBridge` property/method directly in both the `canvas_render_qml` MCP tool schema and the Agent Bridge system prompt so any LLM provider (Ollama/Gemma/Qwen, OpenAI, Anthropic, Gemini, or external MCP clients) binds live reactive QML telemetry accurately without guessing snake_case names.
+  - Added a regression unit test (`test_canvas_render_qml_schema_documents_exact_live_telemetry_and_hmi_keys`) verifying all contract keys stay advertised in the schema.
+
 ## [1.5.0] - 2026-12-14
 
 ### Added

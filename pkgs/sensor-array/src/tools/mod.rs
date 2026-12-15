@@ -2104,7 +2104,7 @@ fn canvas_and_theme_tools() -> Vec<Tool> {
                     },
                     "qml_source": {
                         "type": "string",
-                        "description": "Pure declarative QtQuick QML source bound to `property var liveTelemetry: ({})` and optional `property var hmiBridge: null` (safe allowlisted OS controls: `hmiBridge.setVolume(0..1.5)`, `toggleMute()`, `setBrightness(1..100)`, `media('play_pause'|'next'|'previous'|'stop')`, `setTheme(preset)`, `switchWorkspace(n)`, `toggleBluetooth(bool)`, `lockScreen()`, `notify(summary, body)`, `callTool(tool, args)`)"
+                        "description": "Pure declarative QtQuick QML source (no Process/Quickshell.Io). Declare `property var liveTelemetry: ({})` to read reactive camelCase host telemetry: `cpuLoad` (1m load avg), `memUsedPct` (0..100), `memUsedMb`, `memTotalMb`, `maxTempC` (-1 if none), `uptimeSecs`, `battery` (0..100), `acOnline`, `audioVol` (0.0..1.5), `audioMuted`, `brightness` (-1 if none, else 0..100), `btConnected`, `workspace` (int), `netState`, `netIface`, `netIp`, `alertLevel` ('nominal'|'yellow'), `alertSummary`, `failedUnits`, `clockTime`, `themeAccent`, `themeBg`, `themeSurface`, `themeText`, `themeMuted`. Declare `property var hmiBridge: null` for safe allowlisted OS-control dials (`busy`, `lastAction`, `lastStatus`, `lastError`; methods: `setVolume(0..1.5)`, `toggleMute()`, `setBrightness(1..100)`, `media('play_pause'|'next'|'previous'|'stop')`, `setTheme('abyssal_cyan'|'warp_amber'|'nebula_violet'|'emerald_matrix'|'minimal_mono')`, `switchWorkspace(n)`, `toggleBluetooth(bool)`, `lockScreen()`, `notify(summary, body)`, `callTool(tool, args)`)."
                     },
                     "template": {
                         "type": "string",
@@ -2950,5 +2950,56 @@ fn tool_category(name: &str) -> &'static str {
         "timeline"
     } else {
         "general"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_canvas_render_qml_schema_documents_exact_live_telemetry_and_hmi_keys() {
+        let tools = canvas_and_theme_tools();
+        let render = tools
+            .iter()
+            .find(|t| t.name == "canvas_render_qml")
+            .map_or_default(|t| t.input_schema.to_string());
+
+        for required_key in [
+            "cpuLoad",
+            "memUsedPct",
+            "memUsedMb",
+            "memTotalMb",
+            "maxTempC",
+            "uptimeSecs",
+            "battery",
+            "acOnline",
+            "audioVol",
+            "audioMuted",
+            "brightness",
+            "btConnected",
+            "workspace",
+            "netState",
+            "netIface",
+            "netIp",
+            "alertLevel",
+            "alertSummary",
+            "failedUnits",
+            "clockTime",
+            "themeAccent",
+            "themeBg",
+            "themeSurface",
+            "themeText",
+            "themeMuted",
+            "hmiBridge",
+            "setVolume",
+            "setTheme",
+            "switchWorkspace",
+        ] {
+            assert!(
+                render.contains(required_key),
+                "canvas_render_qml schema missing documented key '{required_key}'"
+            );
+        }
     }
 }
