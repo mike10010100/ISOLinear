@@ -11,6 +11,10 @@ ShellRoot {
     // --- State Properties ---------------------------------------------------
     property bool hudOpen: false
     property bool voiceListening: false
+    property bool voiceReplyEnabled: false
+    property bool voiceSpeaking: false
+    property bool handsFreeListening: false
+    property string pendingSpeechText: ""
     property string currentPrompt: ""
     property string agentState: "idle" // "idle" | "listening" | "thinking" | "executing" | "done" | "error"
     property string thoughtText: ""
@@ -256,11 +260,27 @@ ShellRoot {
             var isListening = (active === "true" || active === "1");
             root.voiceListening = isListening;
             if (isListening) {
+                root.stopSpeech();
                 root.hudOpen = true;
                 root.agentState = "listening";
                 telemetryProc.running = true;
             } else if (root.agentState === "listening") {
                 root.agentState = "thinking";
+            }
+        }
+
+        function setSpeaking(active: string): void {
+            root.voiceSpeaking = (active === "true" || active === "1");
+        }
+
+        function setHandsFree(active: string): void {
+            root.handsFreeListening = (active === "true" || active === "1");
+        }
+
+        function toggleVoiceReply(): void {
+            root.voiceReplyEnabled = !root.voiceReplyEnabled;
+            if (!root.voiceReplyEnabled) {
+                root.stopSpeech();
             }
         }
 
@@ -560,6 +580,60 @@ ShellRoot {
     }
 
     Process {
+        id: speakProc
+        command: ["isolinear-agent", "speak", "--text", root.pendingSpeechText]
+        running: false
+        onExited: {
+            root.voiceSpeaking = false;
+        }
+    }
+
+    Process {
+        id: speakStopProc
+        command: ["isolinear-agent", "speak", "--stop"]
+        running: false
+    }
+
+    Process {
+        id: handsFreeProc
+        command: ["isolinear-agent", "voice", "--listen"]
+        running: false
+        onExited: {
+            root.handsFreeListening = false;
+        }
+    }
+
+    function stopSpeech(): void {
+        root.voiceSpeaking = false;
+        if (speakProc.running) {
+            speakProc.running = false;
+        }
+        speakStopProc.running = false;
+        speakStopProc.running = true;
+    }
+
+    function speakLatestResponse(): void {
+        if (!root.voiceReplyEnabled) return;
+        var prose = root.responseText ? root.responseText.trim() : "";
+        if (prose.length === 0) return;
+        root.pendingSpeechText = prose;
+        speakProc.running = false;
+        speakProc.running = true;
+    }
+
+    function toggleHandsFreeMode(): void {
+        if (root.handsFreeListening || handsFreeProc.running) {
+            root.handsFreeListening = false;
+            handsFreeProc.running = false;
+            voiceStopProc.running = false;
+            voiceStopProc.running = true;
+        } else {
+            root.handsFreeListening = true;
+            handsFreeProc.running = true;
+        }
+    }
+
+    Process {
         id: wsProc
         property int targetWs: 1
         command: ["isolinear-agent", "dispatch", "--command", "workspace " + targetWs]
@@ -621,6 +695,9 @@ ShellRoot {
             }
             themeProc.running = false;
             themeProc.running = true;
+            if (exitCode === 0) {
+                root.speakLatestResponse();
+            }
         }
     }
 
@@ -671,6 +748,9 @@ ShellRoot {
             }
             themeProc.running = false;
             themeProc.running = true;
+            if (exitCode === 0) {
+                root.speakLatestResponse();
+            }
         }
     }
 
@@ -730,6 +810,7 @@ ShellRoot {
     }
 
     function abortExecution(): void {
+        root.stopSpeech();
         if (agentProc.running) {
             agentProc.running = false;
         }
@@ -756,6 +837,7 @@ ShellRoot {
         var trimmed = p.trim();
         if (trimmed.length === 0) return;
         if (agentProc.running || applyProc.running) return;
+        root.stopSpeech();
 
         // Archive previous turn into the scrollable multi-turn conversation thread
         if (root.currentPrompt.length > 0 && (root.responseText.length > 0 || root.toolEvents.length > 0)) {
@@ -1305,13 +1387,21 @@ ShellRoot {
                         Text {
                             text: root.telAlertLevel === "yellow"
                                 ? ("⚠ " + (root.telAlertSummary.length > 0 ? root.telAlertSummary : "YELLOW ALERT // SERVICE ANOMALY"))
-                                : (root.agentState === "idle" ? "SENSOR ARRAY // NOMINAL" : ("AGENT // " + root.agentState.toUpperCase()))
+                                : (root.voiceSpeaking
+                                    ? "◉ COMPUTER // SPEAKING"
+                                    : (root.handsFreeListening
+                                        ? "🎙 VOICE // HANDS-FREE ACTIVE"
+                                        : (root.agentState === "idle" ? "SENSOR ARRAY // NOMINAL" : ("AGENT // " + root.agentState.toUpperCase()))))
                             font.family: "JetBrains Mono"
                             font.pixelSize: 10
-                            font.bold: root.telAlertLevel === "yellow"
+                            font.bold: root.telAlertLevel === "yellow" || root.voiceSpeaking || root.handsFreeListening
                             color: root.telAlertLevel === "yellow"
                                 ? "#f5a623"
-                                : (root.agentState === "error" ? "#ff4b4b" : (root.agentState === "thinking" ? "#a371f7" : "#8b949e"))
+                                : (root.voiceSpeaking
+                                    ? "#3fb950"
+                                    : (root.handsFreeListening
+                                        ? root.themePurple
+                                        : (root.agentState === "error" ? "#ff4b4b" : (root.agentState === "thinking" ? "#a371f7" : "#8b949e"))))
                         }
                     }
 
@@ -1853,7 +1943,7 @@ ShellRoot {
         // --- Main Modal Card ------------------------------------------------
         Rectangle {
             id: modalCard
-            width: Math.min(880, parent.width - 48)
+            width: Math.min(940, parent.width - 48)
             height: Math.min(640, parent.height - 48)
             anchors.centerIn: parent
             color: root.themeBg
@@ -1861,7 +1951,10 @@ ShellRoot {
             border.width: 2
             radius: 10
             clip: true
-            Keys.onEscapePressed: root.hudOpen = false
+            Keys.onEscapePressed: {
+                root.stopSpeech();
+                root.hudOpen = false;
+            }
 
             // Stop click propagation to backdrop and keep keyboard focus responsive
             MouseArea {
@@ -1880,7 +1973,7 @@ ShellRoot {
                 // --- 1. Header Bar ------------------------------------------
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 12
+                    spacing: 7
 
                     // Sci-Fi Status Badge
                     Rectangle {
@@ -1970,6 +2063,70 @@ ShellRoot {
                             font.family: "JetBrains Mono"
                             font.pixelSize: 10
                             color: root.telAudioMuted ? "#ff4b4b" : "#8b949e"
+                        }
+                    }
+
+                    // Spoken Voice Reply Toggle / Live Speaking Interrupt Pill (v1.4.0)
+                    Rectangle {
+                        height: 22
+                        implicitWidth: voiceReplyText.implicitWidth + 14
+                        Layout.preferredWidth: implicitWidth
+                        radius: 4
+                        color: root.voiceSpeaking
+                            ? "#122a1b"
+                            : (root.voiceReplyEnabled ? root.themeBorder : root.themeSurface)
+                        border.color: root.voiceSpeaking
+                            ? "#3fb950"
+                            : (root.voiceReplyEnabled ? root.themeAccent : root.themeBorder)
+                        Text {
+                            id: voiceReplyText
+                            anchors.centerIn: parent
+                            text: root.voiceSpeaking
+                                ? "■ SPEAKING"
+                                : (root.voiceReplyEnabled ? "🔊 VOICE: ON" : "🔇 VOICE: OFF")
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 9
+                            font.bold: true
+                            color: root.voiceSpeaking
+                                ? "#3fb950"
+                                : (root.voiceReplyEnabled ? root.themeAccent : root.themeMuted)
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (root.voiceSpeaking) {
+                                    root.stopSpeech();
+                                } else {
+                                    root.voiceReplyEnabled = !root.voiceReplyEnabled;
+                                }
+                            }
+                        }
+                    }
+
+                    // Hands-Free VAD Wake-Word Toggle Pill (v1.4.0)
+                    Rectangle {
+                        height: 22
+                        implicitWidth: handsFreeText.implicitWidth + 14
+                        Layout.preferredWidth: implicitWidth
+                        radius: 4
+                        color: root.handsFreeListening ? "#23193b" : root.themeSurface
+                        border.color: root.handsFreeListening ? root.themePurple : root.themeBorder
+                        Text {
+                            id: handsFreeText
+                            anchors.centerIn: parent
+                            text: root.handsFreeListening ? "🎙 HANDS-FREE: ON" : "🎙 HANDS-FREE"
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 9
+                            font.bold: root.handsFreeListening
+                            color: root.handsFreeListening ? root.themePurple : root.themeMuted
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.toggleHandsFreeMode()
                         }
                     }
 
@@ -2712,6 +2869,7 @@ ShellRoot {
                             }
 
                             Keys.onEscapePressed: {
+                                root.stopSpeech();
                                 root.hudOpen = false;
                             }
                         }

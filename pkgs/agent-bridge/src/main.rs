@@ -11,10 +11,11 @@
 #![allow(clippy::missing_errors_doc)]
 
 use agent_bridge::{
-    execute_approved_proposal,
+    execute_approved_proposal, listen_hands_free,
     planner::{emit_event, AgentEvent},
-    query_hud_telemetry, stop_active_voice_recording, undo_last_proposal, AgentOrchestrator,
-    McpClient, ProposalStore, Result, SessionStore,
+    query_hud_telemetry, speak_response, stop_active_tts, stop_active_voice_recording,
+    stop_hands_free_listener, undo_last_proposal, AgentOrchestrator, McpClient, ProposalStore,
+    Result, SessionStore, TtsConfig, VadConfig,
 };
 use clap::{Parser, Subcommand};
 use std::io::Write;
@@ -55,7 +56,7 @@ enum Commands {
     Tools,
     /// Checks connectivity to the sensor-array MCP socket.
     Ping,
-    /// Triggers toggle speech capture, transcription, and submission to the Ambient HUD.
+    /// Triggers push-to-talk or hands-free VAD voice capture, transcription, and HUD dispatch.
     Voice {
         /// Optional maximum recording duration in seconds (defaults to `ISOLINEAR_VOICE_DURATION_SECS` or 15).
         #[arg(short, long)]
@@ -65,9 +66,55 @@ enum Commands {
         #[arg(short, long)]
         model: Option<std::path::PathBuf>,
 
-        /// Explicitly stop an active voice recording and trigger immediate transcription.
+        /// Start (or toggle off) continuous hands-free energy-based VAD voice listening.
+        #[arg(long)]
+        listen: bool,
+
+        /// Optional wake-word prefix required in hands-free mode (e.g. `computer`; pass `""` to disable gating).
+        #[arg(long)]
+        wake_word: Option<String>,
+
+        /// Normalized PCM RMS threshold (`0.0..1.0`) for VAD speech onset detection (default: 0.025).
+        #[arg(long, default_value_t = 0.025)]
+        threshold: f32,
+
+        /// Optional cap on utterances before hands-free mode exits (useful for testing).
+        #[arg(long)]
+        max_utterances: Option<usize>,
+
+        /// Explicitly stop active voice recording, hands-free VAD listener, and active TTS playback.
         #[arg(long)]
         stop: bool,
+    },
+    /// Speaks a concise Ship's Computer response via offline neural/local TTS (`piper-tts` / `espeak-ng`).
+    Speak {
+        /// Response prose or markdown to sanitize and synthesize aloud.
+        #[arg(short, long)]
+        text: Option<String>,
+
+        /// Optional path to a `piper` `.onnx` neural voice model.
+        #[arg(short, long)]
+        model: Option<std::path::PathBuf>,
+
+        /// Speech rate in WPM for `espeak-ng` fallback (default: 175).
+        #[arg(short, long, default_value_t = 175)]
+        rate: u32,
+
+        /// Synthesize WAV without invoking PipeWire/ALSA playback.
+        #[arg(long)]
+        no_play: bool,
+
+        /// Optional path to save the synthesized WAV file.
+        #[arg(long)]
+        output_wav: Option<std::path::PathBuf>,
+
+        /// Immediately interrupt any active TTS playback.
+        #[arg(long)]
+        stop: bool,
+
+        /// Emit structured JSON summary of the synthesis outcome.
+        #[arg(long)]
+        json: bool,
     },
     /// Queries the Universal Memory audit trail and event log.
     Timeline {
@@ -297,14 +344,22 @@ async fn main() -> Result<()> {
         Commands::Voice {
             duration,
             model,
+            listen,
+            wake_word,
+            threshold,
+            max_utterances,
             stop,
         } => {
             if stop {
-                let stopped = stop_active_voice_recording().await;
-                if stopped {
-                    safe_println("STOPPED: active voice recording signaled for transcription");
+                let stopped_rec = stop_active_voice_recording().await;
+                let stopped_vad = stop_hands_free_listener().await;
+                let stopped_tts = stop_active_tts().await;
+                if stopped_rec || stopped_vad || stopped_tts {
+                    safe_println(&format!(
+                        "STOPPED: recording={stopped_rec} hands_free={stopped_vad} tts={stopped_tts}"
+                    ));
                 } else {
-                    safe_println("IDLE: no active voice recording found");
+                    safe_println("IDLE: no active voice recording, VAD listener, or TTS playback");
                 }
                 return Ok(());
             }
@@ -315,9 +370,82 @@ async fn main() -> Result<()> {
             if let Some(d) = duration {
                 config.max_record_seconds = d;
             }
-            if let Err(e) = agent_bridge::trigger_voice_command(&config).await {
+            if listen {
+                let effective_wake = match wake_word {
+                    Some(w) if w.trim().is_empty() => None,
+                    Some(w) => Some(w),
+                    None => Some(config.wake_word.clone()),
+                };
+                let vad = VadConfig {
+                    speech_threshold: threshold.clamp(0.001, 0.9),
+                    wake_word: effective_wake,
+                    max_utterances,
+                    ..Default::default()
+                };
+                if let Err(e) = listen_hands_free(&config, &vad).await {
+                    safe_eprintln(&format!("Hands-free VAD listener failed: {e}"));
+                    std::process::exit(1);
+                }
+            } else if let Err(e) = agent_bridge::trigger_voice_command(&config).await {
                 safe_eprintln(&format!("Voice command failed: {e}"));
                 std::process::exit(1);
+            }
+        }
+        Commands::Speak {
+            text,
+            model,
+            rate,
+            no_play,
+            output_wav,
+            stop,
+            json: as_json,
+        } => {
+            if stop {
+                let stopped = stop_active_tts().await;
+                if as_json {
+                    safe_println(&serde_json::json!({ "stopped": stopped }).to_string());
+                } else if stopped {
+                    safe_println("STOPPED: interrupted active TTS playback");
+                } else {
+                    safe_println("IDLE: no active TTS playback");
+                }
+                return Ok(());
+            }
+            let Some(prose) = text else {
+                safe_eprintln("Provide --text <prose> or --stop");
+                std::process::exit(1);
+            };
+            let cfg = TtsConfig {
+                voice_model: model,
+                rate_wpm: rate,
+                play_audio: !no_play,
+                output_wav,
+            };
+            match speak_response(&prose, &cfg).await {
+                Ok(outcome) => {
+                    if as_json {
+                        safe_println(&serde_json::to_string_pretty(&outcome)?);
+                    } else {
+                        safe_println(&format!(
+                            "SPOKEN [{}]: {} bytes ({} ms, played={}, interrupted={})",
+                            outcome.engine,
+                            outcome.wav_bytes,
+                            outcome.duration_ms,
+                            outcome.played,
+                            outcome.interrupted
+                        ));
+                    }
+                }
+                Err(e) => {
+                    if as_json {
+                        safe_println(
+                            &serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
+                        );
+                    } else {
+                        safe_eprintln(&format!("Speech synthesis failed: {e}"));
+                    }
+                    std::process::exit(1);
+                }
             }
         }
         Commands::Timeline {

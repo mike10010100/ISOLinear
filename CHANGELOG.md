@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-14
+
+### Added
+
+- **Offline Ship's Computer Voice Synthesis & Mid-Flight Interruption (`pkgs/agent-bridge/src/voice.rs`, `pkgs/agent-bridge/src/main.rs`, `modules/isolinear.nix`, `hosts/workstation/default.nix`)**:
+  - Added `isolinear-agent speak --text <prose> [--model <onnx>] [--rate <wpm>] [--no-play] [--output-wav <path>] [--stop] [--json]` with automatic markdown/code-fence stripping (`sanitize_text_for_speech`), offline neural `piper-tts` ONNX auto-detection, and lightweight `espeak-ng` WAV synthesis + PipeWire (`pw-play`) / ALSA (`aplay`) playback.
+  - Added PID-tracked instant TTS interruption (`stop_active_tts`) triggered automatically on voice barge-in, new HUD prompts, `Esc`, `[■ ABORT]`, or `isolinear-agent speak --stop` / `voice --stop`.
+  - Added declarative NixOS options `isolinear.services.agent-bridge.speech.{ttsEnable,ttsBackend,ttsPackage,ttsModelPath,ttsAutoSpeak,wakeWord}` (enabling lightweight offline `espeak-ng` TTS by default on `workstation`/`vm` while keeping `piper` opt-in).
+- **Hands-Free PipeWire VAD & Optional `"Computer"` Wake-Word Mode (`pkgs/agent-bridge/src/voice.rs`, `home/modules/desktop/hud/shell.qml`)**:
+  - Added pure-Rust RIFF/WAVE 16-bit PCM parsing and normalized RMS Voice Activity Detection (`compute_wav_rms_i16`, `write_pcm16_wav`, `extract_wake_word_command`) plus `isolinear-agent voice --listen [--wake-word computer] [--threshold 0.025]` with automatic TTS barge-in on speech onset and ambient speech gating.
+  - Added interactive **`[ 🔊 VOICE: ON/OFF ]`** / **`[ ■ SPEAKING ]`** and **`[ 🎙 HANDS-FREE ]`** toggle pills in the Quickshell Ambient HUD header, live top-bar speaking/hands-free status indicators, and `setSpeaking` / `setHandsFree` / `toggleVoiceReply` IPC handlers.
+
 ## [1.3.0] - 2026-12-14
 
 ### Added
