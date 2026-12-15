@@ -138,6 +138,10 @@ ShellRoot {
     property bool screensaverOpen: false
     property string screensaverUrl: ""
     property int screensaverRev: 1
+    // Live Click-Through On-Screen Visual Annotations (v1.2.0)
+    property bool annotationsOpen: false
+    property var annotationItems: []
+    property string annotationSummary: ""
 
     // --- IPC Handler --------------------------------------------------------
     IpcHandler {
@@ -216,8 +220,64 @@ ShellRoot {
             }
         }
 
+        function reloadAnnotations(): void {
+            annotationsProc.running = false;
+            annotationsProc.running = true;
+        }
+
+        function clearAnnotations(): void {
+            annotationExpiryTimer.stop();
+            root.annotationItems = [];
+            root.annotationSummary = "";
+            root.annotationsOpen = false;
+            if (typeof annotationCanvas !== "undefined") {
+                annotationCanvas.requestPaint();
+            }
+        }
+
         function ping(): string {
             return "pong";
+        }
+    }
+
+    // --- Live On-Screen Visual Annotations Loader (v1.2.0) ------------------
+    Process {
+        id: annotationsProc
+        command: ["isolinear-agent", "annotations"]
+        running: false
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var data = JSON.parse(this.text);
+                    var items = data.annotations || [];
+                    root.annotationItems = items;
+                    root.annotationSummary = data.summary || "";
+                    if (items.length > 0) {
+                        root.annotationsOpen = true;
+                        var ttlMs = Math.max(2, Math.min(120, data.ttl_secs || 15)) * 1000;
+                        annotationExpiryTimer.interval = ttlMs;
+                        annotationExpiryTimer.restart();
+                        annotationCanvas.requestPaint();
+                    } else {
+                        annotationExpiryTimer.stop();
+                        root.annotationsOpen = false;
+                    }
+                } catch (e) {
+                    // Ignore transient annotation parse errors
+                }
+            }
+        }
+    }
+
+    Timer {
+        id: annotationExpiryTimer
+        interval: 15000
+        repeat: false
+        onTriggered: {
+            root.annotationItems = [];
+            root.annotationSummary = "";
+            root.annotationsOpen = false;
         }
     }
 
@@ -1410,6 +1470,139 @@ ShellRoot {
                         horizontalAlignment: Text.AlignHCenter
                     }
                 }
+            }
+        }
+    }
+
+    // --- Click-Through On-Screen Visual Annotation Overlay (v1.2.0) ---------
+    PanelWindow {
+        id: annotationWindow
+        anchors {
+            top: true
+            bottom: true
+            left: true
+            right: true
+        }
+        color: "transparent"
+        visible: root.annotationsOpen && root.annotationItems.length > 0
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        // Empty input mask ensures clicks pass directly through to underlying apps
+        mask: Region {}
+
+        Canvas {
+            id: annotationCanvas
+            anchors.fill: parent
+            onPaint: {
+                var ctx = getContext("2d");
+                ctx.clearRect(0, 0, width, height);
+                var items = root.annotationItems || [];
+                for (var i = 0; i < items.length; i++) {
+                    var a = items[i];
+                    var col = a.color || root.themeAccent.toString();
+                    if (a.kind === "spotlight") {
+                        ctx.save();
+                        ctx.fillStyle = "rgba(4, 6, 12, 0.52)";
+                        ctx.fillRect(0, 0, width, height);
+                        ctx.clearRect(a.x, a.y, a.width, a.height);
+                        ctx.strokeStyle = col;
+                        ctx.lineWidth = 3;
+                        ctx.strokeRect(a.x, a.y, a.width, a.height);
+                        ctx.restore();
+                    } else if (a.kind === "arrow" && a.to_x !== undefined && a.to_y !== undefined) {
+                        var sx = a.x;
+                        var sy = a.y;
+                        var tx = a.to_x;
+                        var ty = a.to_y;
+                        var angle = Math.atan2(ty - sy, tx - sx);
+                        var headLen = 14;
+                        ctx.save();
+                        ctx.strokeStyle = col;
+                        ctx.fillStyle = col;
+                        ctx.lineWidth = 3;
+                        ctx.beginPath();
+                        ctx.moveTo(sx, sy);
+                        ctx.lineTo(tx, ty);
+                        ctx.stroke();
+                        ctx.beginPath();
+                        ctx.moveTo(tx, ty);
+                        ctx.lineTo(tx - headLen * Math.cos(angle - Math.PI / 6), ty - headLen * Math.sin(angle - Math.PI / 6));
+                        ctx.lineTo(tx - headLen * Math.cos(angle + Math.PI / 6), ty - headLen * Math.sin(angle + Math.PI / 6));
+                        ctx.closePath();
+                        ctx.fill();
+                        ctx.restore();
+                    }
+                }
+            }
+        }
+
+        Repeater {
+            model: root.annotationItems
+
+            Item {
+                property var ann: modelData
+                property color annColor: ann.color || root.themeAccent
+                x: ann.x
+                y: ann.y
+                width: ann.kind === "arrow" ? 1 : (ann.width || 180)
+                height: ann.kind === "arrow" ? 1 : (ann.height || 44)
+
+                // Glowing LCARS bounding box for box / callout / spotlight
+                Rectangle {
+                    visible: ann.kind !== "arrow"
+                    anchors.fill: parent
+                    radius: 8
+                    color: Qt.rgba(annColor.r, annColor.g, annColor.b, 0.14)
+                    border.color: annColor
+                    border.width: 2
+                }
+
+                // Floating high-contrast callout label pill
+                Rectangle {
+                    visible: (ann.label || "").length > 0
+                    x: 0
+                    y: ann.kind === "arrow" ? -14 : (ann.y > 42 ? -30 : height + 6)
+                    height: 24
+                    width: annLabelText.implicitWidth + 18
+                    radius: 6
+                    color: Qt.rgba(root.themeBgDark.r, root.themeBgDark.g, root.themeBgDark.b, 0.94)
+                    border.color: annColor
+                    border.width: 1
+
+                    Text {
+                        id: annLabelText
+                        anchors.centerIn: parent
+                        text: ann.label || ""
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 11
+                        font.bold: true
+                        color: annColor
+                    }
+                }
+            }
+        }
+
+        // Bottom guidance banner
+        Rectangle {
+            visible: root.annotationSummary.length > 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 28
+            height: 30
+            width: annSummaryText.implicitWidth + 28
+            radius: 15
+            color: Qt.rgba(root.themeBgDark.r, root.themeBgDark.g, root.themeBgDark.b, 0.92)
+            border.color: root.themeAccent
+            border.width: 1
+
+            Text {
+                id: annSummaryText
+                anchors.centerIn: parent
+                text: "◈ " + root.annotationSummary
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                color: root.themeText
             }
         }
     }

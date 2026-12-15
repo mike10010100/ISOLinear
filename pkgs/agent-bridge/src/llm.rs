@@ -140,6 +140,9 @@ pub struct ChatMessage {
     /// Optional tool call identifier pairing a `role: "tool"` result to an assistant tool call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Optional base64-encoded PNG images attached for multimodal vision models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<String>>,
 }
 
 impl ChatMessage {
@@ -151,6 +154,7 @@ impl ChatMessage {
             content: content.into(),
             tool_calls: None,
             tool_call_id: None,
+            images: None,
         }
     }
 
@@ -162,6 +166,19 @@ impl ChatMessage {
             content: content.into(),
             tool_calls: None,
             tool_call_id: None,
+            images: None,
+        }
+    }
+
+    /// Creates a multimodal user message with attached base64 PNG images.
+    #[must_use]
+    pub fn user_with_images(content: impl Into<String>, images: Vec<String>) -> Self {
+        Self {
+            role: "user".to_string(),
+            content: content.into(),
+            tool_calls: None,
+            tool_call_id: None,
+            images: (!images.is_empty()).then_some(images),
         }
     }
 
@@ -173,6 +190,7 @@ impl ChatMessage {
             content: content.into(),
             tool_calls,
             tool_call_id: None,
+            images: None,
         }
     }
 
@@ -190,6 +208,23 @@ impl ChatMessage {
             content: content.into(),
             tool_calls: None,
             tool_call_id,
+            images: None,
+        }
+    }
+
+    /// Creates a multimodal tool response carrying base64 PNG screen captures.
+    #[must_use]
+    pub fn tool_with_images(
+        tool_call_id: Option<String>,
+        content: impl Into<String>,
+        images: Vec<String>,
+    ) -> Self {
+        Self {
+            role: "tool".to_string(),
+            content: content.into(),
+            tool_calls: None,
+            tool_call_id,
+            images: (!images.is_empty()).then_some(images),
         }
     }
 }
@@ -356,6 +391,11 @@ impl LlmClient {
                         obj["tool_calls"] = Value::Array(formatted_calls);
                     }
                 }
+                if let Some(ref imgs) = m.images {
+                    if !imgs.is_empty() {
+                        obj["images"] = json!(imgs);
+                    }
+                }
                 obj
             })
             .collect()
@@ -503,50 +543,91 @@ impl LlmClient {
     }
 
     /// Formats conversation messages into strict `OpenAI` Chat Completions JSON schema,
-    /// wrapping assistant `tool_calls` with `type: "function"` + stringified arguments and
-    /// attaching `tool_call_id` to `role: "tool"` messages.
+    /// wrapping assistant `tool_calls` with `type: "function"` + stringified arguments,
+    /// attaching `tool_call_id` to `role: "tool"` messages, and emitting multimodal `image_url`
+    /// content arrays for vision frames.
     #[must_use]
     pub fn format_openai_messages(messages: &[ChatMessage]) -> Vec<Value> {
-        messages
-            .iter()
-            .map(|m| {
-                let mut obj = json!({
-                    "role": m.role,
-                    "content": m.content,
-                });
-                if m.role == "assistant" {
-                    if let Some(ref calls) = m.tool_calls {
-                        let formatted_calls: Vec<Value> = calls
-                            .iter()
-                            .enumerate()
-                            .map(|(idx, tc)| {
-                                let call_id =
-                                    tc.id.clone().unwrap_or_else(|| format!("call_{idx}"));
-                                let args_str = serde_json::to_string(&tc.arguments)
-                                    .unwrap_or_else(|_| "{}".to_string());
-                                json!({
-                                    "id": call_id,
-                                    "type": "function",
-                                    "function": {
-                                        "name": tc.name,
-                                        "arguments": args_str,
-                                    }
-                                })
+        let mut out = Vec::with_capacity(messages.len());
+        for m in messages {
+            let mut obj = json!({
+                "role": m.role,
+                "content": m.content,
+            });
+            if m.role == "assistant" {
+                if let Some(ref calls) = m.tool_calls {
+                    let formatted_calls: Vec<Value> = calls
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, tc)| {
+                            let call_id = tc.id.clone().unwrap_or_else(|| format!("call_{idx}"));
+                            let args_str = serde_json::to_string(&tc.arguments)
+                                .unwrap_or_else(|_| "{}".to_string());
+                            json!({
+                                "id": call_id,
+                                "type": "function",
+                                "function": {
+                                    "name": tc.name,
+                                    "arguments": args_str,
+                                }
                             })
-                            .collect();
-                        obj["tool_calls"] = Value::Array(formatted_calls);
+                        })
+                        .collect();
+                    obj["tool_calls"] = Value::Array(formatted_calls);
+                }
+            }
+            if m.role == "tool" {
+                let call_id = m
+                    .tool_call_id
+                    .clone()
+                    .unwrap_or_else(|| "call_0".to_string());
+                obj["tool_call_id"] = Value::String(call_id);
+                out.push(obj);
+                // OpenAI Chat Completions only accepts image_url blocks inside `user` messages.
+                if let Some(ref imgs) = m.images {
+                    if !imgs.is_empty() {
+                        let mut parts = vec![json!({
+                            "type": "text",
+                            "text": "Captured Wayland screen image from tool result:"
+                        })];
+                        for b64 in imgs {
+                            parts.push(json!({
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": format!("data:image/png;base64,{b64}")
+                                }
+                            }));
+                        }
+                        out.push(json!({
+                            "role": "user",
+                            "content": parts,
+                        }));
                     }
                 }
-                if m.role == "tool" {
-                    let call_id = m
-                        .tool_call_id
-                        .clone()
-                        .unwrap_or_else(|| "call_0".to_string());
-                    obj["tool_call_id"] = Value::String(call_id);
+                continue;
+            }
+            if m.role == "user" {
+                if let Some(ref imgs) = m.images {
+                    if !imgs.is_empty() {
+                        let mut parts = vec![json!({
+                            "type": "text",
+                            "text": m.content,
+                        })];
+                        for b64 in imgs {
+                            parts.push(json!({
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": format!("data:image/png;base64,{b64}")
+                                }
+                            }));
+                        }
+                        obj["content"] = Value::Array(parts);
+                    }
                 }
-                obj
-            })
-            .collect()
+            }
+            out.push(obj);
+        }
+        out
     }
 
     async fn stream_openai<F>(
@@ -791,10 +872,31 @@ impl LlmClient {
                         .tool_call_id
                         .clone()
                         .unwrap_or_else(|| "toolu_0".to_string());
+                    let tool_content = m
+                        .images
+                        .as_ref()
+                        .filter(|imgs| !imgs.is_empty())
+                        .map_or_else(
+                            || Value::String(m.content.clone()),
+                            |imgs| {
+                                let mut blocks = vec![json!({ "type": "text", "text": m.content })];
+                                for b64 in imgs {
+                                    blocks.push(json!({
+                                        "type": "image",
+                                        "source": {
+                                            "type": "base64",
+                                            "media_type": "image/png",
+                                            "data": b64,
+                                        }
+                                    }));
+                                }
+                                Value::Array(blocks)
+                            },
+                        );
                     let block = json!({
                         "type": "tool_result",
                         "tool_use_id": call_id,
-                        "content": m.content,
+                        "content": tool_content,
                     });
                     // Merge adjacent tool_result blocks into a single user message per Anthropic schema
                     if let Some(last) = formatted_msgs.last_mut() {
@@ -809,9 +911,22 @@ impl LlmClient {
                     formatted_msgs.push(json!({ "role": "user", "content": [block] }));
                 }
                 _ => {
+                    let mut blocks = vec![json!({ "type": "text", "text": m.content })];
+                    if let Some(ref imgs) = m.images {
+                        for b64 in imgs {
+                            blocks.push(json!({
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": "image/png",
+                                    "data": b64,
+                                }
+                            }));
+                        }
+                    }
                     formatted_msgs.push(json!({
                         "role": "user",
-                        "content": [{ "type": "text", "text": m.content }],
+                        "content": blocks,
                     }));
                 }
             }
@@ -1052,20 +1167,42 @@ impl LlmClient {
                     } else {
                         json!({ "result": parsed_resp })
                     };
+                    let mut parts = vec![json!({
+                        "functionResponse": {
+                            "name": fn_name,
+                            "response": resp_obj,
+                        }
+                    })];
+                    if let Some(ref imgs) = m.images {
+                        for b64 in imgs {
+                            parts.push(json!({
+                                "inlineData": {
+                                    "mimeType": "image/png",
+                                    "data": b64,
+                                }
+                            }));
+                        }
+                    }
                     contents.push(json!({
                         "role": "user",
-                        "parts": [{
-                            "functionResponse": {
-                                "name": fn_name,
-                                "response": resp_obj,
-                            }
-                        }]
+                        "parts": parts,
                     }));
                 }
                 _ => {
+                    let mut parts = vec![json!({ "text": m.content })];
+                    if let Some(ref imgs) = m.images {
+                        for b64 in imgs {
+                            parts.push(json!({
+                                "inlineData": {
+                                    "mimeType": "image/png",
+                                    "data": b64,
+                                }
+                            }));
+                        }
+                    }
                     contents.push(json!({
                         "role": "user",
-                        "parts": [{ "text": m.content }]
+                        "parts": parts,
                     }));
                 }
             }
@@ -1461,5 +1598,59 @@ mod tests {
             "warp_amber"
         );
         assert_eq!(payload["tools"][0]["function"]["name"], "theme_set");
+    }
+
+    #[test]
+    fn test_multimodal_vision_payloads_all_four_providers() {
+        let fake_b64 = "iVBORw0KGgo=".to_string();
+        let calls = vec![LlmToolCall {
+            id: Some("call_vis_1".to_string()),
+            name: "screen_capture".to_string(),
+            arguments: json!({}),
+        }];
+        let msgs = vec![
+            ChatMessage::system("Ship Computer"),
+            ChatMessage::user_with_images("What is on screen?", vec![fake_b64.clone()]),
+            ChatMessage::assistant("", Some(calls)),
+            ChatMessage::tool_with_images(
+                Some("call_vis_1".to_string()),
+                r#"{"width":1920,"height":1080}"#,
+                vec![fake_b64.clone()],
+            ),
+        ];
+
+        // 1. Ollama
+        let ollama = LlmClient::format_ollama_messages(&msgs);
+        assert_eq!(ollama[1]["images"][0], fake_b64);
+        assert_eq!(ollama[3]["images"][0], fake_b64);
+
+        // 2. OpenAI (user inline + synthetic user follow-up after tool message)
+        let openai = LlmClient::format_openai_messages(&msgs);
+        assert_eq!(openai[1]["content"][1]["type"], "image_url");
+        assert_eq!(openai[3]["role"], "tool");
+        assert_eq!(openai[4]["role"], "user");
+        assert_eq!(
+            openai[4]["content"][1]["image_url"]["url"],
+            format!("data:image/png;base64,{fake_b64}")
+        );
+
+        // 3. Anthropic (image block inside user and inside tool_result content array)
+        let anthropic = LlmClient::format_anthropic_payload("claude-sonnet-4", &msgs, &[]);
+        assert_eq!(anthropic["messages"][0]["content"][1]["type"], "image");
+        assert_eq!(
+            anthropic["messages"][2]["content"][0]["content"][1]["source"]["data"],
+            fake_b64
+        );
+
+        // 4. Gemini (inlineData parts)
+        let gemini = LlmClient::format_gemini_payload(&msgs, &[]);
+        assert_eq!(
+            gemini["contents"][0]["parts"][1]["inlineData"]["data"],
+            fake_b64
+        );
+        assert_eq!(
+            gemini["contents"][2]["parts"][1]["inlineData"]["mimeType"],
+            "image/png"
+        );
     }
 }
