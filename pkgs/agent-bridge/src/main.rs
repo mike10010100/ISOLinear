@@ -159,6 +159,16 @@ enum Commands {
     },
     /// Dismisses the active Dynamic QML Canvas overlay via `sensor-array`.
     CanvasDismiss,
+    /// Dispatches an allowlisted interactive Barkley HMI action from a Dynamic QML Canvas panel.
+    CanvasAct {
+        /// Allowlisted MCP tool name (e.g. `audio_set_volume`, `theme_set`, `display_set_brightness`).
+        #[arg(short, long)]
+        tool: String,
+
+        /// JSON object arguments for the allowlisted tool.
+        #[arg(short, long, default_value = "{}")]
+        args: String,
+    },
     /// Smart Intent Opener: detect MIME type, isolate untrusted downloads, or launch on-demand Nix capability.
     Open {
         /// Target file path or `file://` URI.
@@ -624,6 +634,21 @@ async fn main() -> Result<()> {
                     .await;
             }
             safe_println(&serde_json::json!({ "aborted": true, "reason": reason }).to_string());
+        }
+        Commands::CanvasAct { tool, args } => {
+            let parsed_args: serde_json::Value = serde_json::from_str(&args).map_err(|e| {
+                agent_bridge::AgentError::InvalidRequest(format!("Invalid JSON args: {e}"))
+            })?;
+            match agent_bridge::execute_hmi_action(&mcp, &tool, parsed_args).await {
+                Ok(out) => safe_println(&serde_json::to_string(&out)?),
+                Err(e) => {
+                    safe_println(
+                        &serde_json::json!({ "ok": false, "tool": tool, "error": e.to_string() })
+                            .to_string(),
+                    );
+                    std::process::exit(1);
+                }
+            }
         }
         Commands::Context => {
             let summary = agent_bridge::planner::build_ambient_context_summary(&mcp).await;

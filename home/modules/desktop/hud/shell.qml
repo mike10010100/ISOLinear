@@ -106,11 +106,95 @@ ShellRoot {
     }
 
     function syncCanvasTelemetry(): void {
-        if (dynamicCanvasLoader.item && ("liveTelemetry" in dynamicCanvasLoader.item)) {
-            dynamicCanvasLoader.item.liveTelemetry = root.liveTelemetry;
+        if (dynamicCanvasLoader.item) {
+            if ("liveTelemetry" in dynamicCanvasLoader.item) {
+                dynamicCanvasLoader.item.liveTelemetry = root.liveTelemetry;
+            }
+            if ("hmiBridge" in dynamicCanvasLoader.item) {
+                dynamicCanvasLoader.item.hmiBridge = hmiBridge;
+            }
         }
         if (screensaverLoader.item && ("liveTelemetry" in screensaverLoader.item)) {
             screensaverLoader.item.liveTelemetry = root.liveTelemetry;
+        }
+    }
+
+    // --- Interactive "Barkley HMI" Canvas Action Bridge (v1.3.0) ------------
+    QtObject {
+        id: hmiBridge
+        property bool busy: false
+        property string lastAction: ""
+        property string lastStatus: "READY"
+        property string lastError: ""
+        property string pendingTool: ""
+        property string pendingArgs: "{}"
+        property var queue: []
+
+        function dispatchNext(): void {
+            if (canvasActProc.running || queue.length === 0) {
+                return;
+            }
+            var q = queue.slice();
+            var next = q.shift();
+            queue = q;
+            pendingTool = next.tool;
+            pendingArgs = JSON.stringify(next.args || {});
+            lastAction = next.tool;
+            lastStatus = "EXECUTING " + next.tool.toUpperCase();
+            lastError = "";
+            busy = true;
+            canvasActProc.running = true;
+        }
+
+        function callTool(toolName: string, argsObj: var): void {
+            if (!toolName || toolName.length === 0) return;
+            var q = queue.slice();
+            if (q.length >= 16) {
+                q.shift();
+            }
+            q.push({ tool: toolName, args: argsObj || {} });
+            queue = q;
+            dispatchNext();
+        }
+
+        function setVolume(level: real): void {
+            var clamped = Math.max(0.0, Math.min(1.5, Number(level)));
+            callTool("audio_set_volume", { volume: clamped, mute: false });
+        }
+
+        function toggleMute(): void {
+            callTool("audio_set_volume", { mute: !root.telAudioMuted });
+        }
+
+        function setBrightness(pct: real): void {
+            var clamped = Math.max(1, Math.min(100, Math.round(Number(pct))));
+            callTool("display_set_brightness", { percentage: clamped });
+        }
+
+        function media(action: string): void {
+            callTool("media_control", { action: String(action) });
+        }
+
+        function setTheme(preset: string): void {
+            callTool("theme_set", { preset: String(preset) });
+        }
+
+        function switchWorkspace(ws: int): void {
+            var n = Math.max(1, Math.min(10, Math.round(Number(ws))));
+            root.telWorkspace = n;
+            callTool("hyprland_dispatch", { command: "workspace " + n });
+        }
+
+        function toggleBluetooth(powered: bool): void {
+            callTool("bluetooth_control", { action: powered ? "power_on" : "power_off" });
+        }
+
+        function lockScreen(): void {
+            callTool("system_session_control", { action: "lock" });
+        }
+
+        function notify(summary: string, body: string): void {
+            callTool("notify_send", { summary: String(summary), body: String(body || "") });
         }
     }
 
@@ -325,6 +409,44 @@ ShellRoot {
                 } catch (e) {
                     // Ignore transient theme parse error
                 }
+            }
+        }
+    }
+
+    Process {
+        id: canvasActProc
+        command: ["isolinear-agent", "canvas-act", "--tool", hmiBridge.pendingTool, "--args", hmiBridge.pendingArgs]
+        running: false
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var res = JSON.parse(this.text);
+                    if (res && res.ok) {
+                        hmiBridge.lastStatus = "OK // " + (res.tool || hmiBridge.pendingTool).toUpperCase();
+                        hmiBridge.lastError = "";
+                    } else if (res && res.error) {
+                        hmiBridge.lastStatus = "BLOCKED";
+                        hmiBridge.lastError = String(res.error);
+                    }
+                } catch (e) {
+                    // Ignore non-JSON trailing output
+                }
+            }
+        }
+
+        onExited: (exitCode, exitStatus) => {
+            if (exitCode !== 0 && hmiBridge.lastError.length === 0) {
+                hmiBridge.lastStatus = "ERROR (" + exitCode + ")";
+            }
+            hmiBridge.busy = false;
+            themeProc.running = false;
+            themeProc.running = true;
+            if (!telemetryProc.running) {
+                telemetryProc.running = true;
+            }
+            if (hmiBridge.queue.length > 0) {
+                hmiBridge.dispatchNext();
             }
         }
     }
@@ -1326,8 +1448,8 @@ ShellRoot {
             top: 48
             right: 16
         }
-        implicitWidth: 560
-        implicitHeight: 380
+        implicitWidth: 580
+        implicitHeight: 430
         color: "transparent"
         visible: root.canvasOpen && root.canvasQmlUrl.length > 0
         exclusionMode: ExclusionMode.Ignore

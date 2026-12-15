@@ -1,0 +1,10 @@
+[chip]
+id = "bridge-control-console"
+name = "Barkley Bridge Control Console"
+version = "1.0.0"
+kind = "qml_panel"
+description = "Interactive Barkley HMI Bridge Control Console with live PipeWire volume mixer, atmosphere theme switcher, media transport, and workspace routing."
+author = "isolinear-core"
+entrypoint = "panel.qml"
+tags = ["hmi", "barkley", "console", "audio", "theme", "interactive", "qml"]
+integrity = "sha256:5e49d199876fa37eb99d032c987167be232244fbf1b431578dc8a99fedee45e4"

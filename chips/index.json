@@ -34,6 +34,17 @@
       "tags": ["media", "audio", "video", "studio", "nixos", "adaptive"],
       "source": "github:mike10010100/ISOLinear#media-studio-module",
       "integrity": "sha256:b94dafe8cbc783f38f7031752d42fbcc3f4c04f36830f68d7448084e55c1776f"
+    },
+    {
+      "id": "bridge-control-console",
+      "name": "Barkley Bridge Control Console",
+      "version": "1.0.0",
+      "kind": "qml_panel",
+      "description": "Interactive Barkley HMI Bridge Control Console with live PipeWire volume mixer, atmosphere theme switcher, media transport, and workspace routing.",
+      "author": "isolinear-core",
+      "tags": ["hmi", "barkley", "console", "audio", "theme", "interactive", "qml"],
+      "source": "github:mike10010100/ISOLinear#bridge-control-console",
+      "integrity": "sha256:5e49d199876fa37eb99d032c987167be232244fbf1b431578dc8a99fedee45e4"
     }
   ]
 }

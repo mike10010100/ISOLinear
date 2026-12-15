@@ -1288,4 +1288,21 @@ mod tests {
         assert_eq!(mgr.get_annotations().annotations.len(), 0);
         Ok(())
     }
+
+    #[test]
+    fn test_interactive_barkley_hmi_templates_pass_qml_validation() {
+        let control =
+            templates::render_schematic_qml("control_console", "Barkley Console", "#00e5ff");
+        assert!(validate_qml_source(&control).is_ok());
+        assert!(control.contains("property var hmiBridge"));
+        assert!(control.contains("hmiBridge.setVolume"));
+        assert!(control.contains("hmiBridge.setTheme"));
+
+        let streaming =
+            templates::render_schematic_qml("streaming_console", "Studio Console", "#f5a623");
+        assert!(validate_qml_source(&streaming).is_ok());
+        assert!(streaming.contains("property var hmiBridge"));
+        assert!(streaming.contains("hmiBridge.setBrightness"));
+        assert!(streaming.contains("hmiBridge.media"));
+    }
 }
