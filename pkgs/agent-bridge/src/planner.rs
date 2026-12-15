@@ -263,6 +263,7 @@ impl AgentOrchestrator {
             For multi-step repository edits and tests, use `holodeck_session_create`, `holodeck_session_exec`, `holodeck_session_diff`, and `holodeck_session_destroy`.\n\
             For shareable community capabilities (QML panels, screensavers, themes, adaptive NixOS modules, and dynamic `mcp_tool` capabilities), use `chip_search`, `chip_install`, `chip_create`, `chip_verify`, `chip_remove`, and `chip_export`.\n\
             To extend the OS at runtime with a brand-new reusable MCP tool without recompiling Rust, call `chip_create` with `kind: \"mcp_tool\"`, `install: true`, `content` (an `sh` or `python3` script reading caller JSON args from `$ISOLINEAR_TOOL_ARGS`), and `tool_descriptor` (`tool_name` in lowercase snake_case not starting with reserved built-in prefixes, `input_schema`, `runtime`, `allow_network`, `verifier_args`, `verifier_expect_json` or `verifier_expect_substring`), then call `chip_verify` with `chip_id` to run the deterministic Bubblewrap Holodeck verifier and stamp its cryptographic VerifierMark — once verified, the new tool is immediately registered live in your tool list and callable right away!\n\
+            For durable, autonomous background monitoring (\"Standing Orders\" — watching CPU, RAM, battery, systemd units, or any runtime-verified dynamic `mcp_tool` chip on a schedule with zero LLM polling cost), use `orders_create`, `orders_list`, `orders_run_now`, `orders_toggle`, and `orders_delete`. `orders_create` accepts `check: {{\"kind\": \"mcp_tool\", \"tool_name\": \"...\", \"arguments\": {{}}}}`, `condition: {{\"kind\": \"json_number_gt\"|\"json_number_lt\"|\"contains\"|\"not_contains\"|\"json_array_non_empty\"|\"is_error\", ...}}`, and `action: {{\"kind\": \"notify\"|\"canvas_annotate\"|\"speak\"|\"record_alert\", ...}}` (exact `system_get_health` paths: `memory.used_percent`, `load_average.one_min`, `thermals.0.temp_celsius`, `uptime_secs`; `disk_usage_analyzer` path: `mounts.2.used_pct`).\n\
             For visual screen inspection or on-screen guidance, use `screen_capture` (multimodal vision), `canvas_annotate` (click-through highlights, boxes, arrows, spotlights), and `canvas_clear_annotations`.\n\
             Always prefer native D-Bus/MCP/Nix tools first; only use `input_act` as an opt-in GUI fallback for third-party apps that expose no native API, and call `input_abort` immediately if asked to stop.\n\
             For self-modifying declarative OS changes, write a NixOS module for `modules/adaptive/<name>.nix`, verify it in a detached flake worktree with `os_validate_adaptive_module`, and stage it via `propose_action_card`.\n\
@@ -567,7 +568,9 @@ impl AgentOrchestrator {
             self.handle_input_abort_intent().await?;
         }
         // 0b. Dynamic QML Canvas, Live Schematics, Screensavers & Live Theme Engine (Tier 1)
-        else if is_canvas_dismiss_prompt(&p_lower) {
+        else if p_lower.contains("standing order") || p_lower.contains("list orders") {
+            self.handle_list_standing_orders().await?;
+        } else if is_canvas_dismiss_prompt(&p_lower) {
             self.handle_canvas_dismiss().await?;
         } else if is_canvas_list_prompt(&p_lower) {
             self.handle_canvas_list().await?;
@@ -1545,6 +1548,52 @@ impl AgentOrchestrator {
                 });
             }
         }
+        Ok(())
+    }
+
+    async fn handle_list_standing_orders(&self) -> Result<()> {
+        emit_event(&AgentEvent::Thought {
+            content: "Querying active Standing Orders from Sensor Array...".to_string(),
+        });
+        let val = self.mcp.call_tool("orders_list", json!({})).await?;
+        emit_event(&AgentEvent::ToolResult {
+            name: "orders_list".to_string(),
+            output: val.clone(),
+            is_error: false,
+        });
+        let orders = val
+            .get("orders")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if orders.is_empty() {
+            emit_event(&AgentEvent::Token {
+                content: "No Standing Orders are currently configured. Ask me to watch any system metric, service, or verified `mcp_tool` chip on a schedule.".to_string(),
+            });
+            return Ok(());
+        }
+        let mut lines = vec!["### Active Standing Orders\n".to_string()];
+        for o in orders {
+            let id = o.get("id").and_then(Value::as_str).unwrap_or("?");
+            let name = o.get("name").and_then(Value::as_str).unwrap_or("");
+            let enabled = o.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            let status = o
+                .get("last_status")
+                .and_then(Value::as_str)
+                .unwrap_or("pending");
+            let interval = o.get("interval_secs").and_then(Value::as_u64).unwrap_or(60);
+            let obs = o
+                .get("last_observation")
+                .and_then(Value::as_str)
+                .unwrap_or("not yet evaluated");
+            let state = if enabled { "ON" } else { "PAUSED" };
+            lines.push(format!(
+                "- **`{id}`** ({name}) — `{state}` | `{status}` | every `{interval}s` — {obs}"
+            ));
+        }
+        emit_event(&AgentEvent::Token {
+            content: lines.join("\n"),
+        });
         Ok(())
     }
 

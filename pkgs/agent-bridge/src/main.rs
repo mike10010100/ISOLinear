@@ -52,6 +52,32 @@ enum Commands {
     LlmStatus,
     /// Queries real-time compact system telemetry for the HUD header.
     Telemetry,
+    /// Lists, evaluates, pauses, resumes, or deletes durable Standing Orders via `sensor-array`.
+    Orders {
+        /// List all configured Standing Orders (default when no action flag is supplied).
+        #[arg(long)]
+        list: bool,
+
+        /// Immediately evaluate a Standing Order by slug identifier.
+        #[arg(long)]
+        run: Option<String>,
+
+        /// Enable (resume) a paused Standing Order by slug identifier.
+        #[arg(long)]
+        enable: Option<String>,
+
+        /// Disable (pause) an active Standing Order by slug identifier.
+        #[arg(long)]
+        disable: Option<String>,
+
+        /// Delete a Standing Order permanently by slug identifier.
+        #[arg(long)]
+        delete: Option<String>,
+
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
     /// Lists all tools currently exposed by the sensor-array daemon.
     Tools,
     /// Checks connectivity to the sensor-array MCP socket.
@@ -786,8 +812,98 @@ async fn main() -> Result<()> {
                 safe_println(&summary);
             }
         }
+        Commands::Orders {
+            list: _,
+            run,
+            enable,
+            disable,
+            delete,
+            json,
+        } => {
+            handle_orders_command(
+                &mcp,
+                run.as_deref(),
+                enable.as_deref(),
+                disable.as_deref(),
+                delete.as_deref(),
+                json,
+            )
+            .await?;
+        }
     }
 
+    Ok(())
+}
+
+async fn handle_orders_command(
+    mcp: &McpClient,
+    run: Option<&str>,
+    enable: Option<&str>,
+    disable: Option<&str>,
+    delete: Option<&str>,
+    json_out: bool,
+) -> Result<()> {
+    let val = if let Some(id) = run {
+        mcp.call_tool("orders_run_now", serde_json::json!({ "id": id }))
+            .await?
+    } else if let Some(id) = enable {
+        mcp.call_tool(
+            "orders_toggle",
+            serde_json::json!({ "id": id, "enabled": true }),
+        )
+        .await?
+    } else if let Some(id) = disable {
+        mcp.call_tool(
+            "orders_toggle",
+            serde_json::json!({ "id": id, "enabled": false }),
+        )
+        .await?
+    } else if let Some(id) = delete {
+        mcp.call_tool("orders_delete", serde_json::json!({ "id": id }))
+            .await?
+    } else {
+        mcp.call_tool("orders_list", serde_json::json!({})).await?
+    };
+
+    if json_out || run.is_some() || enable.is_some() || disable.is_some() || delete.is_some() {
+        safe_println(&serde_json::to_string_pretty(&val)?);
+        return Ok(());
+    }
+
+    let orders = val
+        .get("orders")
+        .and_then(serde_json::Value::as_array)
+        .map_or_default(Vec::clone);
+    if orders.is_empty() {
+        safe_println("No Standing Orders configured.");
+        return Ok(());
+    }
+    for o in orders {
+        let id = o
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("?");
+        let name = o
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let enabled = o
+            .get("enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let status = o
+            .get("last_status")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("pending");
+        let interval = o
+            .get("interval_secs")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(60);
+        let state = if enabled { "ON" } else { "PAUSED" };
+        safe_println(&format!(
+            "- {id} [{state} | {status} | every {interval}s] — {name}"
+        ));
+    }
     Ok(())
 }
 
