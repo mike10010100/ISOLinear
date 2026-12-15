@@ -2420,7 +2420,7 @@ mod tests {
         let installed = mgr.install_chip("echo-probe")?;
         assert!(installed.installed);
         assert!(!installed.runtime_verified);
-        assert!(mgr.list_verified_mcp_tools().is_empty());
+        assert_eq!(mgr.list_verified_mcp_tools(), Vec::new());
         assert!(!install_dir
             .join("echo-probe")
             .join(VERIFIER_MARK_FILE)
@@ -2451,7 +2451,7 @@ mod tests {
         assert!(mgr.inspect_chip(&installed_dir)?.runtime_verified);
         std::fs::write(installed_dir.join("tool.sh"), format!("{script}\n"))?;
         assert!(!mgr.inspect_chip(&installed_dir)?.runtime_verified);
-        assert!(mgr.list_verified_mcp_tools().is_empty());
+        assert_eq!(mgr.list_verified_mcp_tools(), Vec::new());
 
         // Forged mark_digest on a mark must also fail verification
         let mut forged = mark;
