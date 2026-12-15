@@ -129,7 +129,7 @@ sudo nixos-rebuild switch --flake github:mike10010100/ISOLinear#pi4
 
 ---
 
-## Current Capabilities (`v1.4.0`)
+## Current Capabilities (`v1.5.0`)
 
 ### The Sensor Array (`sensor-array` — 52 MCP Tools)
 Connect via `sensor-array --stdio` or `/run/user/$UID/sensor-array.sock`:
@@ -179,6 +179,31 @@ isolinear-open ~/Downloads/briefing.docx --dry-run --promote
   isolinear-agent run --prompt "Inspect network status"
   isolinear-agent undo --list
   ```
+
+### Deploying ISOLinear (`v1.5.0`)
+
+#### Turnkey Persistent UEFI KVM / Libvirt VM (`x86_64-linux`)
+```sh
+# Build a ready-to-boot UEFI GPT QCOW2 disk image (auto-expands root partition on boot):
+nix build .#vm-image
+
+# Copy, resize to 32 GB, and upload directly into libvirt's default pool:
+cp result/isolinear-vm.qcow2 /tmp/isolinear.qcow2
+chmod u+w /tmp/isolinear.qcow2
+qemu-img resize /tmp/isolinear.qcow2 32G
+virsh -c qemu:///system vol-upload --pool default isolinear.qcow2 /tmp/isolinear.qcow2
+virsh -c qemu:///system start isolinear
+```
+
+#### Raspberry Pi 4 Bare-Metal SD Card (`aarch64-linux`)
+```sh
+# Build the flashable compressed aarch64 microSD image (requires an aarch64 builder or binfmt):
+nix build .#packages.aarch64-linux.pi4-sd-image
+
+# Flash to microSD (replace /dev/sdX with your target SD card device):
+zstdcat result/sd-image/isolinear-pi4-sd*.img.zst | sudo dd of=/dev/sdX bs=4M status=progress oflag=sync
+```
+Once booted on the Pi 4, manage live updates with `sudo nixos-rebuild switch --flake .#pi4`.
 
 ---
 
