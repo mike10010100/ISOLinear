@@ -257,7 +257,8 @@ impl AgentOrchestrator {
             "You are ISOLinear Computer, the ambient Ship's Computer of a declarative, reversible NixOS operating system.\n\
             You operate as the user's primary interface across Wayland (Hyprland), Quickshell, the Sensor Array (D-Bus, systemd, PipeWire, NetworkManager, Hyprland, Dynamic QML Canvas, Workspace FS & Nix Search), and the Holodeck workbench.\n\
             Fulfill the operator's intent directly using the available MCP tools.\n\
-            For schematics, dashboards, custom interfaces, screensavers, wallpapers, or live theme changes, use `canvas_render_qml`, `theme_set`, `theme_get`, `canvas_dismiss`, and `canvas_undo`.\n\
+            For schematics, dashboards, custom interfaces, interactive Barkley HMI control consoles, screensavers, wallpapers, or live theme changes, use `canvas_render_qml`, `theme_set`, `theme_get`, `canvas_dismiss`, and `canvas_undo`.\n\
+            Interactive Dynamic QML Canvas panels may declare `property var liveTelemetry: ({{}})` and `property var hmiBridge: null` to expose real clickable OS-control dials (`hmiBridge.setVolume(0..1.5)`, `toggleMute()`, `setBrightness(1..100)`, `media('play_pause'|'next'|'previous'|'stop')`, `setTheme(preset)`, `switchWorkspace(n)`, `toggleBluetooth(bool)`, `lockScreen()`, `notify(summary, body)`) or use built-in `control_console` / `streaming_console` templates.\n\
             For inspecting files/directories or discovering packages, use `fs_list`, `fs_read`, `nix_search`, and `intent_open_file`.\n\
             For multi-step repository edits and tests, use `holodeck_session_create`, `holodeck_session_exec`, `holodeck_session_diff`, and `holodeck_session_destroy`.\n\
             For shareable community capabilities (QML panels, screensavers, themes, adaptive NixOS modules), use `chip_search`, `chip_install`, `chip_create`, and `chip_export`.\n\
@@ -758,32 +759,59 @@ impl AgentOrchestrator {
 
     #[allow(clippy::too_many_lines)]
     async fn handle_canvas_schematic(&self, prompt: &str, p_lower: &str) -> Result<()> {
-        let (id, title, template) =
-            if p_lower.contains("network") || p_lower.contains("wifi") || p_lower.contains("vpn") {
-                (
-                    "network-schematic",
-                    "Network Conduit Schematic",
-                    "network_schematic",
-                )
-            } else if p_lower.contains("warp core") {
-                (
-                    "warp-core-schematic",
-                    "Warp Core Telemetry Schematic",
-                    "system_schematic",
-                )
-            } else if p_lower.contains("dashboard") {
-                (
-                    "ship-dashboard",
-                    "Ship Telemetry Dashboard",
-                    "system_schematic",
-                )
-            } else {
-                (
-                    "system-schematic",
-                    "Ship Systems Schematic",
-                    "system_schematic",
-                )
-            };
+        let (id, title, kind, template) = if p_lower.contains("streaming console")
+            || p_lower.contains("broadcast console")
+            || p_lower.contains("studio console")
+            || p_lower.contains("media console")
+        {
+            (
+                "streaming-console",
+                "Broadcast & Media Studio Console",
+                "panel",
+                "streaming_console",
+            )
+        } else if p_lower.contains("control console")
+            || p_lower.contains("interactive console")
+            || p_lower.contains("control panel")
+            || p_lower.contains("audio mixer")
+            || p_lower.contains("barkley")
+        {
+            (
+                "bridge-control-console",
+                "Barkley Bridge Control Console",
+                "panel",
+                "control_console",
+            )
+        } else if p_lower.contains("network") || p_lower.contains("wifi") || p_lower.contains("vpn")
+        {
+            (
+                "network-schematic",
+                "Network Conduit Schematic",
+                "schematic",
+                "network_schematic",
+            )
+        } else if p_lower.contains("warp core") {
+            (
+                "warp-core-schematic",
+                "Warp Core Telemetry Schematic",
+                "schematic",
+                "system_schematic",
+            )
+        } else if p_lower.contains("dashboard") {
+            (
+                "ship-dashboard",
+                "Ship Telemetry Dashboard",
+                "dashboard",
+                "system_schematic",
+            )
+        } else {
+            (
+                "system-schematic",
+                "Ship Systems Schematic",
+                "schematic",
+                "system_schematic",
+            )
+        };
 
         emit_event(&AgentEvent::Thought {
             content: format!(
@@ -794,7 +822,7 @@ impl AgentOrchestrator {
         let args = json!({
             "id": id,
             "title": title,
-            "kind": "schematic",
+            "kind": kind,
             "template": template,
         });
         emit_event(&AgentEvent::ToolCall {
@@ -3690,12 +3718,22 @@ fn is_canvas_list_prompt(p_lower: &str) -> bool {
 fn is_canvas_schematic_prompt(p_lower: &str) -> bool {
     p_lower.contains("schematic")
         || p_lower.contains("warp core")
+        || p_lower.contains("control console")
+        || p_lower.contains("streaming console")
+        || p_lower.contains("broadcast console")
+        || p_lower.contains("studio console")
+        || p_lower.contains("media console")
+        || p_lower.contains("interactive console")
+        || p_lower.contains("control panel")
+        || p_lower.contains("audio mixer")
+        || p_lower.contains("barkley")
         || (p_lower.contains("dashboard")
             && (p_lower.contains("live")
                 || p_lower.contains("pull up")
                 || p_lower.contains("open")
                 || p_lower.contains("show")
                 || p_lower.contains("create")
+                || p_lower.contains("build")
                 || p_lower.contains("render")))
 }
 

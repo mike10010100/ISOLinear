@@ -16,6 +16,7 @@
 #![allow(clippy::missing_errors_doc)]
 
 pub mod error;
+pub mod hmi;
 pub mod llm;
 pub mod mcp_client;
 pub mod opener;
@@ -26,6 +27,7 @@ pub mod telemetry;
 pub mod voice;
 
 pub use error::{AgentError, Result};
+pub use hmi::{execute_hmi_action, validate_hmi_tool_call, ALLOWED_HMI_TOOLS};
 pub use llm::{ChatMessage, LlmClient, LlmConfig, LlmProvider, LlmToolCall, LlmTurnOutcome};
 pub use mcp_client::{McpClient, McpSession};
 pub use opener::{execute_intent_open, OpenExecutionOutcome, OpenOptions, SandboxPolicy};

@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-14
+
+### Added
+
+- **Interactive "Barkley HMI" Canvas Action Bridge (`pkgs/agent-bridge/src/hmi.rs`, `pkgs/agent-bridge/src/main.rs`, `home/modules/desktop/hud/shell.qml`)**:
+  - Added `isolinear-agent canvas-act --tool <name> --args '<json>'` backed by a strict policy allowlist (`ALLOWED_HMI_TOOLS`) permitting Dynamic QML Canvas panels to invoke safe, reversible OS-control dials (`audio_set_volume`, `media_control`, `display_set_brightness`, `bluetooth_control`, `theme_set`, `canvas_*`, non-`exec` `hyprland_dispatch`, `notify_send`, `systemd_restart_unit`, and lock-only `system_session_control`) while rejecting `holodeck_exec`, `input_act`, `fs_read`, `chip_install`, `os_validate_adaptive_module`, `exec`, and destructive power actions.
+  - Added a queued `QtObject` (`hmiBridge`) and `canvasActProc` runner in Quickshell (`home/modules/desktop/hud/shell.qml`) injected alongside `liveTelemetry` into every loaded Dynamic QML Canvas panel (`setVolume`, `toggleMute`, `setBrightness`, `media`, `setTheme`, `switchWorkspace`, `toggleBluetooth`, `lockScreen`, `notify`, `callTool`), with automatic live theme/telemetry refresh, Execution Ledger tracking, and `timeline.db` auditing on every interaction.
+- **Interactive Barkley HMI Templates & Starter Chip (`pkgs/sensor-array/src/canvas/templates.rs`, `pkgs/sensor-array/src/tools/mod.rs`, `pkgs/agent-bridge/src/planner.rs`, `chips/bridge-control-console/`)**:
+  - Added built-in `control_console` ("Barkley Bridge Control Console") and `streaming_console` ("Broadcast & Media Studio Console") QML templates wired directly to `hmiBridge` and `liveTelemetry`, exposed in the `canvas_render_qml` schema, LLM system prompt, and heuristic planner.
+  - Added the `bridge-control-console` starter Isolinear Chip (`chips/bridge-control-console/{panel.qml,chip.toml,flake.nix}`) with SHA-256 integrity verification and registered it in `chips/index.json`.
+
 ## [1.2.0] - 2026-12-14
 
 ### Added

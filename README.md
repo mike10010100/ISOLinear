@@ -129,13 +129,14 @@ sudo nixos-rebuild switch --flake github:mike10010100/ISOLinear#pi4
 
 ---
 
-## Current Capabilities (`v1.2.0`)
+## Current Capabilities (`v1.3.0`)
 
-### The Sensor Array (`sensor-array` — 46 MCP Tools)
+### The Sensor Array (`sensor-array` — 52 MCP Tools)
 Connect via `sensor-array --stdio` or `/run/user/$UID/sensor-array.sock`:
+* **Privacy-Gated Vision, On-Screen Annotations & Opt-In GUI Fallback**: `screen_capture`, `canvas_annotate`, `canvas_clear_annotations`, `input_act`, `input_abort`, `input_resume` (`SUPER+SHIFT+Escape` kill-switch)
+* **Interactive "Barkley HMI" Dynamic QML Canvas & Live Aesthetics**: `canvas_render_qml` (with injected `liveTelemetry` + safe allowlisted `hmiBridge` OS-control callbacks & built-in `control_console` / `streaming_console` templates), `canvas_list_panels`, `canvas_dismiss`, `canvas_undo`, `theme_get`, `theme_set`
 * **Isolinear Chips (Shareable Content-Addressed Capabilities)**: `chip_search`, `chip_create`, `chip_install`, `chip_export`
 * **Workspace FS, Nix Search & Adaptive OS Pre-Flight**: `fs_list`, `fs_read`, `nix_search`, `os_validate_adaptive_module`
-* **Dynamic QML Canvas & Live Aesthetics**: `canvas_render_qml`, `canvas_list_panels`, `canvas_dismiss`, `canvas_undo`, `theme_get`, `theme_set`
 * **Smart Intent Opener & Stateful Holodeck**: `intent_open_file`, `holodeck_exec`, `holodeck_synthesize`, `holodeck_test_vm`, `holodeck_session_create`, `holodeck_session_exec`, `holodeck_session_diff`, `holodeck_session_destroy`
 * **Systemd (`zbus` + event-driven `JobRemoved` watcher)**: `systemd_list_units`, `systemd_get_unit_status`, `systemd_restart_unit`, `systemd_get_unit_logs`
 * **Network & Bluetooth (`zbus`)**: `network_get_status`, `network_scan_wifi`, `bluetooth_get_status`, `bluetooth_control`

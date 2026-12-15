@@ -209,6 +209,7 @@ fn test_phase5_repo_starter_chips_all_verify_integrity() -> Result<(), Box<dyn s
     assert!(ids.contains(&"warp-core-monitor"));
     assert!(ids.contains(&"deep-space-screensaver"));
     assert!(ids.contains(&"media-studio-module"));
+    assert!(ids.contains(&"bridge-control-console"));
     for chip in &found {
         assert!(
             chip.integrity_verified,

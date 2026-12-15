@@ -2104,12 +2104,12 @@ fn canvas_and_theme_tools() -> Vec<Tool> {
                     },
                     "qml_source": {
                         "type": "string",
-                        "description": "Pure declarative QtQuick QML source bound to read-only `root` telemetry properties"
+                        "description": "Pure declarative QtQuick QML source bound to `property var liveTelemetry: ({})` and optional `property var hmiBridge: null` (safe allowlisted OS controls: `hmiBridge.setVolume(0..1.5)`, `toggleMute()`, `setBrightness(1..100)`, `media('play_pause'|'next'|'previous'|'stop')`, `setTheme(preset)`, `switchWorkspace(n)`, `toggleBluetooth(bool)`, `lockScreen()`, `notify(summary, body)`, `callTool(tool, args)`)"
                     },
                     "template": {
                         "type": "string",
-                        "enum": ["system_schematic", "network_schematic", "starfield", "orbital_clock", "telemetry_matrix", "minimal"],
-                        "description": "Optional built-in QML template to render instead of raw qml_source"
+                        "enum": ["system_schematic", "network_schematic", "control_console", "streaming_console", "starfield", "orbital_clock", "telemetry_matrix", "minimal"],
+                        "description": "Optional built-in QML template to render instead of raw qml_source (use 'control_console' or 'streaming_console' for interactive Barkley HMI panels)"
                     }
                 }
             }),

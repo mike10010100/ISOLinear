@@ -243,12 +243,557 @@ Item {{
     }
 }
 
-/// Returns a built-in live schematic / dashboard QML panel (`"system_schematic"` or `"network_schematic"`).
+/// Returns a built-in live schematic, dashboard, or interactive Barkley HMI QML panel
+/// (`"system_schematic"`, `"network_schematic"`, `"control_console"`, or `"streaming_console"`).
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn render_schematic_qml(kind: &str, title: &str, accent: &str) -> String {
     let safe_title = title.replace('"', "'");
     match kind.trim().to_ascii_lowercase().as_str() {
+        "control_console" | "barkley_console" | "audio_mixer" | "control_panel" => format!(
+            r##"import QtQuick
+import QtQuick.Layouts
+
+Item {{
+    id: consoleRoot
+    anchors.fill: parent
+    property var liveTelemetry: ({{}})
+    property var hmiBridge: null
+    property color accent: (liveTelemetry && liveTelemetry.themeAccent) ? liveTelemetry.themeAccent : "{accent}"
+    property color surface: (liveTelemetry && liveTelemetry.themeSurface) ? liveTelemetry.themeSurface : "#12151f"
+    property color textPrimary: (liveTelemetry && liveTelemetry.themeText) ? liveTelemetry.themeText : "#e6edf3"
+    property color textMuted: (liveTelemetry && liveTelemetry.themeMuted) ? liveTelemetry.themeMuted : "#8b949e"
+
+    ColumnLayout {{
+        anchors.fill: parent
+        anchors.margins: 16
+        spacing: 12
+
+        RowLayout {{
+            Layout.fillWidth: true
+            Text {{
+                text: "{safe_title}"
+                font.family: "JetBrains Mono"
+                font.pixelSize: 13
+                font.bold: true
+                color: consoleRoot.accent
+                Layout.fillWidth: true
+            }}
+            Text {{
+                text: consoleRoot.hmiBridge ? (consoleRoot.hmiBridge.busy ? "DISPATCHING..." : consoleRoot.hmiBridge.lastStatus) : "BRIDGE STANDBY"
+                font.family: "JetBrains Mono"
+                font.pixelSize: 10
+                font.bold: true
+                color: (consoleRoot.hmiBridge && consoleRoot.hmiBridge.lastError && consoleRoot.hmiBridge.lastError.length > 0) ? "#ff7b72" : "#3fb950"
+            }}
+        }}
+
+        // Audio Mixer & Mute Control Row
+        Rectangle {{
+            Layout.fillWidth: true
+            Layout.preferredHeight: 88
+            radius: 8
+            color: consoleRoot.surface
+            border.color: consoleRoot.accent
+            border.width: 1
+
+            ColumnLayout {{
+                anchors.fill: parent
+                anchors.margins: 10
+                spacing: 8
+
+                RowLayout {{
+                    Layout.fillWidth: true
+                    Text {{
+                        text: "AUDIO CONDUIT // PIPEWIRE"
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 10
+                        font.bold: true
+                        color: consoleRoot.textMuted
+                        Layout.fillWidth: true
+                    }}
+                    Text {{
+                        text: (consoleRoot.liveTelemetry && consoleRoot.liveTelemetry.audioMuted)
+                            ? "MUTED"
+                            : (Math.round(((consoleRoot.liveTelemetry && consoleRoot.liveTelemetry.audioVol !== undefined) ? consoleRoot.liveTelemetry.audioVol : 0.75) * 100) + "%")
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 12
+                        font.bold: true
+                        color: (consoleRoot.liveTelemetry && consoleRoot.liveTelemetry.audioMuted) ? "#ff7b72" : consoleRoot.accent
+                    }}
+                }}
+
+                RowLayout {{
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Repeater {{
+                        model: [
+                            {{ label: "25%", val: 0.25 }},
+                            {{ label: "50%", val: 0.50 }},
+                            {{ label: "75%", val: 0.75 }},
+                            {{ label: "100%", val: 1.00 }}
+                        ]
+                        Rectangle {{
+                            Layout.fillWidth: true
+                            height: 32
+                            radius: 6
+                            color: volBtnMouse.containsMouse ? consoleRoot.accent : "#0a0d16"
+                            border.color: consoleRoot.accent
+                            border.width: 1
+                            Text {{
+                                anchors.centerIn: parent
+                                text: modelData.label
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 11
+                                font.bold: true
+                                color: volBtnMouse.containsMouse ? "#0a0b10" : consoleRoot.textPrimary
+                            }}
+                            MouseArea {{
+                                id: volBtnMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {{
+                                    if (consoleRoot.hmiBridge) {{
+                                        consoleRoot.hmiBridge.setVolume(modelData.val);
+                                    }}
+                                }}
+                            }}
+                        }}
+                    }}
+                    Rectangle {{
+                        Layout.preferredWidth: 74
+                        height: 32
+                        radius: 6
+                        color: (consoleRoot.liveTelemetry && consoleRoot.liveTelemetry.audioMuted) ? "#3a1418" : (muteMouse.containsMouse ? "#2c181c" : "#0a0d16")
+                        border.color: "#ff7b72"
+                        border.width: 1
+                        Text {{
+                            anchors.centerIn: parent
+                            text: (consoleRoot.liveTelemetry && consoleRoot.liveTelemetry.audioMuted) ? "UNMUTE" : "MUTE"
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 10
+                            font.bold: true
+                            color: "#ff7b72"
+                        }}
+                        MouseArea {{
+                            id: muteMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {{
+                                if (consoleRoot.hmiBridge) {{
+                                    consoleRoot.hmiBridge.toggleMute();
+                                }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+
+        // Live LCARS Theme Switcher Row
+        Rectangle {{
+            Layout.fillWidth: true
+            Layout.preferredHeight: 82
+            radius: 8
+            color: consoleRoot.surface
+            border.color: "#222a3d"
+            border.width: 1
+
+            ColumnLayout {{
+                anchors.fill: parent
+                anchors.margins: 10
+                spacing: 8
+
+                Text {{
+                    text: "ATMOSPHERE // LIVE VISUAL THEME"
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: 10
+                    font.bold: true
+                    color: consoleRoot.textMuted
+                }}
+
+                RowLayout {{
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Repeater {{
+                        model: [
+                            {{ label: "CYAN", preset: "abyssal_cyan", swatch: "#00e5ff" }},
+                            {{ label: "AMBER", preset: "warp_amber", swatch: "#f5a623" }},
+                            {{ label: "VIOLET", preset: "nebula_violet", swatch: "#a371f7" }},
+                            {{ label: "EMERALD", preset: "emerald_matrix", swatch: "#3fb950" }}
+                        ]
+                        Rectangle {{
+                            Layout.fillWidth: true
+                            height: 32
+                            radius: 6
+                            color: themeBtnMouse.containsMouse ? modelData.swatch : "#0a0d16"
+                            border.color: modelData.swatch
+                            border.width: 1.5
+                            Text {{
+                                anchors.centerIn: parent
+                                text: modelData.label
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 11
+                                font.bold: true
+                                color: themeBtnMouse.containsMouse ? "#0a0b10" : modelData.swatch
+                            }}
+                            MouseArea {{
+                                id: themeBtnMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {{
+                                    if (consoleRoot.hmiBridge) {{
+                                        consoleRoot.hmiBridge.setTheme(modelData.preset);
+                                    }}
+                                }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+
+        // Media Transport & Workspace Routing Row
+        RowLayout {{
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 10
+
+            Rectangle {{
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                radius: 8
+                color: consoleRoot.surface
+                border.color: "#222a3d"
+                ColumnLayout {{
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 8
+                    Text {{ text: "MEDIA TRANSPORT"; font.family: "JetBrains Mono"; font.pixelSize: 10; font.bold: true; color: consoleRoot.textMuted }}
+                    RowLayout {{
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {{
+                            model: [
+                                {{ label: "⏮", action: "previous" }},
+                                {{ label: "⏯ PLAY", action: "play_pause" }},
+                                {{ label: "⏭", action: "next" }}
+                            ]
+                            Rectangle {{
+                                Layout.fillWidth: true
+                                height: 32
+                                radius: 6
+                                color: mediaBtnMouse.containsMouse ? consoleRoot.accent : "#0a0d16"
+                                border.color: consoleRoot.accent
+                                Text {{
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    font.family: "JetBrains Mono"
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    color: mediaBtnMouse.containsMouse ? "#0a0b10" : consoleRoot.textPrimary
+                                }}
+                                MouseArea {{
+                                    id: mediaBtnMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {{
+                                        if (consoleRoot.hmiBridge) {{
+                                            consoleRoot.hmiBridge.media(modelData.action);
+                                        }}
+                                    }}
+                                }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+
+            Rectangle {{
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                radius: 8
+                color: consoleRoot.surface
+                border.color: "#222a3d"
+                ColumnLayout {{
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 8
+                    Text {{
+                        text: "WORKSPACES (ACTIVE: " + ((consoleRoot.liveTelemetry && consoleRoot.liveTelemetry.workspace) ? consoleRoot.liveTelemetry.workspace : 1) + ")"
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 10
+                        font.bold: true
+                        color: consoleRoot.textMuted
+                    }}
+                    RowLayout {{
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {{
+                            model: [1, 2, 3, 4]
+                            Rectangle {{
+                                Layout.fillWidth: true
+                                height: 32
+                                radius: 6
+                                property bool activeWs: (consoleRoot.liveTelemetry && consoleRoot.liveTelemetry.workspace === modelData)
+                                color: activeWs ? consoleRoot.accent : (wsBtnMouse.containsMouse ? "#1b2436" : "#0a0d16")
+                                border.color: consoleRoot.accent
+                                Text {{
+                                    anchors.centerIn: parent
+                                    text: "WS " + modelData
+                                    font.family: "JetBrains Mono"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    color: activeWs ? "#0a0b10" : consoleRoot.textPrimary
+                                }}
+                                MouseArea {{
+                                    id: wsBtnMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {{
+                                        if (consoleRoot.hmiBridge) {{
+                                            consoleRoot.hmiBridge.switchWorkspace(modelData);
+                                        }}
+                                    }}
+                                }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+    }}
+}}
+"##
+        ),
+        "streaming_console" | "broadcast_console" | "media_console" => format!(
+            r##"import QtQuick
+import QtQuick.Layouts
+
+Item {{
+    id: streamRoot
+    anchors.fill: parent
+    property var liveTelemetry: ({{}})
+    property var hmiBridge: null
+    property color accent: (liveTelemetry && liveTelemetry.themeAccent) ? liveTelemetry.themeAccent : "{accent}"
+    property color surface: (liveTelemetry && liveTelemetry.themeSurface) ? liveTelemetry.themeSurface : "#12151f"
+    property color textPrimary: (liveTelemetry && liveTelemetry.themeText) ? liveTelemetry.themeText : "#e6edf3"
+    property color textMuted: (liveTelemetry && liveTelemetry.themeMuted) ? liveTelemetry.themeMuted : "#8b949e"
+
+    ColumnLayout {{
+        anchors.fill: parent
+        anchors.margins: 16
+        spacing: 12
+
+        RowLayout {{
+            Layout.fillWidth: true
+            Text {{
+                text: "{safe_title}"
+                font.family: "JetBrains Mono"
+                font.pixelSize: 13
+                font.bold: true
+                color: streamRoot.accent
+                Layout.fillWidth: true
+            }}
+            Rectangle {{
+                width: 96
+                height: 22
+                radius: 11
+                color: "#2c1418"
+                border.color: "#ff7b72"
+                Text {{
+                    anchors.centerIn: parent
+                    text: "● STUDIO HMI"
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: 9
+                    font.bold: true
+                    color: "#ff7b72"
+                }}
+            }}
+        }}
+
+        // Studio Audio & Display Brightness Controls
+        RowLayout {{
+            Layout.fillWidth: true
+            spacing: 10
+
+            Rectangle {{
+                Layout.fillWidth: true
+                Layout.preferredHeight: 96
+                radius: 8
+                color: streamRoot.surface
+                border.color: streamRoot.accent
+                ColumnLayout {{
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 8
+                    RowLayout {{
+                        Layout.fillWidth: true
+                        Text {{ text: "MASTER AUDIO"; font.family: "JetBrains Mono"; font.pixelSize: 10; font.bold: true; color: streamRoot.textMuted; Layout.fillWidth: true }}
+                        Text {{
+                            text: (streamRoot.liveTelemetry && streamRoot.liveTelemetry.audioMuted) ? "MUTED" : (Math.round(((streamRoot.liveTelemetry && streamRoot.liveTelemetry.audioVol !== undefined) ? streamRoot.liveTelemetry.audioVol : 0.75) * 100) + "%")
+                            font.family: "JetBrains Mono"; font.pixelSize: 11; font.bold: true; color: streamRoot.accent
+                        }}
+                    }}
+                    RowLayout {{
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {{
+                            model: [
+                                {{ label: "35%", val: 0.35 }},
+                                {{ label: "65%", val: 0.65 }},
+                                {{ label: "90%", val: 0.90 }}
+                            ]
+                            Rectangle {{
+                                Layout.fillWidth: true; height: 32; radius: 6
+                                color: sVolMouse.containsMouse ? streamRoot.accent : "#0a0d16"
+                                border.color: streamRoot.accent
+                                Text {{ anchors.centerIn: parent; text: modelData.label; font.family: "JetBrains Mono"; font.pixelSize: 10; font.bold: true; color: sVolMouse.containsMouse ? "#0a0b10" : streamRoot.textPrimary }}
+                                MouseArea {{
+                                    id: sVolMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: {{ if (streamRoot.hmiBridge) streamRoot.hmiBridge.setVolume(modelData.val); }}
+                                }}
+                            }}
+                        }}
+                        Rectangle {{
+                            Layout.preferredWidth: 58; height: 32; radius: 6
+                            color: "#2c1418"; border.color: "#ff7b72"
+                            Text {{ anchors.centerIn: parent; text: "MUTE"; font.family: "JetBrains Mono"; font.pixelSize: 10; font.bold: true; color: "#ff7b72" }}
+                            MouseArea {{
+                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                onClicked: {{ if (streamRoot.hmiBridge) streamRoot.hmiBridge.toggleMute(); }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+
+            Rectangle {{
+                Layout.fillWidth: true
+                Layout.preferredHeight: 96
+                radius: 8
+                color: streamRoot.surface
+                border.color: "#222a3d"
+                ColumnLayout {{
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 8
+                    RowLayout {{
+                        Layout.fillWidth: true
+                        Text {{ text: "KEY LIGHT / DISPLAY"; font.family: "JetBrains Mono"; font.pixelSize: 10; font.bold: true; color: streamRoot.textMuted; Layout.fillWidth: true }}
+                        Text {{
+                            text: (streamRoot.liveTelemetry && streamRoot.liveTelemetry.brightness >= 0) ? (Math.round(streamRoot.liveTelemetry.brightness) + "%") : "AUTO"
+                            font.family: "JetBrains Mono"; font.pixelSize: 11; font.bold: true; color: "#f5a623"
+                        }}
+                    }}
+                    RowLayout {{
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {{
+                            model: [30, 60, 100]
+                            Rectangle {{
+                                Layout.fillWidth: true; height: 32; radius: 6
+                                color: sBriMouse.containsMouse ? "#f5a623" : "#0a0d16"
+                                border.color: "#f5a623"
+                                Text {{ anchors.centerIn: parent; text: modelData + "%"; font.family: "JetBrains Mono"; font.pixelSize: 10; font.bold: true; color: sBriMouse.containsMouse ? "#0a0b10" : "#f5a623" }}
+                                MouseArea {{
+                                    id: sBriMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: {{ if (streamRoot.hmiBridge) streamRoot.hmiBridge.setBrightness(modelData); }}
+                                }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+
+        // Studio Scene Themes
+        Rectangle {{
+            Layout.fillWidth: true
+            Layout.preferredHeight: 82
+            radius: 8
+            color: streamRoot.surface
+            border.color: "#222a3d"
+            ColumnLayout {{
+                anchors.fill: parent
+                anchors.margins: 10
+                spacing: 8
+                Text {{ text: "SCENE LIGHTING PRESETS"; font.family: "JetBrains Mono"; font.pixelSize: 10; font.bold: true; color: streamRoot.textMuted }}
+                RowLayout {{
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Repeater {{
+                        model: [
+                            {{ label: "STUDIO CYAN", preset: "abyssal_cyan", swatch: "#00e5ff" }},
+                            {{ label: "ON-AIR AMBER", preset: "warp_amber", swatch: "#f5a623" }},
+                            {{ label: "NEBULA", preset: "nebula_violet", swatch: "#a371f7" }},
+                            {{ label: "STEALTH", preset: "minimal_mono", swatch: "#e6edf3" }}
+                        ]
+                        Rectangle {{
+                            Layout.fillWidth: true; height: 32; radius: 6
+                            color: sceneMouse.containsMouse ? modelData.swatch : "#0a0d16"
+                            border.color: modelData.swatch
+                            Text {{ anchors.centerIn: parent; text: modelData.label; font.family: "JetBrains Mono"; font.pixelSize: 10; font.bold: true; color: sceneMouse.containsMouse ? "#0a0b10" : modelData.swatch }}
+                            MouseArea {{
+                                id: sceneMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                onClicked: {{ if (streamRoot.hmiBridge) streamRoot.hmiBridge.setTheme(modelData.preset); }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+
+        // Live Telemetry & Media Transport Strip
+        Rectangle {{
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            radius: 8
+            color: streamRoot.surface
+            border.color: "#222a3d"
+            RowLayout {{
+                anchors.fill: parent
+                anchors.margins: 10
+                spacing: 12
+                ColumnLayout {{
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text {{ text: "SYSTEM TELEMETRY"; font.family: "JetBrains Mono"; font.pixelSize: 10; font.bold: true; color: streamRoot.textMuted }}
+                    Text {{
+                        text: "CPU " + ((streamRoot.liveTelemetry && streamRoot.liveTelemetry.cpuLoad !== undefined) ? Number(streamRoot.liveTelemetry.cpuLoad).toFixed(2) : "0.00")
+                            + " · RAM " + ((streamRoot.liveTelemetry && streamRoot.liveTelemetry.memTotalMb > 0) ? (Math.round(streamRoot.liveTelemetry.memUsedPct) + "%") : "--")
+                            + " · " + (streamRoot.hmiBridge ? streamRoot.hmiBridge.lastStatus : "READY")
+                        font.family: "JetBrains Mono"; font.pixelSize: 11; color: streamRoot.textPrimary
+                    }}
+                }}
+                Repeater {{
+                    model: [
+                        {{ label: "⏯", action: "play_pause" }},
+                        {{ label: "⏭", action: "next" }},
+                        {{ label: "⏹", action: "stop" }}
+                    ]
+                    Rectangle {{
+                        width: 40; height: 32; radius: 6
+                        color: smMouse.containsMouse ? streamRoot.accent : "#0a0d16"
+                        border.color: streamRoot.accent
+                        Text {{ anchors.centerIn: parent; text: modelData.label; font.family: "JetBrains Mono"; font.pixelSize: 12; color: smMouse.containsMouse ? "#0a0b10" : streamRoot.textPrimary }}
+                        MouseArea {{
+                            id: smMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: {{ if (streamRoot.hmiBridge) streamRoot.hmiBridge.media(modelData.action); }}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+    }}
+}}
+"##
+        ),
         "network_schematic" | "network" => format!(
             r##"import QtQuick
 import QtQuick.Layouts
