@@ -45,6 +45,17 @@
       "tags": ["hmi", "barkley", "console", "audio", "theme", "interactive", "qml"],
       "source": "github:mike10010100/ISOLinear#bridge-control-console",
       "integrity": "sha256:5e49d199876fa37eb99d032c987167be232244fbf1b431578dc8a99fedee45e4"
+    },
+    {
+      "id": "disk-usage-analyzer",
+      "name": "Disk Usage Analyzer MCP Tool",
+      "version": "1.0.0",
+      "kind": "mcp_tool",
+      "description": "Verifier-gated dynamic MCP tool inspecting mounted filesystem capacity inside an offline Bubblewrap Holodeck sandbox.",
+      "author": "isolinear-core",
+      "tags": ["mcp_tool", "disk", "storage", "diagnostics", "holodeck"],
+      "source": "github:mike10010100/ISOLinear#disk-usage-analyzer",
+      "integrity": "sha256:c963705e326a69aca322687fcaa99ee93133ce233840c84bddd59619ff112c13"
     }
   ]
 }

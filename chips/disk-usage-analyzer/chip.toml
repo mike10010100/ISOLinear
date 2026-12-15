@@ -1,0 +1,10 @@
+[chip]
+id = "disk-usage-analyzer"
+name = "Disk Usage Analyzer MCP Tool"
+version = "1.0.0"
+kind = "mcp_tool"
+description = "Verifier-gated dynamic MCP tool inspecting mounted filesystem capacity inside an offline Bubblewrap Holodeck sandbox."
+author = "isolinear-core"
+entrypoint = "tool.sh"
+tags = ["mcp_tool", "disk", "storage", "diagnostics", "holodeck"]
+integrity = "sha256:c963705e326a69aca322687fcaa99ee93133ce233840c84bddd59619ff112c13"

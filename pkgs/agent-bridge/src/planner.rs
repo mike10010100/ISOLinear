@@ -261,7 +261,8 @@ impl AgentOrchestrator {
             Interactive Dynamic QML Canvas panels may declare `property var liveTelemetry: ({{}})` and `property var hmiBridge: null` (or use built-in `control_console` / `streaming_console` templates). Use the exact camelCase `liveTelemetry` keys: `cpuLoad` (1m load avg, not %), `memUsedPct`, `memUsedMb`, `memTotalMb`, `maxTempC`, `uptimeSecs`, `battery`, `acOnline`, `audioVol` (0.0..1.5), `audioMuted`, `brightness`, `btConnected`, `workspace`, `netState`, `netIface`, `netIp`, `alertLevel`, `alertSummary`, `failedUnits`, `clockTime`, `themeAccent`, `themeBg`, `themeSurface`, `themeText`, `themeMuted`. Safe allowlisted `hmiBridge` dials: `hmiBridge.setVolume(0..1.5)`, `toggleMute()`, `setBrightness(1..100)`, `media('play_pause'|'next'|'previous'|'stop')`, `setTheme('abyssal_cyan'|'warp_amber'|'nebula_violet'|'emerald_matrix'|'minimal_mono')`, `switchWorkspace(n)`, `toggleBluetooth(bool)`, `lockScreen()`, `notify(summary, body)`.\n\
             For inspecting files/directories or discovering packages, use `fs_list`, `fs_read`, `nix_search`, and `intent_open_file`.\n\
             For multi-step repository edits and tests, use `holodeck_session_create`, `holodeck_session_exec`, `holodeck_session_diff`, and `holodeck_session_destroy`.\n\
-            For shareable community capabilities (QML panels, screensavers, themes, adaptive NixOS modules), use `chip_search`, `chip_install`, `chip_create`, and `chip_export`.\n\
+            For shareable community capabilities (QML panels, screensavers, themes, adaptive NixOS modules, and dynamic `mcp_tool` capabilities), use `chip_search`, `chip_install`, `chip_create`, `chip_verify`, `chip_remove`, and `chip_export`.\n\
+            To extend the OS at runtime with a brand-new reusable MCP tool without recompiling Rust, call `chip_create` with `kind: \"mcp_tool\"`, `install: true`, `content` (an `sh` or `python3` script reading caller JSON args from `$ISOLINEAR_TOOL_ARGS`), and `tool_descriptor` (`tool_name` in lowercase snake_case not starting with reserved built-in prefixes, `input_schema`, `runtime`, `allow_network`, `verifier_args`, `verifier_expect_json` or `verifier_expect_substring`), then call `chip_verify` with `chip_id` to run the deterministic Bubblewrap Holodeck verifier and stamp its cryptographic VerifierMark — once verified, the new tool is immediately registered live in your tool list and callable right away!\n\
             For visual screen inspection or on-screen guidance, use `screen_capture` (multimodal vision), `canvas_annotate` (click-through highlights, boxes, arrows, spotlights), and `canvas_clear_annotations`.\n\
             Always prefer native D-Bus/MCP/Nix tools first; only use `input_act` as an opt-in GUI fallback for third-party apps that expose no native API, and call `input_abort` immediately if asked to stop.\n\
             For self-modifying declarative OS changes, write a NixOS module for `modules/adaptive/<name>.nix`, verify it in a detached flake worktree with `os_validate_adaptive_module`, and stage it via `propose_action_card`.\n\
@@ -436,6 +437,18 @@ impl AgentOrchestrator {
                                 target_label,
                                 vec![target_label.to_string()],
                             );
+                        }
+
+                        if !is_error && matches!(call.name.as_str(), "chip_verify" | "chip_remove")
+                        {
+                            if let Ok(refreshed_tools) = self.mcp.list_tools().await {
+                                function_defs = refreshed_tools
+                                    .iter()
+                                    .map(crate::llm::mcp_tool_to_function_def)
+                                    .collect();
+                                function_defs.push(propose_action_card_function_def());
+                                function_defs.push(undo_last_action_function_def());
+                            }
                         }
 
                         let content_str =

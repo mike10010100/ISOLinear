@@ -2,9 +2,9 @@
 //!
 //! An **Isolinear Chip** is a small, reproducible Nix flake + `chip.toml` manifest
 //! packaging a synthesized Quickshell QML panel, screensaver, visual theme,
-//! declarative NixOS adaptive module, or multi-asset bundle so capabilities created
-//! by one operator's Ship's Computer can be verified by SHA-256 digest and shared
-//! cleanly across machines and users.
+//! declarative NixOS adaptive module, verifier-gated dynamic MCP tool (`mcp_tool`),
+//! or multi-asset bundle so capabilities created by one operator's Ship's Computer
+//! can be verified by SHA-256 digest and shared cleanly across machines and users.
 
 use crate::error::{IsolinearError, Result};
 use crate::path::validate_workspace_path;
@@ -19,6 +19,39 @@ pub const MAX_CHIP_ASSET_BYTES: usize = 131_072;
 /// Maximum allowed byte size for a `chip.toml` manifest (16 KiB).
 pub const MAX_MANIFEST_BYTES: usize = 16_384;
 
+/// Filename of the JSON sidecar descriptor for `mcp_tool` chips.
+pub const MCP_TOOL_DESCRIPTOR_FILE: &str = "tool.json";
+
+/// Filename of the cryptographic verifier mark stamped by `sensor-array`'s Holodeck verifier.
+pub const VERIFIER_MARK_FILE: &str = "verifier_mark.json";
+
+/// Built-in MCP tool prefixes that dynamic `mcp_tool` chips are forbidden from shadowing.
+pub const RESERVED_MCP_TOOL_PREFIXES: &[&str] = &[
+    "systemd_",
+    "network_",
+    "bluetooth_",
+    "power_",
+    "display_",
+    "system_",
+    "audio_",
+    "media_",
+    "notify_",
+    "clipboard_",
+    "canvas_",
+    "theme_",
+    "hyprland_",
+    "holodeck_",
+    "intent_",
+    "fs_",
+    "nix_",
+    "os_",
+    "chip_",
+    "screen_",
+    "input_",
+    "timeline_",
+    "orders_",
+];
+
 /// Supported Isolinear Chip payload categories.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -31,6 +64,8 @@ pub enum ChipKind {
     Theme,
     /// Declarative NixOS module drop-in for `modules/adaptive/<id>.nix`.
     AdaptiveModule,
+    /// Verifier-gated dynamic MCP tool executed inside a Bubblewrap Holodeck sandbox.
+    McpTool,
     /// Multi-asset capability bundle.
     Bundle,
 }
@@ -44,6 +79,7 @@ impl ChipKind {
             Self::Screensaver => "screensaver",
             Self::Theme => "theme",
             Self::AdaptiveModule => "adaptive_module",
+            Self::McpTool => "mcp_tool",
             Self::Bundle => "bundle",
         }
     }
@@ -55,9 +91,10 @@ impl ChipKind {
             "screensaver" | "saver" => Ok(Self::Screensaver),
             "theme" => Ok(Self::Theme),
             "adaptive_module" | "nixos_module" | "module" => Ok(Self::AdaptiveModule),
+            "mcp_tool" | "tool" | "mcp" => Ok(Self::McpTool),
             "bundle" => Ok(Self::Bundle),
             other => Err(IsolinearError::InvalidConfig(format!(
-                "Unsupported chip kind '{other}': expected qml_panel, screensaver, theme, adaptive_module, or bundle"
+                "Unsupported chip kind '{other}': expected qml_panel, screensaver, theme, adaptive_module, mcp_tool, or bundle"
             ))),
         }
     }
@@ -70,8 +107,154 @@ impl ChipKind {
             Self::Screensaver => "screensaver.qml",
             Self::Theme => "theme.json",
             Self::AdaptiveModule => "module.nix",
+            Self::McpTool => "tool.sh",
             Self::Bundle => "README.md",
         }
+    }
+}
+
+fn default_mcp_input_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {}
+    })
+}
+
+fn default_mcp_runtime() -> String {
+    "sh".to_string()
+}
+
+const fn default_mcp_timeout_secs() -> u64 {
+    20
+}
+
+fn default_verifier_args() -> serde_json::Value {
+    serde_json::json!({})
+}
+
+/// Sidecar `tool.json` descriptor defining a dynamic `mcp_tool` Isolinear Chip.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpToolDescriptor {
+    /// Dynamic MCP tool name registered in `sensor-array` (must not shadow built-in prefixes).
+    pub tool_name: String,
+    /// Concise description exposed to the LLM in `tools/list`.
+    pub description: String,
+    /// JSON Schema (`"type": "object"`) describing tool input parameters.
+    #[serde(default = "default_mcp_input_schema")]
+    pub input_schema: serde_json::Value,
+    /// Execution runtime inside the Bubblewrap Holodeck sandbox (`"sh"` or `"python3"`).
+    #[serde(default = "default_mcp_runtime")]
+    pub runtime: String,
+    /// Whether outbound network access is granted inside Bubblewrap (default: `false`, offline).
+    #[serde(default)]
+    pub allow_network: bool,
+    /// Maximum execution duration per invocation in seconds (`5..=60`, default: `20`).
+    #[serde(default = "default_mcp_timeout_secs")]
+    pub timeout_secs: u64,
+    /// Deterministic JSON arguments passed as `ISOLINEAR_TOOL_ARGS` during `chip_verify`.
+    #[serde(default = "default_verifier_args")]
+    pub verifier_args: serde_json::Value,
+    /// Optional substring that must appear in stdout during `chip_verify`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier_expect_substring: Option<String>,
+    /// If true, stdout during `chip_verify` must parse as valid JSON.
+    #[serde(default)]
+    pub verifier_expect_json: bool,
+}
+
+/// Cryptographic verifier mark (`verifier_mark.json`) stamped strictly by `sensor-array`'s
+/// deterministic Holodeck verifier after a dynamic `mcp_tool` passes its verification run.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VerifierMark {
+    /// Chip manifest slug id that was verified.
+    pub chip_id: String,
+    /// Dynamic MCP tool name bound to this mark.
+    pub tool_name: String,
+    /// SHA-256 integrity digest (`sha256:<64-hex>`) of the entrypoint script.
+    pub entrypoint_integrity: String,
+    /// SHA-256 integrity digest (`sha256:<64-hex>`) of `tool.json`.
+    pub descriptor_integrity: String,
+    /// Exit code observed during deterministic Holodeck verification (must be `0`).
+    pub verifier_exit_code: i32,
+    /// Unix epoch seconds when verification completed.
+    pub verified_at: u64,
+    /// Canonical SHA-256 digest binding all fields of this verifier mark together.
+    pub mark_digest: String,
+}
+
+impl VerifierMark {
+    /// Computes the canonical SHA-256 binding digest for a [`VerifierMark`].
+    #[must_use]
+    pub fn compute_digest(
+        chip_id: &str,
+        tool_name: &str,
+        entrypoint_integrity: &str,
+        descriptor_integrity: &str,
+        verifier_exit_code: i32,
+        verified_at: u64,
+    ) -> String {
+        let preimage = format!(
+            "isolinear-verifier-mark-v1\n{chip_id}\n{tool_name}\n{entrypoint_integrity}\n{descriptor_integrity}\n{verifier_exit_code}\n{verified_at}\n"
+        );
+        format_integrity(preimage.as_bytes())
+    }
+
+    /// Constructs a newly stamped [`VerifierMark`] with a freshly computed `mark_digest`.
+    #[must_use]
+    pub fn new(
+        chip_id: String,
+        tool_name: String,
+        entrypoint_integrity: String,
+        descriptor_integrity: String,
+        verifier_exit_code: i32,
+        verified_at: u64,
+    ) -> Self {
+        let mark_digest = Self::compute_digest(
+            &chip_id,
+            &tool_name,
+            &entrypoint_integrity,
+            &descriptor_integrity,
+            verifier_exit_code,
+            verified_at,
+        );
+        Self {
+            chip_id,
+            tool_name,
+            entrypoint_integrity,
+            descriptor_integrity,
+            verifier_exit_code,
+            verified_at,
+            mark_digest,
+        }
+    }
+
+    /// Verifies that this mark binds to the live chip id, tool name, entrypoint digest,
+    /// descriptor digest, clean exit code (`0`), and intact canonical `mark_digest`.
+    #[must_use]
+    pub fn verify(
+        &self,
+        chip_id: &str,
+        tool_name: &str,
+        current_entrypoint_integrity: &str,
+        current_descriptor_integrity: &str,
+    ) -> bool {
+        if self.verifier_exit_code != 0
+            || self.chip_id != chip_id
+            || self.tool_name != tool_name
+            || self.entrypoint_integrity != current_entrypoint_integrity
+            || self.descriptor_integrity != current_descriptor_integrity
+        {
+            return false;
+        }
+        let expected = Self::compute_digest(
+            &self.chip_id,
+            &self.tool_name,
+            &self.entrypoint_integrity,
+            &self.descriptor_integrity,
+            self.verifier_exit_code,
+            self.verified_at,
+        );
+        self.mark_digest == expected
     }
 }
 
@@ -118,6 +301,15 @@ pub struct ChipRecord {
     pub computed_integrity: String,
     /// Whether the manifest's declared integrity (if present) matches `computed_integrity`.
     pub integrity_verified: bool,
+    /// Validated `tool.json` descriptor when `manifest.kind == ChipKind::McpTool`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_tool: Option<McpToolDescriptor>,
+    /// Optional cryptographic verifier mark stamped by `sensor-array`'s Holodeck verifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier_mark: Option<VerifierMark>,
+    /// True only when an installed `mcp_tool` chip carries an intact, matching [`VerifierMark`].
+    #[serde(default)]
+    pub runtime_verified: bool,
 }
 
 /// Parsed remote Git/GitHub/flake chip reference (e.g. `github:owner/repo#chip-id`).
@@ -397,6 +589,111 @@ pub fn validate_nixpkgs_attr(raw: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+/// Validates a dynamic `mcp_tool` name (`[a-z][a-z0-9_]{2,47}`), rejecting reserved built-in
+/// prefixes so dynamic chips can never shadow native OS tools.
+pub fn validate_mcp_tool_name(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.len() < 3 || trimmed.len() > 48 {
+        return Err(IsolinearError::InvalidConfig(format!(
+            "Dynamic MCP tool name '{raw}' must be 3..=48 characters"
+        )));
+    }
+    let mut chars = trimmed.chars();
+    if !chars.next().is_some_and(|c| c.is_ascii_lowercase()) {
+        return Err(IsolinearError::InvalidConfig(format!(
+            "Dynamic MCP tool name '{raw}' must start with a lowercase ASCII letter"
+        )));
+    }
+    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        || trimmed.ends_with('_')
+        || trimmed.contains("__")
+    {
+        return Err(IsolinearError::InvalidConfig(format!(
+            "Dynamic MCP tool name '{raw}' may only contain lowercase letters, digits, and single '_' separators"
+        )));
+    }
+    if matches!(trimmed.as_str(), "propose_action_card" | "undo_last_action")
+        || RESERVED_MCP_TOOL_PREFIXES
+            .iter()
+            .any(|prefix| trimmed.starts_with(prefix))
+    {
+        return Err(IsolinearError::InvalidConfig(format!(
+            "Dynamic MCP tool name '{trimmed}' uses a reserved built-in tool prefix and cannot shadow native Sensor Array tools"
+        )));
+    }
+    Ok(trimmed)
+}
+
+/// Validates and normalizes a [`McpToolDescriptor`] (`tool.json`).
+pub fn validate_mcp_tool_descriptor(desc: &McpToolDescriptor) -> Result<McpToolDescriptor> {
+    let tool_name = validate_mcp_tool_name(&desc.tool_name)?;
+    let description = desc.description.trim().to_string();
+    if description.is_empty() || description.len() > 512 {
+        return Err(IsolinearError::InvalidConfig(
+            "MCP tool descriptor 'description' must be 1..=512 characters".to_string(),
+        ));
+    }
+    if !desc.input_schema.is_object() {
+        return Err(IsolinearError::InvalidConfig(
+            "MCP tool descriptor 'input_schema' must be a JSON object".to_string(),
+        ));
+    }
+    if let Some(schema_type) = desc
+        .input_schema
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+    {
+        if schema_type != "object" {
+            return Err(IsolinearError::InvalidConfig(format!(
+                "MCP tool descriptor input_schema.type must be 'object', got '{schema_type}'"
+            )));
+        }
+    }
+    let runtime = desc.runtime.trim().to_ascii_lowercase();
+    if !matches!(runtime.as_str(), "sh" | "python3") {
+        return Err(IsolinearError::InvalidConfig(format!(
+            "Unsupported MCP tool runtime '{runtime}': expected 'sh' or 'python3'"
+        )));
+    }
+    if !desc.verifier_args.is_object() {
+        return Err(IsolinearError::InvalidConfig(
+            "MCP tool descriptor 'verifier_args' must be a JSON object".to_string(),
+        ));
+    }
+    let verifier_expect_substring = match &desc.verifier_expect_substring {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.len() > 256 || trimmed.contains('\0') {
+                return Err(IsolinearError::InvalidConfig(
+                    "MCP tool descriptor 'verifier_expect_substring' must be <= 256 characters without NUL bytes".to_string(),
+                ));
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => None,
+    };
+    let timeout_secs = if desc.timeout_secs == 0 {
+        default_mcp_timeout_secs()
+    } else {
+        desc.timeout_secs.clamp(5, 60)
+    };
+
+    Ok(McpToolDescriptor {
+        tool_name,
+        description,
+        input_schema: desc.input_schema.clone(),
+        runtime,
+        allow_network: desc.allow_network,
+        timeout_secs,
+        verifier_args: desc.verifier_args.clone(),
+        verifier_expect_substring,
+        verifier_expect_json: desc.verifier_expect_json,
+    })
+}
+
 /// Validates all fields of a [`ChipManifest`], returning a normalized copy.
 pub fn validate_manifest(manifest: &ChipManifest) -> Result<ChipManifest> {
     let id = validate_chip_id(&manifest.id)?;
@@ -523,6 +820,22 @@ pub fn validate_chip_asset(kind: ChipKind, content: &str) -> Result<()> {
                 if content.contains(blocked) {
                     return Err(IsolinearError::InvalidConfig(format!(
                         "Adaptive module chip contains blocked credential reference '{blocked}'"
+                    )));
+                }
+            }
+            Ok(())
+        }
+        ChipKind::McpTool => {
+            for blocked in [
+                "/persist/secrets",
+                ".ssh/",
+                ".gnupg/",
+                ".aws/",
+                "/etc/shadow",
+            ] {
+                if content.contains(blocked) {
+                    return Err(IsolinearError::InvalidConfig(format!(
+                        "MCP tool chip contains blocked credential reference '{blocked}'"
                     )));
                 }
             }
@@ -1190,6 +1503,17 @@ impl ChipManager {
             .join("chip.toml")
             .is_file();
 
+        let (mcp_tool, verifier_mark, runtime_verified) = if manifest.kind == ChipKind::McpTool {
+            self.inspect_mcp_tool_metadata(
+                &canon_dir,
+                &manifest,
+                &computed_integrity,
+                integrity_verified,
+            )?
+        } else {
+            (None, None, false)
+        };
+
         Ok(ChipRecord {
             manifest,
             chip_dir: canon_dir.to_string_lossy().to_string(),
@@ -1197,7 +1521,71 @@ impl ChipManager {
             installed,
             computed_integrity,
             integrity_verified,
+            mcp_tool,
+            verifier_mark,
+            runtime_verified,
         })
+    }
+
+    fn inspect_mcp_tool_metadata(
+        &self,
+        canon_dir: &Path,
+        manifest: &ChipManifest,
+        computed_integrity: &str,
+        integrity_verified: bool,
+    ) -> Result<(Option<McpToolDescriptor>, Option<VerifierMark>, bool)> {
+        let desc_candidate = canon_dir.join(MCP_TOOL_DESCRIPTOR_FILE);
+        let canon_desc = std::fs::canonicalize(&desc_candidate).map_err(|_| {
+            IsolinearError::NotFound(format!(
+                "MCP tool chip '{}' is missing required '{MCP_TOOL_DESCRIPTOR_FILE}' descriptor",
+                manifest.id
+            ))
+        })?;
+        if !canon_desc.starts_with(canon_dir) {
+            return Err(IsolinearError::InvalidConfig(format!(
+                "MCP tool descriptor '{MCP_TOOL_DESCRIPTOR_FILE}' escapes chip directory '{}'",
+                canon_dir.display()
+            )));
+        }
+        let desc_bytes = std::fs::read(&canon_desc)?;
+        if desc_bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(IsolinearError::InvalidConfig(format!(
+                "MCP tool descriptor '{MCP_TOOL_DESCRIPTOR_FILE}' exceeds maximum size of {MAX_MANIFEST_BYTES} bytes"
+            )));
+        }
+        let parsed_desc: McpToolDescriptor = serde_json::from_slice(&desc_bytes).map_err(|e| {
+            IsolinearError::InvalidConfig(format!(
+                "Invalid '{MCP_TOOL_DESCRIPTOR_FILE}' in chip '{}': {e}",
+                manifest.id
+            ))
+        })?;
+        let valid_desc = validate_mcp_tool_descriptor(&parsed_desc)?;
+        let desc_integrity = format_integrity(&desc_bytes);
+
+        let mut verifier_mark = None;
+        let mut runtime_verified = false;
+        let is_inside_install_dir =
+            std::fs::canonicalize(&self.install_dir).is_ok_and(|root| canon_dir.starts_with(&root));
+        if is_inside_install_dir {
+            let mark_candidate = canon_dir.join(VERIFIER_MARK_FILE);
+            if let Ok(canon_mark) = std::fs::canonicalize(&mark_candidate) {
+                if canon_mark.starts_with(canon_dir) {
+                    if let Ok(mark_bytes) = std::fs::read(&canon_mark) {
+                        if let Ok(mark) = serde_json::from_slice::<VerifierMark>(&mark_bytes) {
+                            runtime_verified = integrity_verified
+                                && mark.verify(
+                                    &manifest.id,
+                                    &valid_desc.tool_name,
+                                    computed_integrity,
+                                    &desc_integrity,
+                                );
+                            verifier_mark = Some(mark);
+                        }
+                    }
+                }
+            }
+        }
+        Ok((Some(valid_desc), verifier_mark, runtime_verified))
     }
 
     /// Creates a new content-addressed Isolinear Chip (`chip.toml`, `flake.nix`, and entrypoint)
@@ -1208,6 +1596,11 @@ impl ChipManager {
         manifest: &ChipManifest,
         entrypoint_content: &str,
     ) -> Result<ChipRecord> {
+        if manifest.kind == ChipKind::McpTool {
+            return Err(IsolinearError::InvalidConfig(
+                "Creating an 'mcp_tool' chip requires a validated tool.json descriptor via create_mcp_tool_chip()".to_string(),
+            ));
+        }
         let mut validated = validate_manifest(manifest)?;
         validate_chip_asset(validated.kind, entrypoint_content)?;
 
@@ -1220,6 +1613,9 @@ impl ChipManager {
             std::fs::create_dir_all(parent)?;
         }
 
+        // Never preserve any stale verifier mark when creating or overwriting a chip.
+        let _ = std::fs::remove_file(dest_dir.join(VERIFIER_MARK_FILE));
+
         std::fs::write(&entry_path, entrypoint_content)?;
         std::fs::write(dest_dir.join("chip.toml"), render_chip_toml(&validated))?;
         std::fs::write(
@@ -1228,6 +1624,159 @@ impl ChipManager {
         )?;
 
         self.inspect_chip(dest_dir)
+    }
+
+    /// Creates a new dynamic `mcp_tool` Isolinear Chip (`chip.toml`, `flake.nix`, `tool.json`,
+    /// and entrypoint script) at `dest_dir`.
+    ///
+    /// Never writes or preserves a [`VerifierMark`]; the chip remains unverified until
+    /// `sensor-array`'s deterministic Holodeck verifier runs and stamps it.
+    pub fn create_mcp_tool_chip(
+        &self,
+        dest_dir: &Path,
+        manifest: &ChipManifest,
+        entrypoint_content: &str,
+        descriptor: &McpToolDescriptor,
+    ) -> Result<ChipRecord> {
+        let mut validated = validate_manifest(manifest)?;
+        if validated.kind != ChipKind::McpTool {
+            return Err(IsolinearError::InvalidConfig(format!(
+                "create_mcp_tool_chip requires kind 'mcp_tool', got '{}'",
+                validated.kind.as_str()
+            )));
+        }
+        validate_chip_asset(ChipKind::McpTool, entrypoint_content)?;
+        let valid_desc = validate_mcp_tool_descriptor(descriptor)?;
+
+        validated.integrity = Some(format_integrity(entrypoint_content.as_bytes()));
+
+        std::fs::create_dir_all(dest_dir)?;
+        let entry_path = dest_dir.join(&validated.entrypoint);
+        if let Some(parent) = entry_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        // Untrusted creation/updates must always clear any prior verifier mark.
+        let _ = std::fs::remove_file(dest_dir.join(VERIFIER_MARK_FILE));
+
+        let desc_json = serde_json::to_string_pretty(&valid_desc).map_err(|e| {
+            IsolinearError::InvalidConfig(format!("Failed to serialize MCP tool descriptor: {e}"))
+        })?;
+        std::fs::write(&entry_path, entrypoint_content)?;
+        std::fs::write(dest_dir.join(MCP_TOOL_DESCRIPTOR_FILE), desc_json)?;
+        std::fs::write(dest_dir.join("chip.toml"), render_chip_toml(&validated))?;
+        std::fs::write(
+            dest_dir.join("flake.nix"),
+            render_chip_flake_nix(&validated),
+        )?;
+
+        self.inspect_chip(dest_dir)
+    }
+
+    /// Stamps an installed `mcp_tool` chip with a cryptographic [`VerifierMark`] bound to the
+    /// current SHA-256 digests of its entrypoint script and `tool.json` descriptor.
+    ///
+    /// This must only be called by the deterministic Holodeck verifier after exit code `0` and
+    /// all output assertions succeed.
+    pub fn stamp_verifier_mark(
+        &self,
+        chip_id: &str,
+        verified_at: u64,
+    ) -> Result<(ChipRecord, VerifierMark)> {
+        let slug = validate_chip_id(chip_id)?;
+        let installed_dir = self.install_dir.join(&slug);
+        let current = self.inspect_chip(&installed_dir)?;
+        if current.manifest.kind != ChipKind::McpTool {
+            return Err(IsolinearError::InvalidConfig(format!(
+                "Chip '{slug}' is kind '{}', not 'mcp_tool'",
+                current.manifest.kind.as_str()
+            )));
+        }
+        if !current.integrity_verified {
+            return Err(IsolinearError::InvalidConfig(format!(
+                "Refusing to stamp verifier mark on chip '{slug}': SHA-256 integrity mismatch"
+            )));
+        }
+        let desc = current.mcp_tool.as_ref().ok_or_else(|| {
+            IsolinearError::InvalidConfig(format!(
+                "Chip '{slug}' is missing a validated '{MCP_TOOL_DESCRIPTOR_FILE}'"
+            ))
+        })?;
+        let desc_bytes = std::fs::read(installed_dir.join(MCP_TOOL_DESCRIPTOR_FILE))?;
+        let desc_integrity = format_integrity(&desc_bytes);
+
+        let mark = VerifierMark::new(
+            current.manifest.id.clone(),
+            desc.tool_name.clone(),
+            current.computed_integrity.clone(),
+            desc_integrity,
+            0,
+            verified_at,
+        );
+        let mark_json = serde_json::to_string_pretty(&mark).map_err(|e| {
+            IsolinearError::InvalidConfig(format!("Failed to serialize verifier mark: {e}"))
+        })?;
+        std::fs::write(installed_dir.join(VERIFIER_MARK_FILE), mark_json)?;
+
+        let refreshed = self.inspect_chip(&installed_dir)?;
+        if !refreshed.runtime_verified {
+            return Err(IsolinearError::InvalidConfig(format!(
+                "Failed to verify freshly stamped mark for chip '{slug}'"
+            )));
+        }
+        Ok((refreshed, mark))
+    }
+
+    /// Uninstalls a chip from the local chip library by slug identifier.
+    /// Returns `Ok(true)` if removed or `Ok(false)` if not currently installed.
+    pub fn remove_installed_chip(&self, chip_id: &str) -> Result<bool> {
+        let slug = validate_chip_id(chip_id)?;
+        let target = self.install_dir.join(&slug);
+        if !target.exists() {
+            return Ok(false);
+        }
+        let canon_root = std::fs::canonicalize(&self.install_dir)?;
+        let canon_target = std::fs::canonicalize(&target)?;
+        if canon_target == canon_root || !canon_target.starts_with(&canon_root) {
+            return Err(IsolinearError::SecurityViolation(format!(
+                "Refusing to remove chip path outside install directory: '{}'",
+                canon_target.display()
+            )));
+        }
+        std::fs::remove_dir_all(&canon_target)?;
+        Ok(true)
+    }
+
+    /// Returns all installed `mcp_tool` chips whose SHA-256 integrity and cryptographic
+    /// [`VerifierMark`] are currently valid, deduplicated deterministically by `tool_name`.
+    #[must_use]
+    pub fn list_verified_mcp_tools(&self) -> Vec<ChipRecord> {
+        let mut seen_tools = HashSet::new();
+        let mut verified = Vec::new();
+        for rec in self.list_installed() {
+            if rec.manifest.kind == ChipKind::McpTool
+                && rec.integrity_verified
+                && rec.runtime_verified
+            {
+                if let Some(ref desc) = rec.mcp_tool {
+                    if seen_tools.insert(desc.tool_name.clone()) {
+                        verified.push(rec);
+                    }
+                }
+            }
+        }
+        verified
+    }
+
+    /// Finds a single installed, currently verified `mcp_tool` chip matching `tool_name`.
+    #[must_use]
+    pub fn find_verified_mcp_tool(&self, tool_name: &str) -> Option<ChipRecord> {
+        let normalized = validate_mcp_tool_name(tool_name).ok()?;
+        self.list_verified_mcp_tools().into_iter().find(|rec| {
+            rec.mcp_tool
+                .as_ref()
+                .is_some_and(|d| d.tool_name == normalized)
+        })
     }
 
     /// Lists all valid chips installed in the local chip library.
@@ -1341,7 +1890,17 @@ impl ChipManager {
 
         let mut install_manifest = source.manifest.clone();
         install_manifest.integrity = Some(source.computed_integrity);
-        self.create_chip(&dest_dir, &install_manifest, &entry_content)
+        if install_manifest.kind == ChipKind::McpTool {
+            let desc = source.mcp_tool.as_ref().ok_or_else(|| {
+                IsolinearError::InvalidConfig(format!(
+                    "MCP tool chip '{}' is missing validated '{MCP_TOOL_DESCRIPTOR_FILE}'",
+                    source.manifest.id
+                ))
+            })?;
+            self.create_mcp_tool_chip(&dest_dir, &install_manifest, &entry_content, desc)
+        } else {
+            self.create_chip(&dest_dir, &install_manifest, &entry_content)
+        }
     }
 
     /// Shallow-clones a remote Git/GitHub chip repository into an isolated temporary staging
@@ -1400,7 +1959,17 @@ impl ChipManager {
         let entry_content = std::fs::read_to_string(&source.entrypoint_path)?;
         let mut install_manifest = source.manifest.clone();
         install_manifest.integrity = Some(source.computed_integrity);
-        self.create_chip(&dest_dir, &install_manifest, &entry_content)
+        if install_manifest.kind == ChipKind::McpTool {
+            let desc = source.mcp_tool.as_ref().ok_or_else(|| {
+                IsolinearError::InvalidConfig(format!(
+                    "Remote MCP tool chip '{}' is missing validated '{MCP_TOOL_DESCRIPTOR_FILE}'",
+                    source.manifest.id
+                ))
+            })?;
+            self.create_mcp_tool_chip(&dest_dir, &install_manifest, &entry_content, desc)
+        } else {
+            self.create_chip(&dest_dir, &install_manifest, &entry_content)
+        }
     }
 
     /// Exports an existing workspace or live `ISOLinear` canvas/config asset file (QML panel,
@@ -1734,6 +2303,170 @@ mod tests {
         assert!(installed.installed);
         assert!(installed.integrity_verified);
         assert!(install_dir.join("remote-gauge/chip.toml").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn test_mcp_tool_name_and_descriptor_validation(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            validate_mcp_tool_name("disk_usage_analyzer")?,
+            "disk_usage_analyzer"
+        );
+        assert_eq!(validate_mcp_tool_name("Warp_Flux_1")?, "warp_flux_1");
+
+        for reserved in [
+            "systemd_backdoor",
+            "holodeck_escape",
+            "chip_spoof",
+            "orders_bypass",
+            "canvas_hijack",
+            "input_spoof",
+            "propose_action_card",
+            "undo_last_action",
+        ] {
+            assert!(
+                validate_mcp_tool_name(reserved).is_err(),
+                "Expected reserved tool name '{reserved}' to be rejected"
+            );
+        }
+        assert!(validate_mcp_tool_name("ab").is_err());
+        assert!(validate_mcp_tool_name("1tool").is_err());
+        assert!(validate_mcp_tool_name("bad__name").is_err());
+        assert!(validate_mcp_tool_name("bad-dash").is_err());
+
+        let valid_desc = validate_mcp_tool_descriptor(&McpToolDescriptor {
+            tool_name: "disk_usage_analyzer".to_string(),
+            description: "Inspects disk usage inside sandbox".to_string(),
+            input_schema: serde_json::json!({"type": "object", "properties": {}}),
+            runtime: "sh".to_string(),
+            allow_network: false,
+            timeout_secs: 999,
+            verifier_args: serde_json::json!({}),
+            verifier_expect_substring: Some("ok".to_string()),
+            verifier_expect_json: true,
+        })?;
+        assert_eq!(valid_desc.timeout_secs, 60);
+
+        let bad_runtime = validate_mcp_tool_descriptor(&McpToolDescriptor {
+            tool_name: "disk_usage_analyzer".to_string(),
+            description: "Bad runtime".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+            runtime: "perl".to_string(),
+            allow_network: false,
+            timeout_secs: 10,
+            verifier_args: serde_json::json!({}),
+            verifier_expect_substring: None,
+            verifier_expect_json: false,
+        });
+        assert!(bad_runtime.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_mcp_tool_verifier_mark_lifecycle_and_tamper_invalidation(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let reg_dir = tmp.path().join("registry");
+        let install_dir = tmp.path().join("installed");
+        let src_dir = reg_dir.join("echo-probe");
+        let mgr = ChipManager::with_paths(install_dir.clone(), vec![reg_dir]);
+
+        let manifest = ChipManifest {
+            id: "echo-probe".to_string(),
+            name: "Echo Probe".to_string(),
+            version: "1.0.0".to_string(),
+            kind: ChipKind::McpTool,
+            description: "Echoes a deterministic JSON payload".to_string(),
+            author: "iso-core".to_string(),
+            tags: vec!["probe".to_string()],
+            entrypoint: "tool.sh".to_string(),
+            nixpkgs_packages: Vec::new(),
+            integrity: None,
+        };
+        let desc = McpToolDescriptor {
+            tool_name: "echo_probe".to_string(),
+            description: "Returns a deterministic JSON probe response".to_string(),
+            input_schema: serde_json::json!({"type": "object", "properties": {}}),
+            runtime: "sh".to_string(),
+            allow_network: false,
+            timeout_secs: 15,
+            verifier_args: serde_json::json!({}),
+            verifier_expect_substring: Some("echo_probe".to_string()),
+            verifier_expect_json: true,
+        };
+        let script = "#!/bin/sh\nprintf '{\"tool\":\"echo_probe\",\"ok\":true}\\n'\n";
+        let created = mgr.create_mcp_tool_chip(&src_dir, &manifest, script, &desc)?;
+        assert!(created.integrity_verified);
+        assert!(!created.runtime_verified);
+
+        // Even if an attacker plants a valid-looking verifier_mark.json in the registry source,
+        // inspect_chip outside install_dir refuses to mark it verified AND install_chip strips it!
+        let desc_bytes = std::fs::read(src_dir.join(MCP_TOOL_DESCRIPTOR_FILE))?;
+        let forged_src_mark = VerifierMark::new(
+            "echo-probe".to_string(),
+            "echo_probe".to_string(),
+            created.computed_integrity,
+            format_integrity(&desc_bytes),
+            0,
+            1_700_000_000,
+        );
+        std::fs::write(
+            src_dir.join(VERIFIER_MARK_FILE),
+            serde_json::to_string_pretty(&forged_src_mark)?,
+        )?;
+        assert!(!mgr.inspect_chip(&src_dir)?.runtime_verified);
+
+        let installed = mgr.install_chip("echo-probe")?;
+        assert!(installed.installed);
+        assert!(!installed.runtime_verified);
+        assert_eq!(mgr.list_verified_mcp_tools(), Vec::new());
+        assert!(!install_dir
+            .join("echo-probe")
+            .join(VERIFIER_MARK_FILE)
+            .exists());
+
+        // Stamping the verifier mark activates the dynamic tool
+        let (verified, mark) = mgr.stamp_verifier_mark("echo-probe", 1_700_000_123)?;
+        assert!(verified.runtime_verified);
+        assert_eq!(mark.verifier_exit_code, 0);
+        assert_eq!(mgr.list_verified_mcp_tools().len(), 1);
+        assert!(mgr.find_verified_mcp_tool("echo_probe").is_some());
+
+        // Tampering with tool.json (e.g. trying to grant allow_network: true post-verify)
+        // must immediately invalidate runtime_verified!
+        let installed_dir = install_dir.join("echo-probe");
+        let orig_desc_text = std::fs::read_to_string(installed_dir.join(MCP_TOOL_DESCRIPTOR_FILE))?;
+        let tampered_desc =
+            orig_desc_text.replace("\"allow_network\": false", "\"allow_network\": true");
+        std::fs::write(installed_dir.join(MCP_TOOL_DESCRIPTOR_FILE), &tampered_desc)?;
+        assert!(!mgr.inspect_chip(&installed_dir)?.runtime_verified);
+        assert!(mgr.find_verified_mcp_tool("echo_probe").is_none());
+
+        // Restore tool.json -> verified again; then tamper 1 byte of tool.sh -> invalidated!
+        std::fs::write(
+            installed_dir.join(MCP_TOOL_DESCRIPTOR_FILE),
+            &orig_desc_text,
+        )?;
+        assert!(mgr.inspect_chip(&installed_dir)?.runtime_verified);
+        std::fs::write(installed_dir.join("tool.sh"), format!("{script}\n"))?;
+        assert!(!mgr.inspect_chip(&installed_dir)?.runtime_verified);
+        assert_eq!(mgr.list_verified_mcp_tools(), Vec::new());
+
+        // Forged mark_digest on a mark must also fail verification
+        let mut forged = mark;
+        forged.mark_digest =
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000".to_string();
+        assert!(!forged.verify(
+            "echo-probe",
+            "echo_probe",
+            &verified.computed_integrity,
+            &format_integrity(orig_desc_text.as_bytes()),
+        ));
+
+        // Removal cleans up cleanly
+        assert!(mgr.remove_installed_chip("echo-probe")?);
+        assert!(!mgr.remove_installed_chip("echo-probe")?);
         Ok(())
     }
 }

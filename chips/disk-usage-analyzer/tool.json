@@ -1,0 +1,21 @@
+{
+  "tool_name": "disk_usage_analyzer",
+  "description": "Analyzes mounted filesystem capacity (total/used/available KiB and percent used) inside an offline Bubblewrap Holodeck sandbox and returns structured JSON.",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "note": {
+        "type": "string",
+        "description": "Optional diagnostic note echoed into the JSON report"
+      }
+    }
+  },
+  "runtime": "sh",
+  "allow_network": false,
+  "timeout_secs": 15,
+  "verifier_args": {
+    "note": "holodeck-self-check"
+  },
+  "verifier_expect_substring": "disk_usage_analyzer",
+  "verifier_expect_json": true
+}
