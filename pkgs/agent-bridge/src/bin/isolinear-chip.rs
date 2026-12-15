@@ -105,6 +105,16 @@ enum Commands {
         /// Chip directory path, registry identifier, or remote ref (`github:owner/repo#chip-id`, `https://...`, `git+file://...`).
         target: String,
     },
+    /// Run the deterministic Holodeck verifier on an installed `mcp_tool` chip via `sensor-array`.
+    Verify {
+        /// Installed `mcp_tool` chip slug identifier.
+        chip_id: String,
+    },
+    /// Remove an installed Isolinear Chip from the local chip library.
+    Remove {
+        /// Installed chip slug identifier.
+        chip_id: String,
+    },
     /// Export an existing live QML panel, screensaver, theme, or Nix module as a shareable chip.
     Export {
         /// Existing asset file path (workspace, canvas panel, screensaver, or adaptive module).
@@ -185,13 +195,23 @@ fn print_record_list(records: &[ChipRecord], json_out: bool) -> Result<(), Strin
         } else {
             "sha256:MISMATCH"
         };
+        let verify_badge = if rec.manifest.kind == ChipKind::McpTool {
+            if rec.runtime_verified {
+                ", verified:yes"
+            } else {
+                ", verified:pending"
+            }
+        } else {
+            ""
+        };
         safe_println(&format!(
-            "- {} v{} [{}] ({}, {}) — {}",
+            "- {} v{} [{}] ({}, {}{}) — {}",
             rec.manifest.id,
             rec.manifest.version,
             rec.manifest.kind.as_str(),
             status,
             integrity,
+            verify_badge,
             rec.manifest.description
         ));
     }
@@ -217,6 +237,12 @@ fn print_single_record(rec: &ChipRecord, json_out: bool, verb: &str) -> Result<(
         "  Integrity : {} (verified={})",
         rec.computed_integrity, rec.integrity_verified
     ));
+    if let Some(ref desc) = rec.mcp_tool {
+        safe_println(&format!(
+            "  MCP Tool  : {} (runtime={}, network={}, runtime_verified={})",
+            desc.tool_name, desc.runtime, desc.allow_network, rec.runtime_verified
+        ));
+    }
     if !rec.manifest.tags.is_empty() {
         safe_println(&format!("  Tags      : {}", rec.manifest.tags.join(", ")));
     }
@@ -374,6 +400,56 @@ async fn run(cli: Cli) -> Result<(), String> {
         Commands::Install { target } => {
             let installed = mgr.install_chip(&target).map_err(|e| e.to_string())?;
             print_single_record(&installed, json_out, "Installed")
+        }
+        Commands::Verify { chip_id } => {
+            let mcp = agent_bridge::mcp_client::McpClient::default();
+            let res = mcp
+                .call_tool("chip_verify", serde_json::json!({ "chip_id": chip_id }))
+                .await
+                .map_err(|e| format!("Failed to verify chip via sensor-array: {e}"))?;
+            if json_out {
+                let text = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                safe_println(&text);
+            } else {
+                let ok = res
+                    .get("verified")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let tool_name = res
+                    .get("tool_name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("unknown");
+                if ok {
+                    safe_println(&format!(
+                        "Verified Isolinear Chip `{chip_id}` -> registered live MCP tool `{tool_name}`"
+                    ));
+                } else {
+                    let reason = res
+                        .get("reason")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("verification failed");
+                    return Err(format!("Verification failed for `{chip_id}`: {reason}"));
+                }
+            }
+            Ok(())
+        }
+        Commands::Remove { chip_id } => {
+            let removed = mgr
+                .remove_installed_chip(&chip_id)
+                .map_err(|e| e.to_string())?;
+            if json_out {
+                safe_println(
+                    &serde_json::to_string_pretty(
+                        &serde_json::json!({ "chip_id": chip_id, "removed": removed }),
+                    )
+                    .map_err(|e| e.to_string())?,
+                );
+            } else if removed {
+                safe_println(&format!("Removed installed Isolinear Chip `{chip_id}`."));
+            } else {
+                safe_println(&format!("Isolinear Chip `{chip_id}` was not installed."));
+            }
+            Ok(())
         }
         Commands::Export {
             source,

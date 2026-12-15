@@ -87,7 +87,8 @@ impl ToolRegistry {
         &self.timeline
     }
 
-    /// Returns the complete list of registered MCP tools and their schemas.
+    /// Returns the complete list of registered MCP tools and their schemas,
+    /// dynamically appending any locally installed, verifier-marked `mcp_tool` chips.
     #[must_use]
     pub fn list_tools(&self) -> Vec<Tool> {
         let mut tools = systemd_tools();
@@ -102,12 +103,30 @@ impl ToolRegistry {
         tools.extend(chip_tools());
         tools.extend(vision_and_input_tools());
         tools.extend(timeline_tools());
+
+        let builtin_names: std::collections::HashSet<String> =
+            tools.iter().map(|t| t.name.clone()).collect();
+        for rec in isolinear_core::ChipManager::new().list_verified_mcp_tools() {
+            if let Some(desc) = rec.mcp_tool {
+                if !builtin_names.contains(&desc.tool_name) {
+                    tools.push(Tool {
+                        name: desc.tool_name,
+                        description: format!(
+                            "[Isolinear Chip: {} v{}] {}",
+                            rec.manifest.id, rec.manifest.version, desc.description
+                        ),
+                        input_schema: desc.input_schema,
+                    });
+                }
+            }
+        }
         tools
     }
 
     /// Dispatches an MCP tool call to the designated subsystem handler.
     pub async fn call_tool(&self, name: &str, args: Value) -> Result<CallToolResult> {
         let start_time = std::time::Instant::now();
+        let mut is_dynamic_mcp_tool = false;
         let res = match name {
             "systemd_list_units" => self.handle_systemd_list(args.clone()).await,
             "systemd_get_unit_status" => self.handle_systemd_get(args.clone()).await,
@@ -160,51 +179,65 @@ impl ToolRegistry {
             "chip_search" => self.handle_chip_search(&args),
             "chip_create" => self.handle_chip_create(&args),
             "chip_install" => self.handle_chip_install(args.clone()).await,
+            "chip_verify" => self.handle_chip_verify(args.clone()).await,
+            "chip_remove" => self.handle_chip_remove(&args),
             "chip_export" => self.handle_chip_export(&args),
             "timeline_query" => self.handle_timeline_query(args.clone()).await,
             "timeline_record_event" => self.handle_timeline_record(args.clone()).await,
-            unknown => Err(SensorError::InvalidRequest(format!(
-                "Unknown tool: {unknown}"
-            ))),
+            unknown => {
+                is_dynamic_mcp_tool = true;
+                Self::handle_dynamic_mcp_tool(unknown, &args).await
+            }
         };
         let duration_ms = u64::try_from(start_time.elapsed().as_millis()).unwrap_or(u64::MAX);
-
-        // Auto-record only discrete auditable/mutating tool executions into Universal Memory.
-        // High-frequency read-only telemetry polls (`network_get_status`, `systemd_list_units`, etc.)
-        // and explicit timeline operations (`timeline_query`, `timeline_record_event`) are excluded
-        // so periodic HUD polling cannot flood `timeline.db` or evict real diagnostic alerts.
-        if is_audit_worthy_tool(name) {
-            let status = match &res {
-                Ok(r) if r.is_error => "error",
-                Ok(_) => "success",
-                Err(_) => "error",
-            };
-            let details = match &res {
-                Ok(r) => json!({
-                    "arguments": &args,
-                    "output": r.content.first().map(|c| truncate_utf8(&c.text, 8192)),
-                }),
-                Err(e) => json!({
-                    "arguments": &args,
-                    "error": truncate_utf8(&e.to_string(), 8192),
-                }),
-            };
-            let now = now_epoch_secs();
-            let _ = self.timeline.record_event(&TimelineEntry {
-                id: None,
-                timestamp: now,
-                iso_timestamp: format_iso_timestamp(now),
-                event_type: "tool_execution".to_string(),
-                source: "sensor-array".to_string(),
-                action: name.to_string(),
-                status: status.to_string(),
-                duration_ms: Some(duration_ms),
-                details,
-                tags: vec![tool_category(name).to_string()],
-            });
+        if is_audit_worthy_tool(name) || is_dynamic_mcp_tool {
+            self.record_tool_audit_event(name, &args, &res, duration_ms, is_dynamic_mcp_tool);
         }
 
         res
+    }
+
+    fn record_tool_audit_event(
+        &self,
+        name: &str,
+        args: &Value,
+        res: &Result<CallToolResult>,
+        duration_ms: u64,
+        is_dynamic_mcp_tool: bool,
+    ) {
+        let status = match res {
+            Ok(r) if r.is_error => "error",
+            Ok(_) => "success",
+            Err(_) => "error",
+        };
+        let details = match res {
+            Ok(r) => json!({
+                "arguments": args,
+                "output": r.content.first().map(|c| truncate_utf8(&c.text, 8192)),
+            }),
+            Err(e) => json!({
+                "arguments": args,
+                "error": truncate_utf8(&e.to_string(), 8192),
+            }),
+        };
+        let now = now_epoch_secs();
+        let category = if is_dynamic_mcp_tool {
+            "mcp_tool_chip"
+        } else {
+            tool_category(name)
+        };
+        let _ = self.timeline.record_event(&TimelineEntry {
+            id: None,
+            timestamp: now,
+            iso_timestamp: format_iso_timestamp(now),
+            event_type: "tool_execution".to_string(),
+            source: "sensor-array".to_string(),
+            action: name.to_string(),
+            status: status.to_string(),
+            duration_ms: Some(duration_ms),
+            details,
+            tags: vec![category.to_string()],
+        });
     }
 
     async fn handle_systemd_list(&self, args: Value) -> Result<CallToolResult> {
@@ -1217,25 +1250,244 @@ impl ToolRegistry {
 
     fn handle_chip_create(&self, args: &Value) -> Result<CallToolResult> {
         let _ = self;
-        let dest_raw = args
-            .get("dest_dir")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                SensorError::InvalidRequest("Missing 'dest_dir' argument".to_string())
-            })?;
-        let safe_dest = isolinear_core::validate_workspace_path_str(dest_raw)
-            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
         let content = args
             .get("content")
             .and_then(Value::as_str)
             .ok_or_else(|| SensorError::InvalidRequest("Missing 'content' argument".to_string()))?;
+        let install_after = args
+            .get("install")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
         let manifest = parse_chip_manifest_from_args(args)?;
-        let mgr = isolinear_core::ChipManager::new();
-        let rec = mgr
-            .create_chip(&safe_dest, &manifest, content)
+        let validated_id = isolinear_core::validate_chip_id(&manifest.id)
             .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+        let mgr = isolinear_core::ChipManager::new();
+
+        let dest_path = match args.get("dest_dir").and_then(Value::as_str) {
+            Some(raw) if !raw.trim().is_empty() => isolinear_core::validate_workspace_path_str(raw)
+                .map_err(|e| SensorError::InvalidRequest(e.to_string()))?,
+            _ if install_after => mgr.install_dir().join(&validated_id),
+            _ => {
+                return Err(SensorError::InvalidRequest(
+                    "Missing 'dest_dir' argument (or set 'install': true to write directly into the local chip library)".to_string(),
+                ));
+            }
+        };
+
+        let mut rec = if manifest.kind == isolinear_core::ChipKind::McpTool {
+            let desc = parse_mcp_tool_descriptor_from_args(args, &manifest)?;
+            mgr.create_mcp_tool_chip(&dest_path, &manifest, content, &desc)
+                .map_err(|e| SensorError::InvalidRequest(e.to_string()))?
+        } else {
+            mgr.create_chip(&dest_path, &manifest, content)
+                .map_err(|e| SensorError::InvalidRequest(e.to_string()))?
+        };
+
+        if install_after && !rec.installed {
+            rec = mgr
+                .install_chip(&rec.chip_dir)
+                .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+        }
         Ok(CallToolResult::success(serde_json::to_string_pretty(&rec)?))
+    }
+
+    async fn handle_chip_verify(&self, args: Value) -> Result<CallToolResult> {
+        let chip_id_raw = args
+            .get("chip_id")
+            .or_else(|| args.get("id"))
+            .or_else(|| args.get("target"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'chip_id' argument".to_string()))?;
+        let slug = isolinear_core::validate_chip_id(chip_id_raw)
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+        let mgr = isolinear_core::ChipManager::new();
+        let installed_dir = mgr.install_dir().join(&slug);
+        let rec = mgr.inspect_chip(&installed_dir).map_err(|e| {
+            SensorError::InvalidRequest(format!(
+                "Chip '{slug}' is not installed in '{}' ({e}); install it with chip_install first",
+                mgr.install_dir().display()
+            ))
+        })?;
+        if rec.manifest.kind != isolinear_core::ChipKind::McpTool {
+            return Err(SensorError::InvalidRequest(format!(
+                "Chip '{slug}' is kind '{}'; only 'mcp_tool' chips require Holodeck verifier marks",
+                rec.manifest.kind.as_str()
+            )));
+        }
+        if !rec.integrity_verified {
+            return Err(SensorError::InvalidRequest(format!(
+                "Refusing to verify chip '{slug}': SHA-256 entrypoint integrity mismatch (declared: {}, computed: {})",
+                rec.manifest.integrity.as_deref().unwrap_or("none"),
+                rec.computed_integrity
+            )));
+        }
+        let desc = rec.mcp_tool.as_ref().ok_or_else(|| {
+            SensorError::InvalidRequest(format!(
+                "Chip '{slug}' is missing a validated '{}'",
+                isolinear_core::MCP_TOOL_DESCRIPTOR_FILE
+            ))
+        })?;
+
+        let out = execute_mcp_tool_in_holodeck(&rec, desc, &desc.verifier_args, false).await?;
+        let failure_reasons = evaluate_verifier_output(desc, &out);
+
+        let now = now_epoch_secs();
+        if !failure_reasons.is_empty() {
+            let _ = std::fs::remove_file(installed_dir.join(isolinear_core::VERIFIER_MARK_FILE));
+            let reason = failure_reasons.join("; ");
+            self.record_verifier_mark_event(
+                &slug,
+                "error",
+                out.duration_ms,
+                json!({
+                    "chip_id": slug,
+                    "tool_name": desc.tool_name,
+                    "verified": false,
+                    "reason": reason,
+                    "exit_code": out.exit_code,
+                    "stdout": truncate_utf8(&out.stdout, 4096),
+                    "stderr": truncate_utf8(&out.stderr, 4096),
+                }),
+            );
+            let payload = json!({
+                "verified": false,
+                "chip_id": slug,
+                "tool_name": desc.tool_name,
+                "reason": reason,
+                "exit_code": out.exit_code,
+                "stdout": out.stdout,
+                "stderr": out.stderr,
+                "duration_ms": out.duration_ms,
+            });
+            return Ok(CallToolResult::error(serde_json::to_string_pretty(
+                &payload,
+            )?));
+        }
+
+        let (verified_rec, mark) = mgr
+            .stamp_verifier_mark(&slug, now)
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+
+        self.record_verifier_mark_event(
+            &slug,
+            "success",
+            out.duration_ms,
+            json!({
+                "chip_id": slug,
+                "tool_name": desc.tool_name,
+                "verified": true,
+                "mark_digest": mark.mark_digest,
+                "entrypoint_integrity": mark.entrypoint_integrity,
+                "descriptor_integrity": mark.descriptor_integrity,
+            }),
+        );
+
+        let payload = json!({
+            "verified": true,
+            "chip_id": verified_rec.manifest.id,
+            "tool_name": desc.tool_name,
+            "mark": mark,
+            "stdout": out.stdout,
+            "stderr": out.stderr,
+            "duration_ms": out.duration_ms,
+            "registered_live": true,
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &payload,
+        )?))
+    }
+
+    fn record_verifier_mark_event(
+        &self,
+        slug: &str,
+        status: &str,
+        duration_ms: u64,
+        details: Value,
+    ) {
+        let now = now_epoch_secs();
+        let _ = self.timeline.record_event(&TimelineEntry {
+            id: None,
+            timestamp: now,
+            iso_timestamp: format_iso_timestamp(now),
+            event_type: "verifier_mark".to_string(),
+            source: "sensor-array".to_string(),
+            action: format!("chip_verify:{slug}"),
+            status: status.to_string(),
+            duration_ms: Some(duration_ms),
+            details,
+            tags: vec!["chips".to_string(), "verifier".to_string()],
+        });
+    }
+
+    fn handle_chip_remove(&self, args: &Value) -> Result<CallToolResult> {
+        let _ = self;
+        let chip_id_raw = args
+            .get("chip_id")
+            .or_else(|| args.get("id"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'chip_id' argument".to_string()))?;
+        let mgr = isolinear_core::ChipManager::new();
+        let removed = mgr
+            .remove_installed_chip(chip_id_raw)
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+        let res = json!({
+            "removed": removed,
+            "chip_id": chip_id_raw,
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
+    }
+
+    async fn handle_dynamic_mcp_tool(tool_name: &str, args: &Value) -> Result<CallToolResult> {
+        let mgr = isolinear_core::ChipManager::new();
+        if let Some(rec) = mgr.find_verified_mcp_tool(tool_name) {
+            let desc = rec.mcp_tool.as_ref().ok_or_else(|| {
+                SensorError::InvalidRequest(format!(
+                    "Dynamic MCP tool '{tool_name}' has missing descriptor"
+                ))
+            })?;
+            let out = execute_mcp_tool_in_holodeck(&rec, desc, args, true).await?;
+            if out.exit_code == 0 {
+                let trimmed = out.stdout.trim();
+                let formatted = serde_json::from_str::<Value>(trimmed).map_or_else(
+                    |_| out.stdout.clone(),
+                    |val| serde_json::to_string_pretty(&val).unwrap_or_else(|_| out.stdout.clone()),
+                );
+                return Ok(CallToolResult::success(formatted));
+            }
+            let err_payload = json!({
+                "tool_name": tool_name,
+                "chip_id": rec.manifest.id,
+                "exit_code": out.exit_code,
+                "stdout": out.stdout,
+                "stderr": out.stderr,
+                "duration_ms": out.duration_ms,
+            });
+            return Ok(CallToolResult::error(serde_json::to_string_pretty(
+                &err_payload,
+            )?));
+        }
+
+        // Check whether an installed but unverified/tampered mcp_tool chip owns this tool name
+        if let Ok(normalized) = isolinear_core::validate_mcp_tool_name(tool_name) {
+            for rec in mgr.list_installed() {
+                if rec.manifest.kind == isolinear_core::ChipKind::McpTool
+                    && rec
+                        .mcp_tool
+                        .as_ref()
+                        .is_some_and(|d| d.tool_name == normalized)
+                {
+                    return Err(SensorError::InvalidRequest(format!(
+                        "Dynamic MCP tool '{tool_name}' (chip '{}') is installed but NOT runtime-verified (missing or invalidated verifier mark); run chip_verify before invoking it",
+                        rec.manifest.id
+                    )));
+                }
+            }
+        }
+
+        Err(SensorError::InvalidRequest(format!(
+            "Unknown tool: {tool_name}"
+        )))
     }
 
     async fn handle_chip_install(&self, args: Value) -> Result<CallToolResult> {
@@ -1326,6 +1578,13 @@ impl ToolRegistry {
                 "recommended_module_name": format!("{}.nix", installed.manifest.id),
                 "nix_source": entry_text,
                 "next_step": "Validate via os_validate_adaptive_module and stage a reversible proposal before switching NixOS generations."
+            })),
+            isolinear_core::ChipKind::McpTool => Ok(json!({
+                "activated": false,
+                "mode": "mcp_tool_pending_verification",
+                "tool_name": installed.mcp_tool.as_ref().map(|d| d.tool_name.as_str()),
+                "runtime_verified": installed.runtime_verified,
+                "next_step": "Run `chip_verify` with chip_id to execute the deterministic Holodeck verifier, stamp VerifierMark, and register this dynamic tool live in sensor-array."
             })),
             isolinear_core::ChipKind::Bundle => {
                 Ok(json!({ "activated": false, "mode": "bundle_installed" }))
@@ -1618,6 +1877,8 @@ pub fn is_audit_worthy_tool(name: &str) -> bool {
             | "os_validate_adaptive_module"
             | "chip_create"
             | "chip_install"
+            | "chip_verify"
+            | "chip_remove"
             | "chip_export"
     )
 }
@@ -1659,6 +1920,231 @@ fn theme_patch_from_json(patch_val: &Value) -> ThemePatch {
         blur_enabled: patch_val.get("blur_enabled").and_then(Value::as_bool),
         preview_screensaver: false,
     }
+}
+
+fn parse_mcp_tool_descriptor_from_args(
+    args: &Value,
+    manifest: &isolinear_core::ChipManifest,
+) -> Result<isolinear_core::McpToolDescriptor> {
+    let raw = args.get("tool_descriptor").unwrap_or(args);
+    let tool_name = raw
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            SensorError::InvalidRequest(
+                "Creating an 'mcp_tool' chip requires 'tool_descriptor.tool_name'".to_string(),
+            )
+        })?;
+    let description = raw
+        .get("description")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&manifest.description);
+    let input_schema = raw
+        .get("input_schema")
+        .cloned()
+        .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+    let runtime = raw
+        .get("runtime")
+        .and_then(Value::as_str)
+        .unwrap_or("sh")
+        .to_string();
+    let allow_network = raw
+        .get("allow_network")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let timeout_secs = raw
+        .get("timeout_secs")
+        .and_then(Value::as_u64)
+        .unwrap_or(20);
+    let verifier_args = raw
+        .get("verifier_args")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let verifier_expect_substring = raw
+        .get("verifier_expect_substring")
+        .and_then(Value::as_str)
+        .map(String::from);
+    let verifier_expect_json = raw
+        .get("verifier_expect_json")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let desc = isolinear_core::McpToolDescriptor {
+        tool_name: tool_name.to_string(),
+        description: description.to_string(),
+        input_schema,
+        runtime,
+        allow_network,
+        timeout_secs,
+        verifier_args,
+        verifier_expect_substring,
+        verifier_expect_json,
+    };
+    isolinear_core::validate_mcp_tool_descriptor(&desc)
+        .map_err(|e| SensorError::InvalidRequest(e.to_string()))
+}
+
+fn evaluate_verifier_output(
+    desc: &isolinear_core::McpToolDescriptor,
+    out: &holodeck::SandboxOutput,
+) -> Vec<String> {
+    let mut failure_reasons = Vec::new();
+    if out.exit_code != 0 {
+        failure_reasons.push(format!("non-zero exit code ({})", out.exit_code));
+    }
+    if desc.verifier_expect_json && serde_json::from_str::<Value>(out.stdout.trim()).is_err() {
+        failure_reasons
+            .push("stdout is not valid JSON as required by verifier_expect_json".to_string());
+    }
+    if let Some(ref substr) = desc.verifier_expect_substring {
+        if !out.stdout.contains(substr.as_str()) {
+            failure_reasons.push(format!(
+                "stdout did not contain required verifier_expect_substring '{substr}'"
+            ));
+        }
+    }
+    failure_reasons
+}
+
+/// Verifies an `mcp_tool` chip's live bytes (and [`isolinear_core::VerifierMark`] when required)
+/// and stages those exact bytes into a fresh ephemeral directory for read-only `/chip` mounting.
+fn stage_verified_mcp_tool_dir(
+    rec: &isolinear_core::ChipRecord,
+    desc: &isolinear_core::McpToolDescriptor,
+    require_verified_mark: bool,
+) -> Result<tempfile::TempDir> {
+    let entry_bytes = std::fs::read(&rec.entrypoint_path).map_err(|e| {
+        SensorError::ServiceUnavailable(format!(
+            "Failed to read mcp_tool entrypoint '{}': {e}",
+            rec.entrypoint_path
+        ))
+    })?;
+    let desc_path =
+        std::path::Path::new(&rec.chip_dir).join(isolinear_core::MCP_TOOL_DESCRIPTOR_FILE);
+    let desc_bytes = std::fs::read(&desc_path).map_err(|e| {
+        SensorError::ServiceUnavailable(format!(
+            "Failed to read mcp_tool descriptor '{}': {e}",
+            desc_path.display()
+        ))
+    })?;
+
+    let live_entry_integrity = isolinear_core::format_integrity(&entry_bytes);
+    let live_desc_integrity = isolinear_core::format_integrity(&desc_bytes);
+
+    if live_entry_integrity != rec.computed_integrity
+        || rec
+            .manifest
+            .integrity
+            .as_deref()
+            .is_some_and(|declared| declared != live_entry_integrity)
+    {
+        return Err(SensorError::InvalidRequest(format!(
+            "Refusing to execute mcp_tool '{}' (chip '{}'): entrypoint SHA-256 changed on disk",
+            desc.tool_name, rec.manifest.id
+        )));
+    }
+
+    if require_verified_mark {
+        let mark_valid = rec.verifier_mark.as_ref().is_some_and(|m| {
+            m.verify(
+                &rec.manifest.id,
+                &desc.tool_name,
+                &live_entry_integrity,
+                &live_desc_integrity,
+            )
+        });
+        if !mark_valid {
+            return Err(SensorError::InvalidRequest(format!(
+                "Refusing to execute mcp_tool '{}' (chip '{}'): VerifierMark missing or invalidated after tamper; re-run chip_verify",
+                desc.tool_name, rec.manifest.id
+            )));
+        }
+    }
+
+    let staged = tempfile::Builder::new()
+        .prefix("isolinear-mcptool-")
+        .tempdir()
+        .map_err(|e| {
+            SensorError::ServiceUnavailable(format!("Failed to stage mcp_tool sandbox dir: {e}"))
+        })?;
+    let staged_entry = staged.path().join(&rec.manifest.entrypoint);
+    if let Some(parent) = staged_entry.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            SensorError::ServiceUnavailable(format!("Failed to create staged entrypoint dir: {e}"))
+        })?;
+    }
+    std::fs::write(&staged_entry, &entry_bytes).map_err(|e| {
+        SensorError::ServiceUnavailable(format!("Failed to stage mcp_tool entrypoint: {e}"))
+    })?;
+    std::fs::write(
+        staged.path().join(isolinear_core::MCP_TOOL_DESCRIPTOR_FILE),
+        &desc_bytes,
+    )
+    .map_err(|e| {
+        SensorError::ServiceUnavailable(format!("Failed to stage mcp_tool descriptor: {e}"))
+    })?;
+    Ok(staged)
+}
+
+/// Executes an `mcp_tool` chip entrypoint inside a hermetic Bubblewrap Holodeck sandbox.
+async fn execute_mcp_tool_in_holodeck(
+    rec: &isolinear_core::ChipRecord,
+    desc: &isolinear_core::McpToolDescriptor,
+    tool_args: &Value,
+    require_verified_mark: bool,
+) -> Result<holodeck::SandboxOutput> {
+    let args_json = serde_json::to_string(tool_args)?;
+    if args_json.len() > 65_536 || args_json.contains('\0') {
+        return Err(SensorError::InvalidRequest(
+            "Dynamic MCP tool arguments exceed 64 KiB or contain NUL bytes".to_string(),
+        ));
+    }
+    let staged = stage_verified_mcp_tool_dir(rec, desc, require_verified_mark)?;
+
+    let guest_entry = format!("/chip/{}", rec.manifest.entrypoint);
+    let command = if desc.runtime == "python3" {
+        vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            "exec python3 \"$1\"".to_string(),
+            "--".to_string(),
+            guest_entry,
+        ]
+    } else {
+        vec!["/bin/sh".to_string(), guest_entry]
+    };
+
+    let mut env = std::collections::HashMap::new();
+    env.insert("ISOLINEAR_TOOL_ARGS".to_string(), args_json);
+    env.insert("ISOLINEAR_CHIP_ID".to_string(), rec.manifest.id.clone());
+    env.insert("ISOLINEAR_TOOL_NAME".to_string(), desc.tool_name.clone());
+
+    let timeout_secs = desc.timeout_secs.clamp(5, 60);
+    let sandbox_cfg = holodeck::SandboxConfig {
+        workspace: None,
+        worktree: None,
+        network: desc.allow_network,
+        allow_wayland: false,
+        env,
+        ro_binds: vec![(
+            staged.path().to_path_buf(),
+            std::path::PathBuf::from("/chip"),
+        )],
+        rw_binds: Vec::new(),
+        command,
+        timeout_secs,
+        limits: holodeck::ResourceLimits {
+            max_output_bytes: 131_072,
+            max_memory_mb: Some(512),
+            max_cpu_secs: Some(timeout_secs),
+            max_pids: Some(64),
+        },
+    };
+
+    holodeck::run_sandbox(sandbox_cfg).await.map_err(|e| {
+        SensorError::ServiceUnavailable(format!("Holodeck mcp_tool execution failed: {e}"))
+    })
 }
 
 fn parse_chip_manifest_from_args(args: &Value) -> Result<isolinear_core::ChipManifest> {
@@ -2629,7 +3115,7 @@ fn chip_tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "chip_search".to_string(),
-            description: "Searches installed and registry Isolinear Chips (shareable QML panels, screensavers, themes, and adaptive NixOS modules) by keyword or kind.".to_string(),
+            description: "Searches installed and registry Isolinear Chips (shareable QML panels, screensavers, themes, adaptive NixOS modules, and dynamic mcp_tool capabilities) by keyword or kind.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -2639,7 +3125,7 @@ fn chip_tools() -> Vec<Tool> {
                     },
                     "kind": {
                         "type": "string",
-                        "enum": ["qml_panel", "screensaver", "theme", "adaptive_module", "bundle"],
+                        "enum": ["qml_panel", "screensaver", "theme", "adaptive_module", "mcp_tool", "bundle"],
                         "description": "Optional filter by Isolinear Chip category"
                     },
                     "registry_dir": {
@@ -2649,43 +3135,17 @@ fn chip_tools() -> Vec<Tool> {
                 }
             }),
         },
-        Tool {
-            name: "chip_create".to_string(),
-            description: "Creates a new content-addressed Isolinear Chip (chip.toml, reproducible flake.nix, SHA-256 digest, and validated entrypoint asset).".to_string(),
-            input_schema: json!({
-                "type": "object",
-                "required": ["dest_dir", "id", "name", "kind", "description", "content"],
-                "properties": {
-                    "dest_dir": {
-                        "type": "string",
-                        "description": "Validated destination directory where the chip flake will be written"
-                    },
-                    "id": { "type": "string", "description": "Unique lowercase slug identifier" },
-                    "name": { "type": "string", "description": "Human-readable chip title" },
-                    "kind": {
-                        "type": "string",
-                        "enum": ["qml_panel", "screensaver", "theme", "adaptive_module", "bundle"]
-                    },
-                    "description": { "type": "string", "description": "Concise description of the chip" },
-                    "content": { "type": "string", "description": "Validated entrypoint source content (QML, theme JSON, or NixOS module)" },
-                    "author": { "type": "string", "description": "Author name or handle" },
-                    "version": { "type": "string", "description": "Semantic version (default: '1.0.0')" },
-                    "entrypoint": { "type": "string", "description": "Relative entrypoint filename" },
-                    "tags": { "type": "array", "items": { "type": "string" } },
-                    "nixpkgs_packages": { "type": "array", "items": { "type": "string" } }
-                }
-            }),
-        },
+        chip_create_tool(),
         Tool {
             name: "chip_install".to_string(),
-            description: "Verifies SHA-256 integrity and safety of an Isolinear Chip (by registry id or path), installs it locally, and optionally activates QML panels, screensavers, or themes immediately.".to_string(),
+            description: "Verifies SHA-256 integrity and safety of an Isolinear Chip (by registry id, path, or github:owner/repo#id), installs it locally, and optionally activates QML panels, screensavers, or themes immediately. Installed mcp_tool chips must pass chip_verify before registration.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "required": ["target"],
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "Chip slug id in configured registries or validated local chip directory path"
+                        "description": "Chip slug id in configured registries, validated local chip directory path, or github:owner/repo#id"
                     },
                     "registry_dir": {
                         "type": "string",
@@ -2698,8 +3158,86 @@ fn chip_tools() -> Vec<Tool> {
                 }
             }),
         },
+        Tool {
+            name: "chip_verify".to_string(),
+            description: "Runs an installed mcp_tool Isolinear Chip inside a hermetic Bubblewrap Holodeck sandbox with its deterministic verifier_args, checks exit code 0 and output assertions, stamps a cryptographic VerifierMark bound to tool.sh + tool.json SHA-256 digests, and registers the tool live in sensor-array.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["chip_id"],
+                "properties": {
+                    "chip_id": {
+                        "type": "string",
+                        "description": "Installed mcp_tool chip slug identifier to verify and activate"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "chip_remove".to_string(),
+            description: "Uninstalls a locally installed Isolinear Chip by slug id, immediately unregistering any dynamic mcp_tool it provided.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["chip_id"],
+                "properties": {
+                    "chip_id": {
+                        "type": "string",
+                        "description": "Installed chip slug identifier to remove"
+                    }
+                }
+            }),
+        },
         chip_export_tool(),
     ]
+}
+
+fn chip_create_tool() -> Tool {
+    Tool {
+        name: "chip_create".to_string(),
+        description: "Creates a new content-addressed Isolinear Chip (chip.toml, reproducible flake.nix, SHA-256 digest, validated entrypoint asset, and optional tool.json for kind='mcp_tool'). Set install=true to write directly into the local chip library.".to_string(),
+        input_schema: json!({
+            "type": "object",
+            "required": ["id", "name", "kind", "description", "content"],
+            "properties": {
+                "dest_dir": {
+                    "type": "string",
+                    "description": "Validated destination directory where the chip flake will be written (optional when install=true)"
+                },
+                "install": {
+                    "type": "boolean",
+                    "description": "If true, installs the created chip into the operator's local chip library immediately (mcp_tool chips still require chip_verify before activation)"
+                },
+                "id": { "type": "string", "description": "Unique lowercase slug identifier" },
+                "name": { "type": "string", "description": "Human-readable chip title" },
+                "kind": {
+                    "type": "string",
+                    "enum": ["qml_panel", "screensaver", "theme", "adaptive_module", "mcp_tool", "bundle"]
+                },
+                "description": { "type": "string", "description": "Concise description of the chip" },
+                "content": { "type": "string", "description": "Validated entrypoint source content (QML, theme JSON, NixOS module, or sh/python3 script for mcp_tool reading JSON arguments from $ISOLINEAR_TOOL_ARGS)" },
+                "author": { "type": "string", "description": "Author name or handle" },
+                "version": { "type": "string", "description": "Semantic version (default: '1.0.0')" },
+                "entrypoint": { "type": "string", "description": "Relative entrypoint filename (defaults to tool.sh for mcp_tool)" },
+                "tags": { "type": "array", "items": { "type": "string" } },
+                "nixpkgs_packages": { "type": "array", "items": { "type": "string" } },
+                "tool_descriptor": {
+                    "type": "object",
+                    "description": "Required when kind='mcp_tool': defines dynamic MCP tool name (must not use reserved built-in prefixes), JSON input_schema, runtime ('sh' or 'python3'), allow_network (default false), timeout_secs (5..=60), and deterministic verifier assertions.",
+                    "required": ["tool_name"],
+                    "properties": {
+                        "tool_name": { "type": "string", "description": "Lowercase snake_case MCP tool name (3..=48 chars, must not shadow built-in prefixes)" },
+                        "description": { "type": "string", "description": "Tool description shown in tools/list (defaults to chip description)" },
+                        "input_schema": { "type": "object", "description": "JSON Schema object for tool parameters" },
+                        "runtime": { "type": "string", "enum": ["sh", "python3"], "description": "Sandbox runtime (default: 'sh')" },
+                        "allow_network": { "type": "boolean", "description": "Grant outbound network inside Bubblewrap (default: false, offline)" },
+                        "timeout_secs": { "type": "integer", "description": "Execution timeout in seconds (5..=60, default: 20)" },
+                        "verifier_args": { "type": "object", "description": "JSON arguments passed via $ISOLINEAR_TOOL_ARGS during chip_verify" },
+                        "verifier_expect_substring": { "type": "string", "description": "Optional substring required in stdout during chip_verify" },
+                        "verifier_expect_json": { "type": "boolean", "description": "If true, stdout during chip_verify must parse as valid JSON" }
+                    }
+                }
+            }
+        }),
+    }
 }
 
 fn chip_export_tool() -> Tool {

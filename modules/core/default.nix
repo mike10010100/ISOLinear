@@ -191,6 +191,7 @@ in
     git
     htop
     jq
+    python3
     ripgrep
     vim
     wget

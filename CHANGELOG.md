@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-15
+
+### Added
+
+- **Dynamic Verifier-Gated `mcp_tool` Isolinear Chips — Runtime Self-Extending Sensor Array (`pkgs/isolinear-core/src/chips.rs`, `pkgs/sensor-array/src/tools/mod.rs`, `pkgs/agent-bridge/src/planner.rs`, `pkgs/agent-bridge/src/bin/isolinear-chip.rs`)**:
+  - Extended Isolinear Chips with `ChipKind::McpTool` (`"mcp_tool"`), JSON sidecar `tool.json` (`McpToolDescriptor` defining `tool_name`, `description`, JSON `input_schema`, `"sh"`/`"python3"` sandbox runtime, `allow_network` defaulting to `false`, bounded `timeout_secs`, and deterministic `verifier_args` / `verifier_expect_json` / `verifier_expect_substring` assertions), and reserved built-in tool prefix protection (`validate_mcp_tool_name`).
+  - Added unforgeable cryptographic `VerifierMark` (`verifier_mark.json`) binding `chip_id`, `tool_name`, entrypoint SHA-256, `tool.json` SHA-256, exit code `0`, and timestamp via canonical SHA-256 `mark_digest`. Untrusted `chip_create` and `chip_install` flows strip any pre-existing mark; only `sensor-array`'s deterministic Holodeck verifier (`chip_verify`) can stamp it.
+  - Added `chip_verify` and `chip_remove` MCP tools (54 built-in tools) and `isolinear-chip verify` / `isolinear-chip remove` CLI commands.
+  - Dynamically merged all installed, currently `runtime_verified` `mcp_tool` chips into `ToolRegistry::list_tools()` and dispatched them in `ToolRegistry::call_tool()` inside hermetic, offline-by-default Bubblewrap Holodeck sandboxes with zero-TOCTOU in-memory SHA-256 + `VerifierMark` re-verification and automatic `timeline.db` auditing. Tampering with 1 byte of `tool.sh` or `tool.json` immediately drops the tool from `tools/list` and rejects execution.
+  - Upgraded `AgentOrchestrator::execute_with_llm` to live-refresh MCP tool schemas mid-turn after `chip_verify` / `chip_remove` so LLMs can invent, verify, and immediately invoke a brand-new dynamic MCP tool in a single prompt.
+  - Added starter `mcp_tool` chip [`chips/disk-usage-analyzer/`](./chips/disk-usage-analyzer/) to the official registry index (`chips/index.json`) and included `python3` in the NixOS baseline toolchain (`modules/core/default.nix`) so both `sh` and `python3` sandboxed tool chips work out of the box.
+
 ## [1.5.1] - 2026-12-15
 
 ### Fixed
