@@ -129,13 +129,14 @@ sudo nixos-rebuild switch --flake github:mike10010100/ISOLinear#pi4
 
 ---
 
-## Current Capabilities (`v1.6.0`)
+## Current Capabilities (`v1.7.0`)
 
-### The Sensor Array (`sensor-array` — 54 Built-In MCP Tools + Dynamic `mcp_tool` Chips)
+### The Sensor Array (`sensor-array` — 59 Built-In MCP Tools + Dynamic `mcp_tool` Chips)
 Connect via `sensor-array --stdio` or `/run/user/$UID/sensor-array.sock`:
 * **Real-Time Ship's Computer Voice & Offline TTS (`isolinear-agent voice --listen`, `isolinear-agent speak`)**: Hands-free PipeWire energy-based VAD with optional `"Computer"` wake-word gating, offline neural/local TTS (`piper-tts` ONNX or lightweight `espeak-ng`), live Ambient HUD `[ 🔊 VOICE ]` / `[ 🎙 HANDS-FREE ]` pills, and instant mid-flight speech interruption (barge-in, `Esc`, or `[■ SPEAKING]`)
 * **Privacy-Gated Vision, On-Screen Annotations & Opt-In GUI Fallback**: `screen_capture`, `canvas_annotate`, `canvas_clear_annotations`, `input_act`, `input_abort`, `input_resume` (`SUPER+SHIFT+Escape` kill-switch)
 * **Interactive "Barkley HMI" Dynamic QML Canvas & Live Aesthetics**: `canvas_render_qml` (with injected `liveTelemetry` + safe allowlisted `hmiBridge` OS-control callbacks & built-in `control_console` / `streaming_console` templates), `canvas_list_panels`, `canvas_dismiss`, `canvas_undo`, `theme_get`, `theme_set`
+* **Standing Orders — Verifier-Gated Autonomous Background Watchers**: `orders_create`, `orders_list`, `orders_run_now`, `orders_toggle`, `orders_delete` + `isolinear-agent orders`, 5s background Tokio scheduler inside `sensor-array` (zero LLM polling tokens), deterministic predicates (`contains`, `not_contains`, `json_number_gt`, `json_number_lt`, `json_array_non_empty`, `is_error`), cooldown suppression, SHA-256 audit digests in `timeline.db`, and top-bar `◎ ORDERS` pill in Quickshell
 * **Isolinear Chips & Runtime Self-Extending MCP Tools**: `chip_search`, `chip_create`, `chip_install`, `chip_verify` (deterministic Bubblewrap Holodeck verification stamping cryptographic `VerifierMark` bound to `tool.sh` + `tool.json` SHA-256 digests), `chip_remove`, `chip_export`, plus live dynamic registration of verified `mcp_tool` chips directly into `tools/list` and `tools/call`
 * **Workspace FS, Nix Search & Adaptive OS Pre-Flight**: `fs_list`, `fs_read`, `nix_search`, `os_validate_adaptive_module`
 * **Smart Intent Opener & Stateful Holodeck**: `intent_open_file`, `holodeck_exec`, `holodeck_synthesize`, `holodeck_test_vm`, `holodeck_session_create`, `holodeck_session_exec`, `holodeck_session_diff`, `holodeck_session_destroy`

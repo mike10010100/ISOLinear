@@ -32,6 +32,7 @@ pub mod hyprland;
 pub mod input;
 pub mod mcp;
 pub mod media;
+pub mod orders;
 pub mod system;
 pub mod timeline;
 pub mod tools;
@@ -40,6 +41,11 @@ pub mod watcher;
 
 pub use error::{Result, SensorError};
 pub use mcp::{run_socket, run_stdio, McpServer};
+pub use orders::{
+    evaluate_condition, evaluate_standing_order, is_allowed_order_check_tool,
+    spawn_standing_orders_scheduler, OrderAction, OrderCheck, OrderCondition, OrderRunOutcome,
+    OrderStore, StandingOrder,
+};
 pub use timeline::{TimelineEntry, TimelineFilter, TimelineStore, MAX_TIMELINE_ROWS};
 pub use tools::{is_audit_worthy_tool, is_unit_allowed_for_restart, ToolRegistry};
 pub use watcher::{

@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-15
+
+### Added
+
+- **Standing Orders & Verifier-Gated Autonomous Background Watchers (`pkgs/sensor-array/src/orders.rs`, `pkgs/sensor-array/src/tools/mod.rs`, `pkgs/sensor-array/src/main.rs`)**:
+  - Added durable Standing Orders persisted atomically in `$XDG_STATE_HOME/isolinear/orders.json` (`ISOLINEAR_ORDERS_FILE`), allowing the Ship's Computer to watch any allowlisted read-only OS sensor tool (`system_get_health`, `network_get_status`, `power_get_status`, `systemd_list_units`, `systemd_get_unit_status`, `audio_get_status`, `display_get_brightness`, `bluetooth_get_status`, `hyprland_get_*`, `timeline_query`, `theme_get`, `canvas_list_panels`) **or any runtime-verified dynamic `mcp_tool` Isolinear Chip** while strictly rejecting mutating/privileged tools (`holodeck_exec`, `input_act`, `system_session_control`, etc.).
+  - Added six deterministic trigger predicates (`contains`, `not_contains`, `json_number_gt`, `json_number_lt`, `json_array_non_empty`, `is_error` with dot/array-index JSON path traversal), four bounded actions (`notify`, `canvas_annotate`, `speak`, `record_alert`), cooldown suppression, and canonical SHA-256 verifier check digests recorded into `timeline.db`.
+  - Added 5 MCP tools (`orders_create`, `orders_list`, `orders_run_now`, `orders_toggle`, `orders_delete` — 59 built-in tools total) and a lightweight 5s Tokio background scheduler inside `sensor-array` daemon mode (zero LLM tokens spent on background polling).
+- **Standing Orders CLI, Planner Guidance & Ambient HUD Pill (`pkgs/agent-bridge/src/{main.rs,telemetry.rs,planner.rs}`, `home/modules/desktop/hud/shell.qml`)**:
+  - Added `isolinear-agent orders [--list | --run <id> | --enable <id> | --disable <id> | --delete <id> | --json]`.
+  - Extended `HudTelemetry` and `liveTelemetry` with `active_orders` / `triggered_orders` (`activeOrders` / `triggeredOrders`) and added a subtle clickable `◎ ORDERS: N` top-bar pill in Quickshell (turning amber with trigger count when any Standing Order fires or errors).
+  - Updated `planner.rs` LLM prompt and offline heuristic fallback so operators can author, inspect, trigger, pause, and delete Standing Orders in natural language.
+
 ## [1.6.0] - 2026-12-15
 
 ### Added

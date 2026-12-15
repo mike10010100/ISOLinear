@@ -48,6 +48,8 @@ ShellRoot {
     property string telAlertLevel: "nominal"
     property string telAlertSummary: ""
     property var telFailedUnits: []
+    property int telActiveOrders: 0
+    property int telTriggeredOrders: 0
 
     // Reactive live telemetry snapshot injected into loaded Dynamic QML Canvas panels & screensavers
     property var liveTelemetry: ({
@@ -70,6 +72,8 @@ ShellRoot {
         alertLevel: "nominal",
         alertSummary: "",
         failedUnits: [],
+        activeOrders: 0,
+        triggeredOrders: 0,
         clockTime: "",
         themeAccent: "#00e5ff",
         themeBg: "#0a0b10",
@@ -99,6 +103,8 @@ ShellRoot {
             alertLevel: root.telAlertLevel,
             alertSummary: root.telAlertSummary,
             failedUnits: root.telFailedUnits,
+            activeOrders: root.telActiveOrders,
+            triggeredOrders: root.telTriggeredOrders,
             clockTime: root.clockTime,
             themeAccent: root.themeAccent.toString(),
             themeBg: root.themeBg.toString(),
@@ -559,6 +565,8 @@ ShellRoot {
                     }
                     root.telAlertSummary = data.alert_summary || "";
                     root.telFailedUnits = data.failed_units || [];
+                    root.telActiveOrders = (data.active_orders !== null && data.active_orders !== undefined) ? data.active_orders : 0;
+                    root.telTriggeredOrders = (data.triggered_orders !== null && data.triggered_orders !== undefined) ? data.triggered_orders : 0;
                     root.rebuildLiveTelemetry();
                 } catch (e) {
                     // Ignore transient parse error
@@ -1420,6 +1428,39 @@ ShellRoot {
                 Item { Layout.fillWidth: true }
 
                 // Right: Live Telemetry Pills
+                Rectangle {
+                    visible: root.telActiveOrders > 0
+                    height: 22
+                    implicitWidth: topOrdersText.implicitWidth + 16
+                    Layout.preferredWidth: implicitWidth
+                    radius: 4
+                    color: root.telTriggeredOrders > 0
+                        ? (ordersPillMouse.containsMouse ? "#302310" : "#22180b")
+                        : (ordersPillMouse.containsMouse ? "#162033" : "#12151f")
+                    border.color: root.telTriggeredOrders > 0 ? "#f5a623" : "#1c2132"
+                    Text {
+                        id: topOrdersText
+                        anchors.centerIn: parent
+                        text: root.telTriggeredOrders > 0
+                            ? ("◎ ORDERS: " + root.telActiveOrders + " (" + root.telTriggeredOrders + "!)")
+                            : ("◎ ORDERS: " + root.telActiveOrders)
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 10
+                        font.bold: root.telTriggeredOrders > 0
+                        color: root.telTriggeredOrders > 0 ? "#f5a623" : "#00e5ff"
+                    }
+                    MouseArea {
+                        id: ordersPillMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.hudOpen = true;
+                            root.runPrompt("List standing orders");
+                        }
+                    }
+                }
+
                 Rectangle {
                     height: 22
                     implicitWidth: topIpText.implicitWidth + 16

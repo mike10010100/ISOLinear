@@ -98,6 +98,8 @@ async fn main() -> Result<()> {
     if let Some(socket_path) = args.socket {
         let _watcher =
             sensor_array::spawn_systemd_failure_watcher(Arc::clone(&registry), cancel.clone());
+        let _orders_scheduler =
+            sensor_array::spawn_standing_orders_scheduler(Arc::clone(&registry), cancel.clone());
         run_socket(server, socket_path, cancel).await?;
     } else {
         run_stdio(server, cancel).await?;

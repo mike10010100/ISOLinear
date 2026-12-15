@@ -9,6 +9,9 @@ use crate::hyprland::HyprlandClient;
 use crate::input::{self, InputAction};
 use crate::mcp::protocol::{CallToolResult, Tool};
 use crate::media::MediaClient;
+use crate::orders::{
+    evaluate_standing_order, OrderAction, OrderCheck, OrderCondition, OrderStore, StandingOrder,
+};
 use crate::system::SystemClient;
 use crate::timeline::{
     format_iso_timestamp, now_epoch_secs, TimelineEntry, TimelineFilter, TimelineStore,
@@ -102,6 +105,7 @@ impl ToolRegistry {
         tools.extend(workspace_and_os_tools());
         tools.extend(chip_tools());
         tools.extend(vision_and_input_tools());
+        tools.extend(standing_order_tools());
         tools.extend(timeline_tools());
 
         let builtin_names: std::collections::HashSet<String> =
@@ -182,6 +186,11 @@ impl ToolRegistry {
             "chip_verify" => self.handle_chip_verify(args.clone()).await,
             "chip_remove" => self.handle_chip_remove(&args),
             "chip_export" => self.handle_chip_export(&args),
+            "orders_create" => Self::handle_orders_create(&args),
+            "orders_list" => Self::handle_orders_list(),
+            "orders_run_now" => self.handle_orders_run_now(args.clone()).await,
+            "orders_toggle" => Self::handle_orders_toggle(&args),
+            "orders_delete" => Self::handle_orders_delete(&args),
             "timeline_query" => self.handle_timeline_query(args.clone()).await,
             "timeline_record_event" => self.handle_timeline_record(args.clone()).await,
             unknown => {
@@ -1835,6 +1844,139 @@ impl ToolRegistry {
             }),
         )?))
     }
+
+    fn handle_orders_create(args: &Value) -> Result<CallToolResult> {
+        let id = args
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'id' argument".to_string()))?;
+        let name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'name' argument".to_string()))?;
+        let description = args
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        let interval_secs = args
+            .get("interval_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(60);
+        let cooldown_secs = args
+            .get("cooldown_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(300);
+
+        let check_val = args
+            .get("check")
+            .cloned()
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'check' argument".to_string()))?;
+        let check: OrderCheck = serde_json::from_value(check_val).map_err(|e| {
+            SensorError::InvalidRequest(format!("Invalid standing order 'check': {e}"))
+        })?;
+        let cond_val = args.get("condition").cloned().ok_or_else(|| {
+            SensorError::InvalidRequest("Missing 'condition' argument".to_string())
+        })?;
+        let condition: OrderCondition = serde_json::from_value(cond_val).map_err(|e| {
+            SensorError::InvalidRequest(format!("Invalid standing order 'condition': {e}"))
+        })?;
+        let action_val = args
+            .get("action")
+            .cloned()
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'action' argument".to_string()))?;
+        let action: OrderAction = serde_json::from_value(action_val).map_err(|e| {
+            SensorError::InvalidRequest(format!("Invalid standing order 'action': {e}"))
+        })?;
+
+        let order = StandingOrder {
+            id: id.to_string(),
+            name: name.to_string(),
+            description,
+            enabled,
+            interval_secs,
+            cooldown_secs,
+            check,
+            condition,
+            action,
+            created_at: now_epoch_secs(),
+            last_checked_at: None,
+            last_triggered_at: None,
+            last_status: "pending".to_string(),
+            last_observation: None,
+            last_verifier_digest: None,
+            trigger_count: 0,
+        };
+        let saved = OrderStore::new().upsert(&order)?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &saved,
+        )?))
+    }
+
+    fn handle_orders_list() -> Result<CallToolResult> {
+        let store = OrderStore::new();
+        let orders = store.load();
+        let (active_count, triggered_count) = store.summary_counts();
+        let payload = json!({
+            "count": orders.len(),
+            "active_count": active_count,
+            "triggered_count": triggered_count,
+            "orders": orders,
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &payload,
+        )?))
+    }
+
+    async fn handle_orders_run_now(&self, args: Value) -> Result<CallToolResult> {
+        let order_id = args
+            .get("id")
+            .or_else(|| args.get("order_id"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'id' argument".to_string()))?;
+        let bypass_cooldown = args
+            .get("bypass_cooldown")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let store = OrderStore::new();
+        let outcome = evaluate_standing_order(self, &store, order_id, bypass_cooldown).await?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &outcome,
+        )?))
+    }
+
+    fn handle_orders_toggle(args: &Value) -> Result<CallToolResult> {
+        let order_id = args
+            .get("id")
+            .or_else(|| args.get("order_id"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'id' argument".to_string()))?;
+        let enabled = args
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                SensorError::InvalidRequest("Missing boolean 'enabled' argument".to_string())
+            })?;
+        let updated = OrderStore::new().toggle(order_id, enabled)?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &updated,
+        )?))
+    }
+
+    fn handle_orders_delete(args: &Value) -> Result<CallToolResult> {
+        let order_id = args
+            .get("id")
+            .or_else(|| args.get("order_id"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'id' argument".to_string()))?;
+        let deleted = OrderStore::new().delete(order_id)?;
+        let res = json!({
+            "deleted": deleted,
+            "id": order_id,
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
+    }
 }
 
 /// Returns `true` if executing this MCP tool represents a discrete mutating or execution event
@@ -1880,6 +2022,10 @@ pub fn is_audit_worthy_tool(name: &str) -> bool {
             | "chip_verify"
             | "chip_remove"
             | "chip_export"
+            | "orders_create"
+            | "orders_run_now"
+            | "orders_toggle"
+            | "orders_delete"
     )
 }
 
@@ -3373,6 +3519,110 @@ fn vision_and_input_tools() -> Vec<Tool> {
     ]
 }
 
+fn standing_order_tools() -> Vec<Tool> {
+    vec![
+        orders_create_tool(),
+        Tool {
+            name: "orders_list".to_string(),
+            description: "Lists all durable Standing Orders with their enabled status, schedule, last observation, trigger count, and active/triggered counts.".to_string(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        Tool {
+            name: "orders_run_now".to_string(),
+            description: "Immediately evaluates a Standing Order against live Sensor Array tools, stamps its verifier check digest into timeline.db, and fires its action if triggered.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "Standing order slug identifier" },
+                    "bypass_cooldown": {
+                        "type": "boolean",
+                        "description": "Bypass cooldown window during manual evaluation (default: true)"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "orders_toggle".to_string(),
+            description: "Enables or pauses an existing Standing Order without deleting it.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["id", "enabled"],
+                "properties": {
+                    "id": { "type": "string", "description": "Standing order slug identifier" },
+                    "enabled": { "type": "boolean", "description": "True to activate background watching, false to pause" }
+                }
+            }),
+        },
+        Tool {
+            name: "orders_delete".to_string(),
+            description: "Permanently deletes a Standing Order by slug identifier.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "Standing order slug identifier" }
+                }
+            }),
+        },
+    ]
+}
+
+fn orders_create_tool() -> Tool {
+    Tool {
+        name: "orders_create".to_string(),
+        description: "Creates or updates a durable, verifier-gated Standing Order evaluated deterministically in the background by sensor-array (zero LLM tokens per poll). Allowed check tools: read-only built-ins (`system_get_health` -> `memory.used_percent`, `load_average.one_min`, `thermals.0.temp_celsius`, `uptime_secs`; `power_get_status` -> `percentage`; `network_get_status`; `systemd_list_units`; `systemd_get_unit_status`; `audio_get_status`; `display_get_brightness`; `bluetooth_get_status`; `hyprland_get_workspaces`; `hyprland_get_windows`; `timeline_query`; `theme_get`; `canvas_list_panels`) OR any runtime-verified dynamic `mcp_tool` chip (e.g. `disk_usage_analyzer` -> `mounts.2.used_pct`).".to_string(),
+        input_schema: json!({
+            "type": "object",
+            "required": ["id", "name", "check", "condition", "action"],
+            "properties": {
+                "id": { "type": "string", "description": "Unique lowercase slug identifier (e.g. 'high-memory-watch')" },
+                "name": { "type": "string", "description": "Human-readable standing order title" },
+                "description": { "type": "string", "description": "Optional summary of intent" },
+                "enabled": { "type": "boolean", "description": "Whether enabled immediately (default: true)" },
+                "interval_secs": { "type": "integer", "description": "Check interval in seconds (10..=86400, default: 60)" },
+                "cooldown_secs": { "type": "integer", "description": "Cooldown between repeated firings in seconds (0..=86400, default: 300)" },
+                "check": {
+                    "type": "object",
+                    "required": ["kind", "tool_name"],
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["mcp_tool"] },
+                        "tool_name": { "type": "string", "description": "Allowlisted read-only built-in tool or verified dynamic mcp_tool chip name" },
+                        "arguments": { "type": "object", "description": "Optional JSON arguments passed to the check tool" }
+                    }
+                },
+                "condition": {
+                    "type": "object",
+                    "required": ["kind"],
+                    "properties": {
+                        "kind": {
+                            "type": "string",
+                            "enum": ["contains", "not_contains", "json_number_gt", "json_number_lt", "json_array_non_empty", "is_error"]
+                        },
+                        "needle": { "type": "string", "description": "Required for contains / not_contains" },
+                        "case_insensitive": { "type": "boolean", "description": "Default: true" },
+                        "path": { "type": "string", "description": "Dot-separated JSON path (e.g. 'memory.used_percent', 'mounts.2.used_pct') for json_number_gt/lt or json_array_non_empty" },
+                        "threshold": { "type": "number", "description": "Numeric threshold for json_number_gt / json_number_lt" }
+                    }
+                },
+                "action": {
+                    "type": "object",
+                    "required": ["kind"],
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["notify", "canvas_annotate", "speak", "record_alert"] },
+                        "summary": { "type": "string", "description": "Headline for notify / canvas_annotate (supports {order_name}, {order_id}, {observation})" },
+                        "body": { "type": "string", "description": "Body text for notify (supports {order_name}, {order_id}, {observation})" },
+                        "urgency": { "type": "string", "enum": ["low", "normal", "critical"] },
+                        "label": { "type": "string", "description": "Callout label for canvas_annotate" },
+                        "ttl_secs": { "type": "integer", "description": "Display TTL for canvas_annotate (5..=60, default: 15)" },
+                        "message": { "type": "string", "description": "Message template for speak / record_alert" }
+                    }
+                }
+            }
+        }),
+    }
+}
+
 fn timeline_tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -3484,6 +3734,8 @@ fn tool_category(name: &str) -> &'static str {
         "vision"
     } else if name.starts_with("input_") {
         "input"
+    } else if name.starts_with("orders_") {
+        "standing_orders"
     } else if name.starts_with("timeline") {
         "timeline"
     } else {

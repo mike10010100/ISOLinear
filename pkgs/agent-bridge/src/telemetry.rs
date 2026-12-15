@@ -57,6 +57,12 @@ pub struct HudTelemetry {
     pub failed_units: Vec<String>,
     /// Human-readable alert banner text when `alert_level != "nominal"`.
     pub alert_summary: Option<String>,
+    /// Number of currently enabled Standing Orders actively monitored by `sensor-array`.
+    #[serde(default)]
+    pub active_orders: u32,
+    /// Number of enabled Standing Orders currently in triggered or error posture.
+    #[serde(default)]
+    pub triggered_orders: u32,
 }
 
 /// Evaluates timeline events (newest-first) and live unit states to determine
@@ -148,6 +154,8 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
     let mut mem_total_mb = None;
     let mut max_temp_c = None;
     let mut uptime_secs = None;
+    let mut active_orders: u32 = 0;
+    let mut triggered_orders: u32 = 0;
 
     // Reuse a single persistent Unix socket connection & MCP handshake across all telemetry calls
     let Ok(mut session) = mcp.connect().await else {
@@ -171,6 +179,8 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
             alert_level: "nominal".to_string(),
             failed_units: Vec::new(),
             alert_summary: None,
+            active_orders,
+            triggered_orders,
         });
     };
 
@@ -290,6 +300,19 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
         }
     }
 
+    // 4c. Query active/triggered Standing Orders count for the HUD top-bar pill
+    if let Ok(orders_res) = session
+        .call_tool("orders_list", serde_json::json!({}))
+        .await
+    {
+        if let Some(n) = orders_res.get("active_count").and_then(Value::as_u64) {
+            active_orders = u32::try_from(n).unwrap_or(u32::MAX);
+        }
+        if let Some(n) = orders_res.get("triggered_count").and_then(Value::as_u64) {
+            triggered_orders = u32::try_from(n).unwrap_or(u32::MAX);
+        }
+    }
+
     // 5. Query Yellow Alert posture from live systemd units (user + system scopes) + filtered Universal Memory events
     let mut live_units = session
         .call_tool("systemd_list_units", serde_json::json!({ "scope": "user" }))
@@ -398,6 +421,8 @@ pub async fn query_hud_telemetry(mcp: &McpClient) -> Result<HudTelemetry> {
         alert_level,
         failed_units,
         alert_summary,
+        active_orders,
+        triggered_orders,
     })
 }
 
