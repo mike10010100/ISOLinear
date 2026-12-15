@@ -422,7 +422,7 @@ pub fn compute_wav_rms_i16(wav_bytes: &[u8]) -> Option<f32> {
     for chunk in pcm.as_chunks::<2>().0 {
         let sample = i16::from_le_bytes(*chunk);
         let norm = f64::from(sample) / 32_768.0;
-        sum_sq += norm * norm;
+        sum_sq = norm.mul_add(norm, sum_sq);
     }
 
     #[allow(clippy::cast_precision_loss)]
