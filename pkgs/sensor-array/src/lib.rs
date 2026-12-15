@@ -29,11 +29,13 @@ pub mod display;
 pub mod error;
 pub mod fs_nix;
 pub mod hyprland;
+pub mod input;
 pub mod mcp;
 pub mod media;
 pub mod system;
 pub mod timeline;
 pub mod tools;
+pub mod vision;
 pub mod watcher;
 
 pub use error::{Result, SensorError};

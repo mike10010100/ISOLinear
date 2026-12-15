@@ -149,6 +149,14 @@ enum Commands {
     },
     /// Queries the live visual theme and Dynamic QML Canvas state for Quickshell hot-reload.
     Theme,
+    /// Reads active on-screen LCARS annotations JSON for Quickshell's click-through overlay.
+    Annotations,
+    /// Engages the emergency GUI automation kill-switch immediately and clears active annotations.
+    InputAbort {
+        /// Optional reason recorded in the abort sentinel.
+        #[arg(short, long, default_value = "Operator hotkey kill-switch")]
+        reason: String,
+    },
     /// Dismisses the active Dynamic QML Canvas overlay via `sensor-array`.
     CanvasDismiss,
     /// Smart Intent Opener: detect MIME type, isolate untrusted downloads, or launch on-demand Nix capability.
@@ -595,6 +603,28 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Commands::Annotations => {
+            safe_println(&serde_json::to_string(&read_annotations_json())?);
+        }
+        Commands::InputAbort { reason } => {
+            // Belt-and-suspenders: write the runtime sentinel file directly first so even
+            // an in-flight input_act halts immediately, then notify sensor-array to clear annotations.
+            let runtime_base = std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|v| !v.is_empty())
+                .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+            let lock_dir = runtime_base.join("isolinear");
+            let _ = std::fs::create_dir_all(&lock_dir);
+            let _ = std::fs::write(
+                lock_dir.join("gui_abort.lock"),
+                serde_json::json!({ "aborted": true, "reason": reason }).to_string(),
+            );
+            if mcp.is_available() {
+                let _ = mcp
+                    .call_tool("input_abort", serde_json::json!({ "reason": reason }))
+                    .await;
+            }
+            safe_println(&serde_json::json!({ "aborted": true, "reason": reason }).to_string());
+        }
         Commands::Context => {
             let summary = agent_bridge::planner::build_ambient_context_summary(&mcp).await;
             if summary.is_empty() {
@@ -606,6 +636,40 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+fn read_annotations_json() -> serde_json::Value {
+    let state_base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| std::path::PathBuf::from(h).join(".local/state"))
+        })
+        .unwrap_or_else(std::env::temp_dir);
+    let path = state_base.join("isolinear/canvas/annotations.json");
+    if let Ok(bytes) = std::fs::read(path) {
+        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let expires_at = val
+                .get("expires_at")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            if expires_at == 0 || now <= expires_at {
+                return val;
+            }
+        }
+    }
+    serde_json::json!({
+        "annotations": [],
+        "summary": "",
+        "ttl_secs": 0,
+        "revision": 0,
+        "expires_at": 0
+    })
 }
 
 fn read_fallback_theme_json() -> serde_json::Value {

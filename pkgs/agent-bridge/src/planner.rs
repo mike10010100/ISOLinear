@@ -261,6 +261,8 @@ impl AgentOrchestrator {
             For inspecting files/directories or discovering packages, use `fs_list`, `fs_read`, `nix_search`, and `intent_open_file`.\n\
             For multi-step repository edits and tests, use `holodeck_session_create`, `holodeck_session_exec`, `holodeck_session_diff`, and `holodeck_session_destroy`.\n\
             For shareable community capabilities (QML panels, screensavers, themes, adaptive NixOS modules), use `chip_search`, `chip_install`, `chip_create`, and `chip_export`.\n\
+            For visual screen inspection or on-screen guidance, use `screen_capture` (multimodal vision), `canvas_annotate` (click-through highlights, boxes, arrows, spotlights), and `canvas_clear_annotations`.\n\
+            Always prefer native D-Bus/MCP/Nix tools first; only use `input_act` as an opt-in GUI fallback for third-party apps that expose no native API, and call `input_abort` immediately if asked to stop.\n\
             For self-modifying declarative OS changes, write a NixOS module for `modules/adaptive/<name>.nix`, verify it in a detached flake worktree with `os_validate_adaptive_module`, and stage it via `propose_action_card`.\n\
             When asked to undo, revert, or roll back the last applied change, call `undo_last_action`.\n\
             Always keep responses concise, direct, and formatted in clean GitHub-flavored markdown.{ctx_block}"
@@ -380,9 +382,30 @@ impl AgentOrchestrator {
                             Err(e) => (json!({"error": e.to_string()}), true),
                         };
 
+                        // Extract inline vision frames so multimodal LLMs receive native image blocks
+                        // without flooding text tokens or Quickshell's NDJSON line parser.
+                        let mut captured_images = Vec::new();
+                        let mut sanitized_output = output_val.clone();
+                        if let Some(obj) = sanitized_output.as_object_mut() {
+                            if let Some(b64) = obj
+                                .get("image_base64")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                            {
+                                captured_images.push(b64);
+                                obj.insert(
+                                    "image_base64".to_string(),
+                                    Value::String(
+                                        "<attached_as_multimodal_vision_image>".to_string(),
+                                    ),
+                                );
+                            }
+                        }
+
                         emit_event(&AgentEvent::ToolResult {
                             name: call.name.clone(),
-                            output: output_val.clone(),
+                            output: sanitized_output.clone(),
                             is_error,
                         });
 
@@ -414,8 +437,17 @@ impl AgentOrchestrator {
                             );
                         }
 
-                        let content_str = serde_json::to_string(&output_val).unwrap_or_default();
-                        messages.push(ChatMessage::tool_with_id(call_id, content_str));
+                        let content_str =
+                            serde_json::to_string(&sanitized_output).unwrap_or_default();
+                        if captured_images.is_empty() {
+                            messages.push(ChatMessage::tool_with_id(call_id, content_str));
+                        } else {
+                            messages.push(ChatMessage::tool_with_images(
+                                call_id,
+                                content_str,
+                                captured_images,
+                            ));
+                        }
                     }
                 }
             }
@@ -495,6 +527,30 @@ impl AgentOrchestrator {
         // 0a. Isolinear Chips discovery & installation (Tier 2)
         if is_chip_prompt(&p_lower) {
             self.handle_chip_intent(prompt, &p_lower).await?;
+        }
+        // 0a2. Screen Vision, On-Screen Annotations & GUI Kill-Switch (v1.2.0)
+        else if p_lower.contains("clear annotations")
+            || p_lower.contains("dismiss annotations")
+            || p_lower.contains("hide annotations")
+        {
+            self.handle_clear_annotations().await?;
+        } else if p_lower.contains("annotate screen")
+            || p_lower.contains("highlight hud")
+            || p_lower.contains("highlight the hud")
+            || p_lower.contains("show annotations")
+        {
+            self.handle_annotate_demo().await?;
+        } else if p_lower.contains("capture screen")
+            || p_lower.contains("capture the screen")
+            || p_lower.contains("take a screenshot")
+            || p_lower.contains("screenshot")
+        {
+            self.handle_screen_capture_intent(&p_lower).await?;
+        } else if p_lower.contains("abort gui")
+            || p_lower.contains("stop clicking")
+            || p_lower.contains("emergency stop")
+        {
+            self.handle_input_abort_intent().await?;
         }
         // 0b. Dynamic QML Canvas, Live Schematics, Screensavers & Live Theme Engine (Tier 1)
         else if is_canvas_dismiss_prompt(&p_lower) {
@@ -1242,6 +1298,209 @@ impl AgentOrchestrator {
                 });
                 emit_event(&AgentEvent::Token {
                     content: format!("Failed to search Isolinear Chips: {e}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_screen_capture_intent(&self, p_lower: &str) -> Result<()> {
+        let active_window_only =
+            p_lower.contains("active window") || p_lower.contains("current window");
+        let args = json!({
+            "active_window_only": active_window_only,
+            "include_base64": false,
+        });
+        emit_event(&AgentEvent::Thought {
+            content: "Capturing Wayland screen via privacy-gated Sensor Array vision..."
+                .to_string(),
+        });
+        emit_event(&AgentEvent::ToolCall {
+            name: "screen_capture".to_string(),
+            arguments: args.clone(),
+        });
+        match self.mcp.call_tool("screen_capture", args).await {
+            Ok(output) => {
+                let path = output
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_string();
+                let w = output.get("width").and_then(Value::as_u64).unwrap_or(0);
+                let h = output.get("height").and_then(Value::as_u64).unwrap_or(0);
+                let bytes = output.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+                emit_event(&AgentEvent::ToolResult {
+                    name: "screen_capture".to_string(),
+                    output,
+                    is_error: false,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!(
+                        "### Wayland Screen Capture: `CAPTURED`\n\n\
+                         * **Resolution**: `{w}x{h}` (`{bytes}` bytes)\n\
+                         * **Ephemeral Artifact**: `{path}`\n\
+                         * **Privacy Guard**: Verified no lockscreen or protected credential surface active."
+                    ),
+                });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "screen_capture".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Screen capture blocked or unavailable: `{e}`"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_annotate_demo(&self) -> Result<()> {
+        let args = json!({
+            "annotations": [
+                {
+                    "kind": "box",
+                    "x": 10,
+                    "y": 4,
+                    "width": 162,
+                    "height": 28,
+                    "label": "1. AMBIENT HUD (SUPER+SPACE)",
+                    "color": "#00e5ff"
+                },
+                {
+                    "kind": "arrow",
+                    "x": 320,
+                    "y": 140,
+                    "to_x": 110,
+                    "to_y": 38,
+                    "label": "CLICK OR PRESS SUPER+SPACE",
+                    "color": "#f5a623"
+                },
+                {
+                    "kind": "callout",
+                    "x": 1520,
+                    "y": 4,
+                    "width": 390,
+                    "height": 28,
+                    "label": "2. LIVE SENSOR TELEMETRY",
+                    "color": "#a371f7"
+                }
+            ],
+            "summary": "Click-through LCARS visual guidance active (SUPER+SHIFT+ESC to dismiss)",
+            "ttl_secs": 20
+        });
+        emit_event(&AgentEvent::Thought {
+            content:
+                "Rendering click-through on-screen LCARS annotations via Quickshell overlay..."
+                    .to_string(),
+        });
+        emit_event(&AgentEvent::ToolCall {
+            name: "canvas_annotate".to_string(),
+            arguments: args.clone(),
+        });
+        match self.mcp.call_tool("canvas_annotate", args).await {
+            Ok(output) => {
+                let count = output
+                    .get("annotations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                emit_event(&AgentEvent::ToolResult {
+                    name: "canvas_annotate".to_string(),
+                    output,
+                    is_error: false,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!(
+                        "### On-Screen Visual Annotations: `ACTIVE`\n\n\
+                         * **Callouts Rendered**: `{count}` click-through LCARS overlays\n\
+                         * **Dismiss**: Auto-clears in `20s`, or press `SUPER+SHIFT+ESC` / say *\"clear annotations\"*."
+                    ),
+                });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "canvas_annotate".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Failed to render screen annotations: `{e}`"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_clear_annotations(&self) -> Result<()> {
+        emit_event(&AgentEvent::Thought {
+            content: "Clearing active on-screen visual annotations...".to_string(),
+        });
+        emit_event(&AgentEvent::ToolCall {
+            name: "canvas_clear_annotations".to_string(),
+            arguments: json!({}),
+        });
+        match self
+            .mcp
+            .call_tool("canvas_clear_annotations", json!({}))
+            .await
+        {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "canvas_clear_annotations".to_string(),
+                    output,
+                    is_error: false,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: "On-screen visual annotations cleared.".to_string(),
+                });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "canvas_clear_annotations".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Failed to clear annotations: `{e}`"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_input_abort_intent(&self) -> Result<()> {
+        let args = json!({ "reason": "Operator prompt kill-switch" });
+        emit_event(&AgentEvent::Thought {
+            content: "Engaging GUI automation emergency kill-switch and clearing overlays..."
+                .to_string(),
+        });
+        emit_event(&AgentEvent::ToolCall {
+            name: "input_abort".to_string(),
+            arguments: args.clone(),
+        });
+        match self.mcp.call_tool("input_abort", args).await {
+            Ok(output) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "input_abort".to_string(),
+                    output,
+                    is_error: false,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: "### Emergency GUI Kill-Switch: `ENGAGED`\n\n\
+                              All fallback GUI automation halted immediately and on-screen annotations cleared."
+                        .to_string(),
+                });
+            }
+            Err(e) => {
+                emit_event(&AgentEvent::ToolResult {
+                    name: "input_abort".to_string(),
+                    output: json!({ "error": e.to_string() }),
+                    is_error: true,
+                });
+                emit_event(&AgentEvent::Token {
+                    content: format!("Failed to engage GUI kill-switch: `{e}`"),
                 });
             }
         }

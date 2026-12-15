@@ -228,6 +228,57 @@ pub struct CanvasSnapshot {
     pub recorded_at: u64,
 }
 
+/// Maximum number of simultaneous on-screen visual annotations.
+pub const MAX_ANNOTATIONS: usize = 16;
+
+/// A single live visual callout rendered on top of the Wayland desktop.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScreenAnnotation {
+    /// Annotation geometry kind: `"box"`, `"callout"`, `"arrow"`, or `"spotlight"`.
+    pub kind: String,
+    /// Left X coordinate in logical pixels.
+    pub x: i32,
+    /// Top Y coordinate in logical pixels.
+    pub y: i32,
+    /// Width in pixels (for `"box"`, `"callout"`, `"spotlight"`).
+    #[serde(default)]
+    pub width: u32,
+    /// Height in pixels (for `"box"`, `"callout"`, `"spotlight"`).
+    #[serde(default)]
+    pub height: u32,
+    /// Arrow target X coordinate (for `"arrow"`).
+    #[serde(default)]
+    pub to_x: Option<i32>,
+    /// Arrow target Y coordinate (for `"arrow"`).
+    #[serde(default)]
+    pub to_y: Option<i32>,
+    /// Optional short callout label displayed next to the annotation.
+    #[serde(default)]
+    pub label: String,
+    /// Optional hex color override (`#RRGGBB`); defaults to the active theme accent.
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+/// Persisted state read by Quickshell's click-through annotation overlay.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct AnnotationOverlayState {
+    /// Active on-screen annotations.
+    pub annotations: Vec<ScreenAnnotation>,
+    /// Optional operator-facing summary banner shown at the bottom of the overlay.
+    #[serde(default)]
+    pub summary: String,
+    /// Auto-dismiss TTL in seconds (`1..=120`).
+    #[serde(default)]
+    pub ttl_secs: u64,
+    /// Monotonic revision counter.
+    #[serde(default)]
+    pub revision: u64,
+    /// Unix epoch timestamp when this overlay expires (`0` if empty).
+    #[serde(default)]
+    pub expires_at: u64,
+}
+
 /// Summary returned by `canvas_list_panels`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CanvasStateSummary {
@@ -575,6 +626,7 @@ impl CanvasManager {
         self.notify_quickshell(&["dismissCanvas"]).await;
         self.notify_quickshell(&["previewScreensaver", "false"])
             .await;
+        let _ = self.clear_annotations().await;
 
         Ok(serde_json::json!({
             "dismissed": true,
@@ -658,6 +710,124 @@ impl CanvasManager {
         }
 
         Ok(snapshot)
+    }
+
+    /// Validates and persists live on-screen LCARS annotations, notifying Quickshell's
+    /// click-through overlay layer to render them immediately.
+    pub async fn set_annotations(
+        &self,
+        mut annotations: Vec<ScreenAnnotation>,
+        summary: &str,
+        ttl_secs: u64,
+    ) -> Result<AnnotationOverlayState> {
+        if annotations.is_empty() {
+            return Err(SensorError::InvalidRequest(
+                "At least one annotation is required (use canvas_clear_annotations to dismiss)"
+                    .to_string(),
+            ));
+        }
+        if annotations.len() > MAX_ANNOTATIONS {
+            return Err(SensorError::InvalidRequest(format!(
+                "Too many annotations ({} > max {MAX_ANNOTATIONS})",
+                annotations.len()
+            )));
+        }
+
+        let default_accent = self.get_theme().accent;
+        for ann in &mut annotations {
+            let kind_lc = ann.kind.trim().to_ascii_lowercase();
+            if !matches!(kind_lc.as_str(), "box" | "callout" | "arrow" | "spotlight") {
+                return Err(SensorError::InvalidRequest(format!(
+                    "Unsupported annotation kind '{}' (expected box, callout, arrow, or spotlight)",
+                    ann.kind
+                )));
+            }
+            ann.kind = kind_lc;
+            if !(0..=16_384).contains(&ann.x) || !(0..=16_384).contains(&ann.y) {
+                return Err(SensorError::InvalidRequest(format!(
+                    "Annotation origin ({}, {}) out of bounds 0..=16384",
+                    ann.x, ann.y
+                )));
+            }
+            if ann.kind == "arrow" {
+                let (Some(tx), Some(ty)) = (ann.to_x, ann.to_y) else {
+                    return Err(SensorError::InvalidRequest(
+                        "Arrow annotations require both to_x and to_y coordinates".to_string(),
+                    ));
+                };
+                if !(0..=16_384).contains(&tx) || !(0..=16_384).contains(&ty) {
+                    return Err(SensorError::InvalidRequest(format!(
+                        "Arrow target ({tx}, {ty}) out of bounds 0..=16384"
+                    )));
+                }
+            } else {
+                if ann.width == 0 {
+                    ann.width = 180;
+                }
+                if ann.height == 0 {
+                    ann.height = 44;
+                }
+                if ann.width > 16_384 || ann.height > 16_384 {
+                    return Err(SensorError::InvalidRequest(format!(
+                        "Annotation dimensions {}x{} out of bounds",
+                        ann.width, ann.height
+                    )));
+                }
+            }
+            if ann.label.chars().count() > 160 {
+                ann.label = ann.label.chars().take(160).collect();
+            }
+            if let Some(ref raw_color) = ann.color {
+                validate_hex_color(raw_color)?;
+                ann.color = Some(raw_color.trim().to_string());
+            } else {
+                ann.color = Some(default_accent.clone());
+            }
+        }
+
+        std::fs::create_dir_all(&self.canvas_dir)?;
+        let clamped_ttl = ttl_secs.clamp(2, 120);
+        let now = now_epoch_secs();
+        let state = AnnotationOverlayState {
+            annotations,
+            summary: summary.chars().take(200).collect(),
+            ttl_secs: clamped_ttl,
+            revision: next_revision(),
+            expires_at: now.saturating_add(clamped_ttl),
+        };
+        let path = self.canvas_dir.join("annotations.json");
+        std::fs::write(&path, serde_json::to_vec_pretty(&state)?)?;
+        self.notify_quickshell(&["reloadAnnotations"]).await;
+        Ok(state)
+    }
+
+    /// Reads the currently active on-screen annotation overlay state, returning empty if expired.
+    #[must_use]
+    pub fn get_annotations(&self) -> AnnotationOverlayState {
+        let path = self.canvas_dir.join("annotations.json");
+        let Ok(bytes) = std::fs::read(&path) else {
+            return AnnotationOverlayState::default();
+        };
+        let Ok(state) = serde_json::from_slice::<AnnotationOverlayState>(&bytes) else {
+            return AnnotationOverlayState::default();
+        };
+        if state.expires_at > 0 && now_epoch_secs() > state.expires_at {
+            return AnnotationOverlayState::default();
+        }
+        state
+    }
+
+    /// Clears any active on-screen visual annotations immediately.
+    pub async fn clear_annotations(&self) -> Result<bool> {
+        let path = self.canvas_dir.join("annotations.json");
+        let existed = if path.exists() {
+            let _ = std::fs::remove_file(&path);
+            true
+        } else {
+            false
+        };
+        self.notify_quickshell(&["clearAnnotations"]).await;
+        Ok(existed)
     }
 
     fn stage_live_screensaver(&self, qml_source: &str) -> Result<PathBuf> {
@@ -1067,6 +1237,55 @@ mod tests {
         assert_eq!(mgr.get_theme().name, "abyssal_cyan");
         assert!(!tmp.path().join("canvas/screensaver.qml").is_file());
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_screen_annotations_lifecycle(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let mgr =
+            CanvasManager::with_paths(tmp.path().join("canvas"), tmp.path().join("theme.json"));
+
+        let state = mgr
+            .set_annotations(
+                vec![
+                    ScreenAnnotation {
+                        kind: "box".to_string(),
+                        x: 20,
+                        y: 6,
+                        width: 160,
+                        height: 28,
+                        to_x: None,
+                        to_y: None,
+                        label: "AMBIENT HUD".to_string(),
+                        color: None,
+                    },
+                    ScreenAnnotation {
+                        kind: "arrow".to_string(),
+                        x: 400,
+                        y: 300,
+                        width: 0,
+                        height: 0,
+                        to_x: Some(120),
+                        to_y: Some(24),
+                        label: "CLICK HERE".to_string(),
+                        color: Some("#f5a623".to_string()),
+                    },
+                ],
+                "Highlighting Ambient HUD launcher",
+                15,
+            )
+            .await?;
+
+        assert_eq!(state.annotations.len(), 2);
+        assert_eq!(state.annotations[0].color.as_deref(), Some("#00e5ff"));
+        assert_eq!(state.annotations[1].color.as_deref(), Some("#f5a623"));
+        assert_eq!(mgr.get_annotations().annotations.len(), 2);
+
+        let cleared = mgr.clear_annotations().await?;
+        assert!(cleared);
+        assert_eq!(mgr.get_annotations().annotations.len(), 0);
         Ok(())
     }
 }

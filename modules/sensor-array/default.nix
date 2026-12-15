@@ -60,11 +60,14 @@ in
         pkgs.bubblewrap
         pkgs.coreutils
         pkgs.git
+        pkgs.grim
         pkgs.hyprlock
         pkgs.quickshell
         pkgs.systemd
         pkgs.wireplumber
         pkgs.wl-clipboard
+        pkgs.wtype
+        pkgs.ydotool
       ];
 
       serviceConfig = {

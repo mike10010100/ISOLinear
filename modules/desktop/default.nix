@@ -44,6 +44,10 @@
   security.polkit.enable = true;
   security.pam.services.hyprlock = { };
 
+  # Opt-in Wayland GUI input fallback daemon (used strictly when no native D-Bus/MCP API exists)
+  programs.ydotool.enable = true;
+  users.users.${config.isolinear.user.name or "iso"}.extraGroups = [ "ydotool" ];
+
   # --- Display / Login Manager (greetd + tuigreet) -------------------------
   # Lightweight, console-based greetd session launcher that runs cleanly on
   # Wayland/KMS without pulling in heavy display manager stacks (GDM/SDDM).
@@ -99,6 +103,8 @@
     pavucontrol
     slurp
     wl-clipboard
+    wtype
     xdg-utils
+    ydotool
   ];
 }

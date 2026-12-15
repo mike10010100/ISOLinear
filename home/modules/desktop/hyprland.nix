@@ -353,6 +353,10 @@ in
 
         # Hardware media keys (volume & brightness; no modifier)
         (bind {
+          keys = "SUPER + SHIFT + Escape";
+          dispatcher = "hl.dsp.exec_cmd(\"isolinear-agent input-abort --reason 'Operator SUPER+SHIFT+ESC kill-switch'\")";
+        })
+        (bind {
           keys = "XF86AudioRaiseVolume";
           dispatcher = "hl.dsp.exec_cmd(\"wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+\")";
           opts.locked = true;

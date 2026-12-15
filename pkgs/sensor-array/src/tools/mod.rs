@@ -1,17 +1,19 @@
 //! MCP Tool definitions, schemas, and execution handlers.
 
-use crate::canvas::{CanvasManager, ThemePatch};
+use crate::canvas::{CanvasManager, ScreenAnnotation, ThemePatch};
 use crate::dbus::{BluetoothClient, NetworkClient, PowerClient, SystemdClient, SystemdScope};
 use crate::desktop::DesktopClient;
 use crate::display::DisplayClient;
 use crate::error::{Result, SensorError};
 use crate::hyprland::HyprlandClient;
+use crate::input::{self, InputAction};
 use crate::mcp::protocol::{CallToolResult, Tool};
 use crate::media::MediaClient;
 use crate::system::SystemClient;
 use crate::timeline::{
     format_iso_timestamp, now_epoch_secs, TimelineEntry, TimelineFilter, TimelineStore,
 };
+use crate::vision::{self, CaptureRegion, ScreenCaptureRequest};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -98,6 +100,7 @@ impl ToolRegistry {
         tools.extend(holodeck_tools());
         tools.extend(workspace_and_os_tools());
         tools.extend(chip_tools());
+        tools.extend(vision_and_input_tools());
         tools.extend(timeline_tools());
         tools
     }
@@ -129,6 +132,12 @@ impl ToolRegistry {
             "canvas_list_panels" => self.handle_canvas_list_panels(),
             "canvas_dismiss" => self.handle_canvas_dismiss(args.clone()).await,
             "canvas_undo" => self.handle_canvas_undo().await,
+            "canvas_annotate" => self.handle_canvas_annotate(args.clone()).await,
+            "canvas_clear_annotations" => self.handle_canvas_clear_annotations().await,
+            "screen_capture" => Self::handle_screen_capture(args.clone()).await,
+            "input_act" => Self::handle_input_act(args.clone()).await,
+            "input_abort" => self.handle_input_abort(args.clone()).await,
+            "input_resume" => Self::handle_input_resume(),
             "theme_get" => self.handle_theme_get(),
             "theme_set" => self.handle_theme_set(args.clone()).await,
             "hyprland_get_workspaces" => self.handle_hyprland_workspaces().await,
@@ -1442,6 +1451,131 @@ impl ToolRegistry {
         });
         Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
     }
+
+    async fn handle_screen_capture(args: Value) -> Result<CallToolResult> {
+        let active_window_only = args
+            .get("active_window_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let include_base64 = args
+            .get("include_base64")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+
+        let region = if let Some(reg) = args.get("region") {
+            let x = reg
+                .get("x")
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| {
+                    SensorError::InvalidRequest("region.x must be an integer".to_string())
+                })?;
+            let y = reg
+                .get("y")
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| {
+                    SensorError::InvalidRequest("region.y must be an integer".to_string())
+                })?;
+            let width = reg
+                .get("width")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| {
+                    SensorError::InvalidRequest(
+                        "region.width must be a positive integer".to_string(),
+                    )
+                })?;
+            let height = reg
+                .get("height")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| {
+                    SensorError::InvalidRequest(
+                        "region.height must be a positive integer".to_string(),
+                    )
+                })?;
+            Some(CaptureRegion {
+                x,
+                y,
+                width,
+                height,
+            })
+        } else {
+            None
+        };
+
+        let result = vision::capture_screen(&ScreenCaptureRequest {
+            region,
+            active_window_only,
+            include_base64,
+        })
+        .await?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &result,
+        )?))
+    }
+
+    async fn handle_canvas_annotate(&self, args: Value) -> Result<CallToolResult> {
+        let raw_list = args.get("annotations").cloned().ok_or_else(|| {
+            SensorError::InvalidRequest("Missing required parameter: annotations".to_string())
+        })?;
+        let annotations: Vec<ScreenAnnotation> = serde_json::from_value(raw_list)?;
+        let summary = args
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let ttl_secs = args.get("ttl_secs").and_then(Value::as_u64).unwrap_or(15);
+
+        let state = self
+            .canvas
+            .set_annotations(annotations, summary, ttl_secs)
+            .await?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &state,
+        )?))
+    }
+
+    async fn handle_canvas_clear_annotations(&self) -> Result<CallToolResult> {
+        let cleared = self.canvas.clear_annotations().await?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &json!({ "cleared": cleared }),
+        )?))
+    }
+
+    async fn handle_input_act(args: Value) -> Result<CallToolResult> {
+        let action: InputAction = serde_json::from_value(args)?;
+        let outcome = input::execute_input_action(&action).await?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &outcome,
+        )?))
+    }
+
+    async fn handle_input_abort(&self, args: Value) -> Result<CallToolResult> {
+        let reason = args
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("Operator emergency kill-switch triggered");
+        let path = input::trigger_gui_abort(reason)?;
+        let _ = self.canvas.clear_annotations().await;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &json!({
+                "aborted": true,
+                "reason": reason,
+                "lock_path": path.to_string_lossy(),
+            }),
+        )?))
+    }
+
+    fn handle_input_resume() -> Result<CallToolResult> {
+        let was_aborted = input::clear_gui_abort()?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &json!({
+                "resumed": true,
+                "was_aborted": was_aborted,
+            }),
+        )?))
+    }
 }
 
 /// Returns `true` if executing this MCP tool represents a discrete mutating or execution event
@@ -1466,6 +1600,12 @@ pub fn is_audit_worthy_tool(name: &str) -> bool {
             | "canvas_render_qml"
             | "canvas_dismiss"
             | "canvas_undo"
+            | "canvas_annotate"
+            | "canvas_clear_annotations"
+            | "screen_capture"
+            | "input_act"
+            | "input_abort"
+            | "input_resume"
             | "theme_set"
             | "hyprland_dispatch"
             | "holodeck_exec"
@@ -2593,6 +2733,108 @@ fn chip_export_tool() -> Tool {
     }
 }
 
+fn vision_and_input_tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "screen_capture".to_string(),
+            description: "Captures the live Wayland screen (or active window / region) as a PNG for multimodal visual inspection. Automatically blocked when hyprlock or a credential/Polkit/password-manager window is active.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "active_window_only": {
+                        "type": "boolean",
+                        "description": "Crop capture to the currently focused Hyprland window (default: false)"
+                    },
+                    "include_base64": {
+                        "type": "boolean",
+                        "description": "Include base64-encoded PNG data for multimodal LLM vision inspection (default: true)"
+                    },
+                    "region": {
+                        "type": "object",
+                        "description": "Optional explicit pixel region {x, y, width, height}",
+                        "properties": {
+                            "x": { "type": "integer" },
+                            "y": { "type": "integer" },
+                            "width": { "type": "integer" },
+                            "height": { "type": "integer" }
+                        },
+                        "required": ["x", "y", "width", "height"]
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "canvas_annotate".to_string(),
+            description: "Draws live click-through visual highlights, callout boxes, directional arrows, and spotlights directly on top of running Wayland windows to guide the operator.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["annotations"],
+                "properties": {
+                    "annotations": {
+                        "type": "array",
+                        "description": "List of 1..=16 screen annotations",
+                        "items": {
+                            "type": "object",
+                            "required": ["kind", "x", "y"],
+                            "properties": {
+                                "kind": { "type": "string", "enum": ["box", "callout", "arrow", "spotlight"] },
+                                "x": { "type": "integer" },
+                                "y": { "type": "integer" },
+                                "width": { "type": "integer" },
+                                "height": { "type": "integer" },
+                                "to_x": { "type": "integer" },
+                                "to_y": { "type": "integer" },
+                                "label": { "type": "string" },
+                                "color": { "type": "string", "description": "Optional #RRGGBB override" }
+                            }
+                        }
+                    },
+                    "summary": { "type": "string", "description": "Short guidance caption displayed at bottom of overlay" },
+                    "ttl_secs": { "type": "integer", "description": "Auto-dismiss timeout in seconds (2..=120, default: 15)" }
+                }
+            }),
+        },
+        Tool {
+            name: "canvas_clear_annotations".to_string(),
+            description: "Dismisses all active live on-screen visual annotations immediately.".to_string(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        Tool {
+            name: "input_act".to_string(),
+            description: "Opt-in GUI fallback for driving legacy third-party Wayland apps that lack native D-Bus/MCP/CLI APIs (move, click, type, key, scroll). Always prefer native OS MCP tools first. Strictly blocked on lockscreens, Polkit/credential prompts, or when the operator kill-switch is engaged.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["move", "click", "type", "key", "scroll"] },
+                    "x": { "type": "integer", "description": "Target X coordinate in logical pixels" },
+                    "y": { "type": "integer", "description": "Target Y coordinate in logical pixels" },
+                    "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "Mouse button for click (default: left)" },
+                    "double": { "type": "boolean", "description": "Double-click if true" },
+                    "text": { "type": "string", "description": "Printable text to type (max 500 chars)" },
+                    "combo": { "type": "string", "description": "Key or chord name (e.g. 'Return', 'Escape', 'Ctrl+c', 'Super+Space')" },
+                    "delta_y": { "type": "integer", "description": "Vertical scroll clicks (-20..=20)" }
+                }
+            }),
+        },
+        Tool {
+            name: "input_abort".to_string(),
+            description: "Engages the emergency GUI automation kill-switch immediately and clears active annotations.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        Tool {
+            name: "input_resume".to_string(),
+            description: "Clears the GUI automation kill-switch after explicit operator approval.".to_string(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+    ]
+}
+
 fn timeline_tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -2700,6 +2942,10 @@ fn tool_category(name: &str) -> &'static str {
         "workspace"
     } else if name.starts_with("chip_") {
         "chips"
+    } else if name.starts_with("screen_") {
+        "vision"
+    } else if name.starts_with("input_") {
+        "input"
     } else if name.starts_with("timeline") {
         "timeline"
     } else {

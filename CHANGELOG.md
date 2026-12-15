@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-14
+
+### Added
+
+- **Privacy-Gated Wayland Screen Vision & Multimodal LLM Support (`pkgs/sensor-array/src/vision.rs`, `pkgs/agent-bridge/src/llm.rs`, `pkgs/agent-bridge/src/planner.rs`)**:
+  - Added the `screen_capture` MCP tool capturing the live Wayland screen, active Hyprland window, or explicit pixel region via `grim` into ephemeral RAM-backed `$XDG_RUNTIME_DIR/isolinear/vision/` with pure-Rust PNG `IHDR` dimension parsing and RFC 4648 Base64 encoding.
+  - Enforced strict Layer 2 privacy guardrails blocking screen capture (and GUI input) whenever `hyprlock` is active or a protected credential/Polkit/password-manager/private-browsing window (`keepassxc`, `1password`, `bitwarden`, `pinentry`, `hyprpolkitagent`, etc.) is focused.
+  - Upgraded `ChatMessage` and all four LLM provider formatters (**Ollama**, **OpenAI**, **Anthropic**, and **Gemini**) to pass captured PNG frames natively as multimodal vision inputs while redacting raw base64 payloads from text transcripts and HUD NDJSON lines.
+- **Click-Through Live On-Screen LCARS Visual Annotations (`pkgs/sensor-array/src/canvas/mod.rs`, `home/modules/desktop/hud/shell.qml`, `pkgs/agent-bridge/src/main.rs`)**:
+  - Added `canvas_annotate` and `canvas_clear_annotations` MCP tools supporting `box`, `callout`, `arrow`, and `spotlight` overlays with configurable auto-expiry TTLs.
+  - Added a fullscreen input-transparent (`mask: Region {}`) Quickshell overlay window rendering glowing callout boxes, directional arrows, spotlights, and bottom guidance banners directly over running Wayland applications without blocking clicks, backed by `isolinear-agent annotations`.
+- **Opt-In Wayland GUI Input Fallback with Emergency Kill-Switch (`pkgs/sensor-array/src/input.rs`, `modules/desktop/default.nix`, `modules/sensor-array/default.nix`, `home/modules/desktop/hyprland.nix`)**:
+  - Added `input_act` (`move`, `click`, `type`, `key`, `scroll`), `input_abort`, and `input_resume` MCP tools (52 MCP tools total) using closed-loop Hyprland `j/cursorpos` + `ydotool` positioning, strict evdev key allowlists, control-character rejection, credential/lockscreen blocking, and full `timeline.db` auditing.
+  - Enabled `programs.ydotool` + `grim`/`wtype`/`ydotool` in `sensor-array`'s systemd path and bound **`SUPER + SHIFT + Escape`** to `isolinear-agent input-abort` as a hardware emergency kill-switch that immediately halts GUI automation and clears active annotations.
+
 ## [1.1.2] - 2026-12-13
 
 ### Fixed
