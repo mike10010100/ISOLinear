@@ -28,6 +28,23 @@ ShellRoot {
     property string activeCardOp: ""
     property bool applyHadError: false
 
+    // Live Neural Engine (LLM) onboarding & model-switcher state (v1.8.0)
+    property bool llmOnline: false
+    property bool llmCheckedOnce: false
+    property string llmProvider: "ollama"
+    property string llmEndpoint: "http://127.0.0.1:11434"
+    property string llmModel: "qwen2.5-coder:latest"
+    property bool llmApiKeyConfigured: false
+    property bool llmDrawerOpen: false
+    property bool llmProbing: false
+    property var llmAvailableModels: []
+    property string llmStatusMessage: ""
+    property string llmDraftProvider: "ollama"
+    property string llmDraftEndpoint: "http://127.0.0.1:11434"
+    property string llmDraftModel: "qwen2.5-coder:latest"
+    property string llmDraftApiKey: ""
+    property bool llmDraftDirty: false
+
     // Telemetry state
     property string telNetState: "nominal"
     property string telNetIp: "127.0.0.1"
@@ -245,21 +262,34 @@ ShellRoot {
             root.hudOpen = !root.hudOpen;
             if (root.hudOpen) {
                 telemetryProc.running = true;
+                root.refreshLlmStatus();
             }
         }
 
         function show(): void {
             root.hudOpen = true;
             telemetryProc.running = true;
+            root.refreshLlmStatus();
         }
 
         function openHud(): void {
             root.hudOpen = true;
             telemetryProc.running = true;
+            root.refreshLlmStatus();
         }
 
         function hide(): void {
             root.hudOpen = false;
+            root.llmDrawerOpen = false;
+        }
+
+        function toggleLlmDrawer(): void {
+            root.hudOpen = true;
+            root.llmDrawerOpen = !root.llmDrawerOpen;
+            if (root.llmDrawerOpen) {
+                root.syncLlmDraftFromActive();
+                root.refreshLlmStatus();
+            }
         }
 
         function setListening(active: string): void {
@@ -638,6 +668,161 @@ ShellRoot {
         } else {
             root.handsFreeListening = true;
             handsFreeProc.running = true;
+        }
+    }
+
+    function defaultEndpointForProvider(prov: string): string {
+        if (prov === "openai") return "https://api.openai.com/v1";
+        if (prov === "anthropic") return "https://api.anthropic.com";
+        if (prov === "gemini") return "https://generativelanguage.googleapis.com";
+        return "http://127.0.0.1:11434";
+    }
+
+    function defaultModelForProvider(prov: string): string {
+        if (prov === "openai") return "gpt-4o-mini";
+        if (prov === "anthropic") return "claude-sonnet-4-20250514";
+        if (prov === "gemini") return "gemini-2.5-flash";
+        return "qwen2.5-coder:latest";
+    }
+
+    function syncLlmDraftFromActive(): void {
+        root.llmDraftProvider = root.llmProvider;
+        root.llmDraftEndpoint = root.llmEndpoint;
+        root.llmDraftModel = root.llmModel;
+        root.llmDraftApiKey = "";
+        root.llmDraftDirty = false;
+    }
+
+    function refreshLlmStatus(): void {
+        if (!llmStatusProc.running) {
+            llmStatusProc.running = true;
+        }
+    }
+
+    function probeDraftLlmModels(): void {
+        root.llmProbing = true;
+        root.llmStatusMessage = "Probing " + root.llmDraftEndpoint + " ...";
+        var cmd = [
+            "isolinear-agent", "llm", "--models",
+            "--provider", root.llmDraftProvider,
+            "--endpoint", root.llmDraftEndpoint,
+            "--json"
+        ];
+        if (root.llmDraftApiKey.trim().length > 0) {
+            cmd.push("--api-key");
+            cmd.push(root.llmDraftApiKey.trim());
+        }
+        llmProbeProc.command = cmd;
+        llmProbeProc.running = false;
+        llmProbeProc.running = true;
+    }
+
+    function saveDraftLlmConfig(): void {
+        root.llmProbing = true;
+        root.llmStatusMessage = "Saving & connecting...";
+        var cmd = [
+            "isolinear-agent", "llm",
+            "--provider", root.llmDraftProvider,
+            "--endpoint", root.llmDraftEndpoint,
+            "--model", root.llmDraftModel,
+            "--json"
+        ];
+        if (root.llmDraftApiKey.trim().length > 0) {
+            cmd.push("--api-key");
+            cmd.push(root.llmDraftApiKey.trim());
+        }
+        llmSaveProc.command = cmd;
+        llmSaveProc.running = false;
+        llmSaveProc.running = true;
+    }
+
+    Process {
+        id: llmStatusProc
+        command: ["isolinear-agent", "llm-status", "--json"]
+        running: true
+
+        stdout: SplitParser {
+            onRead: message => {
+                try {
+                    var data = JSON.parse(message);
+                    root.llmCheckedOnce = true;
+                    root.llmOnline = !!data.online;
+                    if (data.provider) root.llmProvider = data.provider;
+                    if (data.endpoint) root.llmEndpoint = data.endpoint;
+                    if (data.model) root.llmModel = data.model;
+                    root.llmApiKeyConfigured = !!data.api_key_configured;
+                    if (data.models && data.models.length > 0) {
+                        root.llmAvailableModels = data.models;
+                    }
+                    if (!root.llmDraftDirty) {
+                        root.syncLlmDraftFromActive();
+                    }
+                } catch (e) {
+                    // Ignore transient parse error
+                }
+            }
+        }
+    }
+
+    Process {
+        id: llmProbeProc
+        command: ["isolinear-agent", "llm", "--models", "--json"]
+        running: false
+
+        stdout: SplitParser {
+            onRead: message => {
+                try {
+                    var data = JSON.parse(message);
+                    root.llmProbing = false;
+                    if (data.online) {
+                        root.llmAvailableModels = data.models || [];
+                        root.llmStatusMessage = "Found " + root.llmAvailableModels.length + " model(s) on " + (data.provider || root.llmDraftProvider);
+                        if (root.llmAvailableModels.length > 0 && root.llmDraftModel.trim().length === 0) {
+                            root.llmDraftModel = root.llmAvailableModels[0];
+                        }
+                    } else {
+                        root.llmAvailableModels = [];
+                        root.llmStatusMessage = "Probe failed: " + (data.error || "endpoint unreachable");
+                    }
+                } catch (e) {
+                    root.llmProbing = false;
+                }
+            }
+        }
+        onExited: {
+            root.llmProbing = false;
+        }
+    }
+
+    Process {
+        id: llmSaveProc
+        command: ["isolinear-agent", "llm-status", "--json"]
+        running: false
+
+        stdout: SplitParser {
+            onRead: message => {
+                try {
+                    var data = JSON.parse(message);
+                    root.llmProbing = false;
+                    root.llmCheckedOnce = true;
+                    root.llmOnline = !!data.online;
+                    if (data.provider) root.llmProvider = data.provider;
+                    if (data.endpoint) root.llmEndpoint = data.endpoint;
+                    if (data.model) root.llmModel = data.model;
+                    root.llmApiKeyConfigured = !!data.api_key_configured;
+                    if (data.models) root.llmAvailableModels = data.models;
+                    root.llmDraftApiKey = "";
+                    root.llmDraftDirty = false;
+                    root.llmStatusMessage = root.llmOnline
+                        ? ("Connected: " + root.llmProvider + " // " + root.llmModel)
+                        : ("Saved (currently offline — check endpoint or key)");
+                } catch (e) {
+                    root.llmProbing = false;
+                }
+            }
+        }
+        onExited: {
+            root.llmProbing = false;
         }
     }
 
@@ -1984,8 +2169,8 @@ ShellRoot {
         // --- Main Modal Card ------------------------------------------------
         Rectangle {
             id: modalCard
-            width: Math.min(940, parent.width - 48)
-            height: Math.min(640, parent.height - 48)
+            width: Math.min(980, parent.width - 48)
+            height: Math.min(660, parent.height - 48)
             anchors.centerIn: parent
             color: root.themeBg
             border.color: root.agentState === "error" ? "#ff4b4b" : (root.agentState === "thinking" ? root.themePurple : root.themeAccent)
@@ -1993,6 +2178,10 @@ ShellRoot {
             radius: 10
             clip: true
             Keys.onEscapePressed: {
+                if (root.llmDrawerOpen) {
+                    root.llmDrawerOpen = false;
+                    return;
+                }
                 root.stopSpeech();
                 root.hudOpen = false;
             }
@@ -2002,7 +2191,9 @@ ShellRoot {
                 anchors.fill: parent
                 onClicked: (mouse) => {
                     mouse.accepted = true;
-                    inputField.forceActiveFocus();
+                    if (!root.llmDrawerOpen) {
+                        inputField.forceActiveFocus();
+                    }
                 }
             }
 
@@ -2025,12 +2216,64 @@ ShellRoot {
                     }
 
                     Text {
-                        text: "ISOLINEAR CORE // AMBIENT HUD"
+                        text: "ISOLINEAR CORE"
                         font.family: "JetBrains Mono"
                         font.pixelSize: 12
                         font.bold: true
                         color: root.themeAccent
                         Layout.alignment: Qt.AlignVCenter
+                    }
+
+                    // Live Neural Engine Model / Setup Switcher Pill (v1.8.0)
+                    Rectangle {
+                        height: 22
+                        implicitWidth: Math.min(240, llmPillRow.implicitWidth + 14)
+                        Layout.preferredWidth: implicitWidth
+                        radius: 4
+                        color: root.llmDrawerOpen
+                            ? "#1a2438"
+                            : (root.llmOnline ? "#0f221b" : "#281912")
+                        border.color: root.llmDrawerOpen
+                            ? root.themeAccent
+                            : (root.llmOnline ? "#2ea043" : "#f5a623")
+
+                        RowLayout {
+                            id: llmPillRow
+                            anchors.centerIn: parent
+                            spacing: 5
+
+                            Rectangle {
+                                width: 6
+                                height: 6
+                                radius: 3
+                                color: root.llmOnline ? "#3fb950" : "#f5a623"
+                            }
+
+                            Text {
+                                text: root.llmOnline
+                                    ? (root.llmProvider + " // " + root.llmModel)
+                                    : "SETUP LLM"
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 9
+                                font.bold: true
+                                color: root.llmOnline ? "#3fb950" : "#f5a623"
+                                elide: Text.ElideRight
+                                Layout.maximumWidth: 210
+                            }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                root.llmDrawerOpen = !root.llmDrawerOpen;
+                                if (root.llmDrawerOpen) {
+                                    root.syncLlmDraftFromActive();
+                                    root.refreshLlmStatus();
+                                }
+                            }
+                        }
                     }
 
                     Item { Layout.fillWidth: true }
@@ -2223,6 +2466,288 @@ ShellRoot {
                     Layout.fillWidth: true
                     height: 1
                     color: "#1c2132"
+                }
+
+                // --- 1b. Inline Neural Engine Model & Endpoint Switcher Drawer (v1.8.0) ---
+                Rectangle {
+                    visible: root.llmDrawerOpen
+                    Layout.fillWidth: true
+                    implicitHeight: llmDrawerCol.implicitHeight + 24
+                    radius: 8
+                    color: "#0e121c"
+                    border.color: root.themeAccent
+                    border.width: 1
+
+                    ColumnLayout {
+                        id: llmDrawerCol
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 10
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Text {
+                                text: "NEURAL ENGINE // LIVE PROVIDER & MODEL SWITCHER"
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 10
+                                font.bold: true
+                                color: root.themeAccent
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Text {
+                                visible: root.llmStatusMessage.length > 0
+                                text: root.llmStatusMessage
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 10
+                                color: root.llmOnline ? "#3fb950" : "#f5a623"
+                                elide: Text.ElideRight
+                                Layout.maximumWidth: 380
+                            }
+                        }
+
+                        // Provider Selector Pills
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Text {
+                                text: "PROVIDER:"
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 10
+                                color: "#8b949e"
+                            }
+
+                            Repeater {
+                                model: ["ollama", "openai", "anthropic", "gemini"]
+                                delegate: Rectangle {
+                                    required property string modelData
+                                    height: 24
+                                    implicitWidth: provLbl.implicitWidth + 16
+                                    radius: 4
+                                    color: root.llmDraftProvider === modelData ? "#142736" : "#12151f"
+                                    border.color: root.llmDraftProvider === modelData ? root.themeAccent : "#1c2132"
+                                    Text {
+                                        id: provLbl
+                                        anchors.centerIn: parent
+                                        text: modelData.toUpperCase()
+                                        font.family: "JetBrains Mono"
+                                        font.pixelSize: 10
+                                        font.bold: root.llmDraftProvider === modelData
+                                        color: root.llmDraftProvider === modelData ? root.themeAccent : "#8b949e"
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            root.llmDraftDirty = true;
+                                            root.llmDraftProvider = modelData;
+                                            root.llmDraftEndpoint = root.defaultEndpointForProvider(modelData);
+                                            root.llmDraftModel = root.defaultModelForProvider(modelData);
+                                            root.llmAvailableModels = [];
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Rectangle {
+                                height: 24
+                                implicitWidth: probeBtnLbl.implicitWidth + 16
+                                radius: 4
+                                color: "#121a28"
+                                border.color: "#00b4d8"
+                                Text {
+                                    id: probeBtnLbl
+                                    anchors.centerIn: parent
+                                    text: root.llmProbing ? "PROBING..." : "↻ PROBE MODELS"
+                                    font.family: "JetBrains Mono"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    color: "#00e5ff"
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    enabled: !root.llmProbing
+                                    onClicked: root.probeDraftLlmModels()
+                                }
+                            }
+
+                            Rectangle {
+                                height: 24
+                                implicitWidth: saveBtnLbl.implicitWidth + 16
+                                radius: 4
+                                color: "#122a1b"
+                                border.color: "#3fb950"
+                                Text {
+                                    id: saveBtnLbl
+                                    anchors.centerIn: parent
+                                    text: "✓ SAVE & CONNECT"
+                                    font.family: "JetBrains Mono"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    color: "#3fb950"
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    enabled: !root.llmProbing
+                                    onClicked: root.saveDraftLlmConfig()
+                                }
+                            }
+                        }
+
+                        // Endpoint + Model + Optional API Key Inputs
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            TextField {
+                                id: llmEndpointInput
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 280
+                                text: root.llmDraftEndpoint
+                                onTextEdited: { root.llmDraftDirty = true; root.llmDraftEndpoint = text; }
+                                placeholderText: "http://127.0.0.1:11434"
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 11
+                                color: "#e6edf3"
+                                placeholderTextColor: "#525c6b"
+                                background: Rectangle {
+                                    radius: 4
+                                    color: "#080a10"
+                                    border.color: llmEndpointInput.activeFocus ? root.themeAccent : "#1c2132"
+                                }
+                            }
+
+                            TextField {
+                                id: llmModelInput
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 220
+                                text: root.llmDraftModel
+                                onTextEdited: { root.llmDraftDirty = true; root.llmDraftModel = text; }
+                                placeholderText: "gemma4:26b"
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 11
+                                color: "#e6edf3"
+                                placeholderTextColor: "#525c6b"
+                                background: Rectangle {
+                                    radius: 4
+                                    color: "#080a10"
+                                    border.color: llmModelInput.activeFocus ? root.themeAccent : "#1c2132"
+                                }
+                            }
+
+                            TextField {
+                                id: llmKeyInput
+                                visible: root.llmDraftProvider !== "ollama"
+                                Layout.preferredWidth: 200
+                                text: root.llmDraftApiKey
+                                onTextEdited: { root.llmDraftDirty = true; root.llmDraftApiKey = text; }
+                                echoMode: TextInput.Password
+                                placeholderText: root.llmApiKeyConfigured ? "API key saved (leave blank to keep)" : "API Key (stored 0600)"
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 11
+                                color: "#e6edf3"
+                                placeholderTextColor: "#525c6b"
+                                background: Rectangle {
+                                    radius: 4
+                                    color: "#080a10"
+                                    border.color: llmKeyInput.activeFocus ? root.themeAccent : "#1c2132"
+                                }
+                            }
+                        }
+
+                        // Discovered Live Model Chips (one-click select)
+                        Flow {
+                            visible: root.llmAvailableModels.length > 0
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Repeater {
+                                model: root.llmAvailableModels.slice(0, 12)
+                                delegate: Rectangle {
+                                    required property string modelData
+                                    height: 22
+                                    implicitWidth: mChipTxt.implicitWidth + 14
+                                    radius: 4
+                                    color: root.llmDraftModel === modelData ? "#122a1b" : "#12151f"
+                                    border.color: root.llmDraftModel === modelData ? "#3fb950" : "#1c2132"
+                                    Text {
+                                        id: mChipTxt
+                                        anchors.centerIn: parent
+                                        text: modelData
+                                        font.family: "JetBrains Mono"
+                                        font.pixelSize: 10
+                                        color: root.llmDraftModel === modelData ? "#3fb950" : "#c9d1d9"
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            root.llmDraftDirty = true;
+                                            root.llmDraftModel = modelData;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // --- 1c. First-Boot Onboarding Banner when LLM Offline (v1.8.0) ---
+                Rectangle {
+                    visible: root.llmCheckedOnce && !root.llmOnline && !root.llmDrawerOpen
+                    Layout.fillWidth: true
+                    implicitHeight: 40
+                    radius: 6
+                    color: "#22180b"
+                    border.color: "#f5a623"
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 10
+                        spacing: 10
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: "⚠ NEURAL ENGINE OFFLINE (" + root.llmProvider + " @ " + root.llmEndpoint + ") — Connect Ollama, OpenAI, Anthropic, or Gemini for full autonomy."
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 10
+                            color: "#f5a623"
+                            elide: Text.ElideRight
+                        }
+
+                        Rectangle {
+                            height: 24
+                            implicitWidth: setupNowLbl.implicitWidth + 14
+                            radius: 4
+                            color: "#f5a623"
+                            Text {
+                                id: setupNowLbl
+                                anchors.centerIn: parent
+                                text: "CONNECT LLM"
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 10
+                                font.bold: true
+                                color: "#0a0b10"
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    root.syncLlmDraftFromActive();
+                                    root.llmDrawerOpen = true;
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // --- 2. Body Viewport ---------------------------------------

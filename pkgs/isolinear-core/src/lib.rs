@@ -12,6 +12,7 @@
 
 pub mod chips;
 pub mod error;
+pub mod llm_config;
 pub mod opener;
 pub mod path;
 pub mod types;
@@ -25,6 +26,13 @@ pub use chips::{
     RESERVED_MCP_TOOL_PREFIXES, VERIFIER_MARK_FILE,
 };
 pub use error::{IsolinearError, Result};
+pub use llm_config::{
+    default_endpoint_for_provider, default_llm_config_path, default_model_for_provider,
+    load_default_llm_config, load_llm_config_from, load_provider_api_key, normalize_llm_provider,
+    reset_llm_config_at, save_llm_config_to, save_provider_api_key, secret_path_for_config,
+    validate_llm_endpoint, validate_llm_model, validate_persisted_llm_config, PersistedLlmConfig,
+    VALID_LLM_PROVIDERS,
+};
 pub use opener::{
     detect_file_type, is_untrusted_download_path, normalize_file_uri, resolve_open_plan,
     DetectedFileType, OpenPlan,

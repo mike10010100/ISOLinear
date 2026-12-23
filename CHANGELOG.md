@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-23
+
+### Added
+
+- **First-Boot LLM Onboarding & Live Model/Provider Switcher (`pkgs/isolinear-core/src/llm_config.rs`, `pkgs/agent-bridge/src/{llm.rs,main.rs,planner.rs}`, `pkgs/sensor-array/src/tools/mod.rs`, `home/modules/desktop/hud/shell.qml`)**:
+  - Added atomic persistent neural-engine configuration in `$XDG_CONFIG_HOME/isolinear/llm.json` (`ISOLINEAR_LLM_CONFIG`) with strict secret separation (`0600` sibling `llm.secret`, never serialized into `llm.json` or MCP responses). Persisted selections override static NixOS session defaults immediately with zero Quickshell restarts.
+  - Added live model discovery (`LlmClient::list_models`) across Ollama (`/api/tags`), OpenAI-compatible (`/v1/models`), Anthropic, and Gemini (`/v1beta/models`), exposed via `isolinear-agent llm-status --json`, `isolinear-agent llm [--provider --endpoint --model --api-key --models --reset --json]`, and 3 new MCP tools (`llm_get_config`, `llm_set_config`, `llm_list_models` — **62 built-in MCP tools**).
+  - Added a clickable live model status pill (`● provider // model` / `SETUP LLM`), inline **Provider & Model Switcher Drawer** (with live `[ ↻ PROBE MODELS ]`, clickable model chips, masked API key field, and `[ ✓ SAVE & CONNECT ]`), and guided offline onboarding banner in Quickshell (`home/modules/desktop/hud/shell.qml`).
+
+### Fixed
+
+- **Universal `python3` Availability for Sandboxed `mcp_tool` Chips (`modules/isolinear.nix`)**: Moved `pkgs.python3` into the unified `modules/isolinear.nix` system package set so all targets (`workstation`, `vm`, `vm-image`, `pi4`, `iso`) ship `/run/current-system/sw/bin/python3` inside Bubblewrap Holodeck sandboxes.
+- **Standing Order Callout Top-Bar Clearance (`pkgs/sensor-array/src/orders.rs`)**: Shifted `OrderAction::CanvasAnnotate` default vertical placement from `y: 54` to `y: 84` so the callout badge clears the 34px top status bar cleanly.
+
 ## [1.7.0] - 2026-12-15
 
 ### Added
