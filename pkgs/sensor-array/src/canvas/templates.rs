@@ -1155,6 +1155,7 @@ Item {{
                             model: (inspectorRoot.canvasData && inspectorRoot.canvasData.columns) ? inspectorRoot.canvasData.columns : []
                             Text {{
                                 Layout.fillWidth: true
+                                Layout.preferredWidth: 1
                                 text: String(modelData).toUpperCase()
                                 font.family: "JetBrains Mono"
                                 font.pixelSize: 9
@@ -1186,6 +1187,7 @@ Item {{
                                 model: modelData
                                 Text {{
                                     Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
                                     text: String(modelData)
                                     font.family: "JetBrains Mono"
                                     font.pixelSize: 10
