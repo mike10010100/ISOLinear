@@ -78,6 +78,13 @@ impl ToolRegistry {
         self
     }
 
+    /// Overrides the canvas manager with a custom instance (e.g. temp paths for testing).
+    #[must_use]
+    pub fn with_canvas(mut self, canvas: CanvasManager) -> Self {
+        self.canvas = canvas;
+        self
+    }
+
     /// Returns a reference to the underlying `SystemdClient`.
     #[must_use]
     pub const fn systemd(&self) -> &SystemdClient {
@@ -154,6 +161,9 @@ impl ToolRegistry {
             "clipboard_set" => self.handle_clipboard_set(args.clone()).await,
             "canvas_render_qml" => self.handle_canvas_render_qml(args.clone()).await,
             "canvas_list_panels" => self.handle_canvas_list_panels(),
+            "canvas_pin" => self.handle_canvas_pin(args.clone()).await,
+            "canvas_focus" => self.handle_canvas_focus(args.clone()).await,
+            "canvas_open_file" => self.handle_canvas_open_file(args.clone()).await,
             "canvas_dismiss" => self.handle_canvas_dismiss(args.clone()).await,
             "canvas_undo" => self.handle_canvas_undo().await,
             "canvas_annotate" => self.handle_canvas_annotate(args.clone()).await,
@@ -521,7 +531,12 @@ impl ToolRegistry {
             ));
         };
 
-        let meta = self.canvas.render_qml(id, title, kind, &qml_source).await?;
+        let data = args.get("data");
+        let pin = args.get("pin").and_then(Value::as_bool);
+        let meta = self
+            .canvas
+            .render_qml_with_options(id, title, kind, &qml_source, data, pin)
+            .await?;
         Ok(CallToolResult::success(serde_json::to_string_pretty(
             &meta,
         )?))
@@ -532,6 +547,76 @@ impl ToolRegistry {
         Ok(CallToolResult::success(serde_json::to_string_pretty(
             &summary,
         )?))
+    }
+
+    async fn handle_canvas_pin(&self, args: Value) -> Result<CallToolResult> {
+        let id = args
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'id' argument".to_string()))?;
+        let pinned = args.get("pinned").and_then(Value::as_bool).unwrap_or(true);
+        let summary = self.canvas.pin_panel(id, pinned).await?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &summary,
+        )?))
+    }
+
+    async fn handle_canvas_focus(&self, args: Value) -> Result<CallToolResult> {
+        let id = args
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'id' argument".to_string()))?;
+        let meta = self.canvas.focus_panel(id).await?;
+        Ok(CallToolResult::success(serde_json::to_string_pretty(
+            &meta,
+        )?))
+    }
+
+    async fn handle_canvas_open_file(&self, args: Value) -> Result<CallToolResult> {
+        let target = args
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SensorError::InvalidRequest("Missing 'path' argument".to_string()))?;
+        let pin = args.get("pin").and_then(Value::as_bool);
+        let custom_title = args.get("title").and_then(Value::as_str);
+
+        let plan = isolinear_core::opener::resolve_open_plan(target, false, false)
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+        let mut data = isolinear_core::opener::inspect_structured_file(target)
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+
+        let panel_id = data
+            .get("panel_id")
+            .and_then(Value::as_str)
+            .unwrap_or("file-inspector")
+            .to_string();
+        let file_name = data
+            .get("file_name")
+            .and_then(Value::as_str)
+            .unwrap_or("Data Inspector")
+            .to_string();
+        let title = custom_title.map_or_else(|| format!("DATA // {file_name}"), String::from);
+
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("panel_id".to_string(), json!(panel_id));
+        }
+
+        let theme = self.canvas.get_theme();
+        let qml_source =
+            crate::canvas::templates::render_schematic_qml("data_inspector", &title, &theme.accent);
+        let meta = self
+            .canvas
+            .render_qml_with_options(&panel_id, &title, "panel", &qml_source, Some(&data), pin)
+            .await?;
+
+        let res = json!({
+            "panel": meta,
+            "plan": plan,
+            "summary": data.get("summary").cloned().unwrap_or(Value::Null),
+            "format": data.get("format").cloned().unwrap_or(Value::Null),
+            "stats": data.get("stats").cloned().unwrap_or(Value::Null),
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
     }
 
     async fn handle_canvas_dismiss(&self, args: Value) -> Result<CallToolResult> {
@@ -1050,6 +1135,20 @@ impl ToolRegistry {
             .get("execute")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let render_canvas = args
+            .get("render_canvas")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let pin = args.get("pin").and_then(Value::as_bool);
+
+        if render_canvas {
+            return self
+                .handle_canvas_open_file(json!({
+                    "path": target,
+                    "pin": pin,
+                }))
+                .await;
+        }
 
         let plan = isolinear_core::opener::resolve_open_plan(target, force_sandbox, trust)
             .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
@@ -2125,6 +2224,9 @@ pub fn is_audit_worthy_tool(name: &str) -> bool {
             | "notify_send"
             | "clipboard_set"
             | "canvas_render_qml"
+            | "canvas_pin"
+            | "canvas_focus"
+            | "canvas_open_file"
             | "canvas_dismiss"
             | "canvas_undo"
             | "canvas_annotate"
@@ -2863,23 +2965,88 @@ fn canvas_and_theme_tools() -> Vec<Tool> {
                     },
                     "qml_source": {
                         "type": "string",
-                        "description": "Pure declarative QtQuick QML source (no Process/Quickshell.Io). Declare `property var liveTelemetry: ({})` to read reactive camelCase host telemetry: `cpuLoad` (1m load avg), `memUsedPct` (0..100), `memUsedMb`, `memTotalMb`, `maxTempC` (-1 if none), `uptimeSecs`, `battery` (0..100), `acOnline`, `audioVol` (0.0..1.5), `audioMuted`, `brightness` (-1 if none, else 0..100), `btConnected`, `workspace` (int), `netState`, `netIface`, `netIp`, `alertLevel` ('nominal'|'yellow'), `alertSummary`, `failedUnits`, `clockTime`, `themeAccent`, `themeBg`, `themeSurface`, `themeText`, `themeMuted`. Declare `property var hmiBridge: null` for safe allowlisted OS-control dials (`busy`, `lastAction`, `lastStatus`, `lastError`; methods: `setVolume(0..1.5)`, `toggleMute()`, `setBrightness(1..100)`, `media('play_pause'|'next'|'previous'|'stop')`, `setTheme('abyssal_cyan'|'warp_amber'|'nebula_violet'|'emerald_matrix'|'minimal_mono')`, `switchWorkspace(n)`, `toggleBluetooth(bool)`, `lockScreen()`, `notify(summary, body)`, `callTool(tool, args)`)."
+                        "description": "Pure declarative QtQuick QML source (no Process/Quickshell.Io). Declare `property var liveTelemetry: ({})` to read reactive camelCase host telemetry: `cpuLoad` (1m load avg), `memUsedPct` (0..100), `memUsedMb`, `memTotalMb`, `maxTempC` (-1 if none), `uptimeSecs`, `battery` (0..100), `acOnline`, `audioVol` (0.0..1.5), `audioMuted`, `brightness` (-1 if none, else 0..100), `btConnected`, `workspace` (int), `netState`, `netIface`, `netIp`, `alertLevel` ('nominal'|'yellow'), `alertSummary`, `failedUnits`, `clockTime`, `themeAccent`, `themeBg`, `themeSurface`, `themeText`, `themeMuted`. Declare `property var canvasData: ({})` to read structured JSON bound via `data` or `canvas_open_file`. Declare `property var hmiBridge: null` for safe allowlisted OS-control dials (`busy`, `lastAction`, `lastStatus`, `lastError`; methods: `setVolume(0..1.5)`, `toggleMute()`, `setBrightness(1..100)`, `media('play_pause'|'next'|'previous'|'stop')`, `setTheme('abyssal_cyan'|'warp_amber'|'nebula_violet'|'emerald_matrix'|'minimal_mono')`, `switchWorkspace(n)`, `toggleBluetooth(bool)`, `lockScreen()`, `notify(summary, body)`, `pinPanel(id, pinned)`, `focusPanel(id)`, `callTool(tool, args)`)."
                     },
                     "template": {
                         "type": "string",
-                        "enum": ["system_schematic", "network_schematic", "control_console", "streaming_console", "starfield", "orbital_clock", "telemetry_matrix", "minimal"],
-                        "description": "Optional built-in QML template to render instead of raw qml_source (use 'control_console' or 'streaming_console' for interactive Barkley HMI panels)"
+                        "enum": ["system_schematic", "network_schematic", "control_console", "streaming_console", "data_inspector", "starfield", "orbital_clock", "telemetry_matrix", "minimal"],
+                        "description": "Optional built-in QML template to render instead of raw qml_source (use 'control_console' or 'streaming_console' for interactive Barkley HMI panels, or 'data_inspector' for structured JSON/CSV tables bound via `data`)"
+                    },
+                    "data": {
+                        "type": "object",
+                        "description": "Optional structured JSON object persisted alongside the panel and injected into QML as `property var canvasData`"
+                    },
+                    "pin": {
+                        "type": "boolean",
+                        "description": "Optional: pin (true) or unpin (false) this panel in the multi-panel Quickshell dock (up to 3 simultaneous pinned panels)"
                     }
                 }
             }),
         },
         Tool {
             name: "canvas_list_panels".to_string(),
-            description: "List saved dynamic QML panels, currently displayed canvas state, active screensaver, and undo snapshot depth."
+            description: "List saved dynamic QML panels, active panel, simultaneously pinned panels, bound canvasData, active screensaver, and undo snapshot depth."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {}
+            }),
+        },
+        Tool {
+            name: "canvas_pin".to_string(),
+            description: "Pin or unpin a saved dynamic QML panel so up to 3 panels remain visible simultaneously side-by-side in the Quickshell Multi-Panel Canvas Dock."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "Saved panel slug identifier to pin or unpin"
+                    },
+                    "pinned": {
+                        "type": "boolean",
+                        "description": "True to pin in the multi-panel dock, false to unpin (default: true)"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "canvas_focus".to_string(),
+            description: "Switch focus to an existing saved dynamic QML panel and display it on the Wayland canvas."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "Saved panel slug identifier to focus"
+                    }
+                }
+            }),
+        },
+        Tool {
+            name: "canvas_open_file".to_string(),
+            description: "Magic File Opening: safely inspect a CSV, TSV, JSON, JSONL, Markdown, log, config, or binary file in pure Rust (zero code execution on untrusted downloads) and materialize a live interactive Data Inspector QML panel bound to `canvasData` on the Wayland desktop (optionally pinned alongside other panels)."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute user file path or file:// URI to inspect on the Dynamic Canvas"
+                    },
+                    "pin": {
+                        "type": "boolean",
+                        "description": "When true, pin the generated Data Inspector panel alongside existing pinned panels"
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional custom title for the Data Inspector panel"
+                    }
+                }
             }),
         },
         Tool {
@@ -3284,6 +3451,14 @@ fn holodeck_tools() -> Vec<Tool> {
                     "execute": {
                         "type": "boolean",
                         "description": "When true, execute the sandbox preview or launch the resolved handler (default: false dry-run plan)"
+                    },
+                    "render_canvas": {
+                        "type": "boolean",
+                        "description": "When true, render an interactive Data Inspector QML panel bound to the file's structured contents on the Dynamic Canvas"
+                    },
+                    "pin": {
+                        "type": "boolean",
+                        "description": "Optional: when render_canvas is true, pin the generated Data Inspector panel in the multi-panel dock"
                     }
                 }
             }),
@@ -4133,9 +4308,13 @@ mod tests {
             "themeText",
             "themeMuted",
             "hmiBridge",
+            "canvasData",
+            "data_inspector",
             "setVolume",
             "setTheme",
             "switchWorkspace",
+            "pinPanel",
+            "focusPanel",
         ] {
             assert!(
                 render.contains(required_key),

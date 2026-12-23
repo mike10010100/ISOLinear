@@ -305,6 +305,14 @@ enum Commands {
         #[arg(long)]
         promote: bool,
 
+        /// Materialize a live interactive Data Inspector QML panel on the Wayland Dynamic Canvas.
+        #[arg(long)]
+        canvas: bool,
+
+        /// Pin the generated Data Inspector panel alongside existing pinned panels (used with `--canvas`).
+        #[arg(long)]
+        pin: bool,
+
         /// Output structured JSON instead of markdown.
         #[arg(long)]
         json: bool,
@@ -792,6 +800,8 @@ async fn main() -> Result<()> {
             sandbox,
             trust,
             promote,
+            canvas,
+            pin,
             json,
         } => {
             let sandbox_policy = if sandbox {
@@ -806,6 +816,8 @@ async fn main() -> Result<()> {
                 dry_run,
                 sandbox_policy,
                 promote_permanent: promote,
+                render_canvas: canvas,
+                pin_canvas: pin,
             };
             match agent_bridge::execute_intent_open(&opts).await {
                 Ok(outcome) => {

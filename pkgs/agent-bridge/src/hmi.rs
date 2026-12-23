@@ -19,6 +19,8 @@ pub const ALLOWED_HMI_TOOLS: &[&str] = &[
     "bluetooth_control",
     "theme_set",
     "canvas_render_qml",
+    "canvas_pin",
+    "canvas_focus",
     "canvas_dismiss",
     "canvas_undo",
     "canvas_annotate",
@@ -145,6 +147,12 @@ mod tests {
         assert!(
             validate_hmi_tool_call("system_session_control", &json!({ "action": "lock" })).is_ok()
         );
+        assert!(validate_hmi_tool_call(
+            "canvas_pin",
+            &json!({ "id": "ship-core", "pinned": true })
+        )
+        .is_ok());
+        assert!(validate_hmi_tool_call("canvas_focus", &json!({ "id": "ship-core" })).is_ok());
     }
 
     #[test]

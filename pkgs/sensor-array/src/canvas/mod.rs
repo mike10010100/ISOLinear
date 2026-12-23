@@ -16,6 +16,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Maximum permitted size for a generated QML source file (128 KiB).
 pub const MAX_QML_BYTES: usize = 131_072;
 
+/// Maximum permitted size for a panel's bound `canvasData` JSON sidecar (256 KiB).
+pub const MAX_PANEL_DATA_BYTES: usize = 262_144;
+
+/// Maximum number of simultaneously pinned multi-panel canvas surfaces.
+pub const MAX_PINNED_PANELS: usize = 3;
+
 /// Declarative live visual theme and compositor aesthetic settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ThemeConfig {
@@ -207,6 +213,15 @@ pub struct CanvasPanelMeta {
     pub revision: u64,
     /// Unix epoch timestamp when updated.
     pub updated_at: u64,
+    /// Whether this panel is pinned in the multi-panel Quickshell dock.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Optional absolute path to this panel's bound `canvasData` JSON sidecar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_path: Option<String>,
+    /// Optional cache-busted staged `live/panel_<rev>/Panel.qml` path for Quickshell hot-reload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_qml_path: Option<String>,
 }
 
 /// Snapshot persisted before any canvas or theme mutation for instant LIFO rollback.
@@ -284,10 +299,16 @@ pub struct AnnotationOverlayState {
 pub struct CanvasStateSummary {
     /// Root directory storing dynamic canvas QML panels.
     pub canvas_dir: String,
-    /// Currently displayed panel metadata, if any.
+    /// Currently displayed active/focused panel metadata, if any.
     pub active_panel: Option<CanvasPanelMeta>,
+    /// Ordered list of simultaneously visible pinned panels (up to `MAX_PINNED_PANELS`).
+    #[serde(default)]
+    pub pinned_panels: Vec<CanvasPanelMeta>,
     /// All saved panels on disk.
     pub panels: Vec<CanvasPanelMeta>,
+    /// Inline `canvasData` JSON payloads keyed by panel `id` for zero-subprocess QML binding.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub panel_data: std::collections::BTreeMap<String, serde_json::Value>,
     /// Path to the live `screensaver.qml`, if materialized.
     pub screensaver_path: Option<String>,
     /// Number of reversible snapshots available in history.
@@ -467,6 +488,22 @@ impl CanvasManager {
         kind: &str,
         qml_source: &str,
     ) -> Result<CanvasPanelMeta> {
+        self.render_qml_with_options(id, title, kind, qml_source, None, None)
+            .await
+    }
+
+    /// Validates, snapshots, persists, and hot-loads a dynamic QML panel with optional
+    /// structured `canvasData` JSON binding and multi-panel `pin` state.
+    #[allow(clippy::too_many_lines)]
+    pub async fn render_qml_with_options(
+        &self,
+        id: &str,
+        title: &str,
+        kind: &str,
+        qml_source: &str,
+        data: Option<&serde_json::Value>,
+        pin: Option<bool>,
+    ) -> Result<CanvasPanelMeta> {
         let slug = validate_panel_id(id)?;
         let normalized_kind = validate_panel_kind(kind)?;
         validate_qml_source(qml_source)?;
@@ -504,13 +541,36 @@ impl CanvasManager {
                 qml_path: saver_path.to_string_lossy().to_string(),
                 revision: rev,
                 updated_at: now_epoch_secs(),
+                pinned: false,
+                data_path: None,
+                live_qml_path: None,
             });
         }
 
         let qml_path = panels_dir.join(format!("{slug}.qml"));
         let meta_path = panels_dir.join(format!("{slug}.json"));
+        let data_file = panels_dir.join(format!("{slug}.data.json"));
         let prior_qml = std::fs::read_to_string(&qml_path).ok();
         let prior_meta = std::fs::read_to_string(&meta_path).ok();
+
+        let existing_pinned_ids = self.read_pinned_ids();
+        let was_pinned = existing_pinned_ids.iter().any(|p| p == &slug);
+        let effective_pinned = pin.unwrap_or(was_pinned);
+
+        let data_path = if let Some(val) = data {
+            let encoded = serde_json::to_vec_pretty(val)?;
+            if encoded.len() > MAX_PANEL_DATA_BYTES {
+                return Err(SensorError::InvalidRequest(format!(
+                    "Panel data payload exceeds maximum size of {MAX_PANEL_DATA_BYTES} bytes"
+                )));
+            }
+            std::fs::write(&data_file, encoded)?;
+            Some(data_file.to_string_lossy().to_string())
+        } else if data_file.is_file() {
+            Some(data_file.to_string_lossy().to_string())
+        } else {
+            None
+        };
 
         self.record_snapshot(&CanvasSnapshot {
             snapshot_id: next_snapshot_id(&slug),
@@ -522,24 +582,32 @@ impl CanvasManager {
             recorded_at: now_epoch_secs(),
         })?;
 
+        std::fs::write(&qml_path, qml_source)?;
+        let live_path = self
+            .stage_live_qml("panel", rev, "Panel.qml", qml_source)
+            .unwrap_or_else(|_| qml_path.clone());
+        let live_path_str = live_path.to_string_lossy().to_string();
+
         let meta = CanvasPanelMeta {
-            id: slug,
+            id: slug.clone(),
             title: title.trim().to_string(),
             kind: normalized_kind,
             qml_path: qml_path.to_string_lossy().to_string(),
             revision: rev,
             updated_at: now_epoch_secs(),
+            pinned: effective_pinned,
+            data_path,
+            live_qml_path: Some(live_path_str.clone()),
         };
 
-        std::fs::write(&qml_path, qml_source)?;
         let meta_bytes = serde_json::to_vec_pretty(&meta)?;
         std::fs::write(&meta_path, &meta_bytes)?;
         std::fs::write(&active_path, &meta_bytes)?;
 
-        let live_path = self
-            .stage_live_qml("panel", rev, "Panel.qml", qml_source)
-            .unwrap_or_else(|_| qml_path.clone());
-        let live_path_str = live_path.to_string_lossy().to_string();
+        if pin.is_some() {
+            self.update_pinned_list(&slug, effective_pinned)?;
+        }
+
         let rev_str = rev.to_string();
         self.notify_quickshell(&["reloadCanvas", &live_path_str, &meta.title, &rev_str])
             .await;
@@ -547,20 +615,118 @@ impl CanvasManager {
         Ok(meta)
     }
 
-    /// Lists all saved QML panels, active panel state, screensaver presence, and undo depth.
+    /// Pins or unpins a saved dynamic QML panel so up to `MAX_PINNED_PANELS` panels stay visible
+    /// simultaneously in the Quickshell multi-panel dock.
+    pub async fn pin_panel(&self, id: &str, pinned: bool) -> Result<CanvasStateSummary> {
+        let slug = validate_panel_id(id)?;
+        let panels_dir = self.canvas_dir.join("panels");
+        let meta_path = panels_dir.join(format!("{slug}.json"));
+        let bytes = std::fs::read(&meta_path).map_err(|_| {
+            SensorError::InvalidRequest(format!("Canvas panel '{slug}' does not exist"))
+        })?;
+        let mut meta: CanvasPanelMeta = serde_json::from_slice(&bytes)?;
+        meta.pinned = pinned;
+
+        // Ensure staged live QML exists for pinned rendering
+        let needs_stage = meta
+            .live_qml_path
+            .as_deref()
+            .is_none_or(|p| !Path::new(p).is_file());
+        if needs_stage {
+            if let Ok(src) = std::fs::read_to_string(&meta.qml_path) {
+                let rev = next_revision();
+                if let Ok(staged) = self.stage_live_qml("panel", rev, "Panel.qml", &src) {
+                    meta.revision = rev;
+                    meta.live_qml_path = Some(staged.to_string_lossy().to_string());
+                }
+            }
+        }
+
+        let updated_bytes = serde_json::to_vec_pretty(&meta)?;
+        std::fs::write(&meta_path, &updated_bytes)?;
+
+        let active_path = self.canvas_dir.join("active.json");
+        if let Ok(active_bytes) = std::fs::read(&active_path) {
+            if let Ok(active_meta) = serde_json::from_slice::<CanvasPanelMeta>(&active_bytes) {
+                if active_meta.id == slug {
+                    let _ = std::fs::write(&active_path, &updated_bytes);
+                }
+            }
+        }
+
+        self.update_pinned_list(&slug, pinned)?;
+        self.notify_quickshell(&["reloadCanvasLayout"]).await;
+        Ok(self.list_panels())
+    }
+
+    /// Focuses an existing saved dynamic QML panel as the active canvas surface.
+    pub async fn focus_panel(&self, id: &str) -> Result<CanvasPanelMeta> {
+        let slug = validate_panel_id(id)?;
+        let panels_dir = self.canvas_dir.join("panels");
+        let meta_path = panels_dir.join(format!("{slug}.json"));
+        let bytes = std::fs::read(&meta_path).map_err(|_| {
+            SensorError::InvalidRequest(format!("Canvas panel '{slug}' does not exist"))
+        })?;
+        let mut meta: CanvasPanelMeta = serde_json::from_slice(&bytes)?;
+
+        let live_path_str = match meta.live_qml_path.as_deref() {
+            Some(existing) if Path::new(existing).is_file() => existing.to_string(),
+            _ => {
+                let src = std::fs::read_to_string(&meta.qml_path)?;
+                let rev = next_revision();
+                meta.revision = rev;
+                let staged = self
+                    .stage_live_qml("panel", rev, "Panel.qml", &src)
+                    .unwrap_or_else(|_| PathBuf::from(&meta.qml_path));
+                let s = staged.to_string_lossy().to_string();
+                meta.live_qml_path = Some(s.clone());
+                s
+            }
+        };
+
+        meta.updated_at = now_epoch_secs();
+        let meta_bytes = serde_json::to_vec_pretty(&meta)?;
+        std::fs::write(&meta_path, &meta_bytes)?;
+        std::fs::write(self.canvas_dir.join("active.json"), &meta_bytes)?;
+
+        let rev_str = meta.revision.to_string();
+        self.notify_quickshell(&["reloadCanvas", &live_path_str, &meta.title, &rev_str])
+            .await;
+        Ok(meta)
+    }
+
+    /// Lists all saved QML panels, active panel state, pinned panels, bound `canvasData`,
+    /// screensaver presence, and undo depth.
     #[must_use]
     pub fn list_panels(&self) -> CanvasStateSummary {
-        let active_panel = std::fs::read(self.canvas_dir.join("active.json"))
+        let pinned_ids = self.read_pinned_ids();
+        let mut active_panel = std::fs::read(self.canvas_dir.join("active.json"))
             .ok()
             .and_then(|b| serde_json::from_slice::<CanvasPanelMeta>(&b).ok());
 
         let mut panels = Vec::new();
+        let mut panel_data = std::collections::BTreeMap::new();
         if let Ok(entries) = std::fs::read_dir(self.canvas_dir.join("panels")) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                let is_meta_json = path.extension().and_then(|e| e.to_str()) == Some("json")
+                    && !path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with(".data.json"));
+                if is_meta_json {
                     if let Ok(bytes) = std::fs::read(&path) {
-                        if let Ok(meta) = serde_json::from_slice::<CanvasPanelMeta>(&bytes) {
+                        if let Ok(mut meta) = serde_json::from_slice::<CanvasPanelMeta>(&bytes) {
+                            meta.pinned = pinned_ids.iter().any(|p| p == &meta.id);
+                            if let Some(ref dp) = meta.data_path {
+                                if let Ok(data_bytes) = std::fs::read(dp) {
+                                    if let Ok(val) =
+                                        serde_json::from_slice::<serde_json::Value>(&data_bytes)
+                                    {
+                                        panel_data.insert(meta.id.clone(), val);
+                                    }
+                                }
+                            }
                             panels.push(meta);
                         }
                     }
@@ -572,6 +738,15 @@ impl CanvasManager {
                 .cmp(&a.updated_at)
                 .then_with(|| a.id.cmp(&b.id))
         });
+
+        if let Some(ref mut act) = active_panel {
+            act.pinned = pinned_ids.iter().any(|p| p == &act.id);
+        }
+
+        let pinned_panels: Vec<CanvasPanelMeta> = pinned_ids
+            .iter()
+            .filter_map(|pid| panels.iter().find(|p| p.id == *pid).cloned())
+            .collect();
 
         let saver_path = self.canvas_dir.join("screensaver.qml");
         let live_saver_ptr = self.canvas_dir.join("live_screensaver.path");
@@ -595,7 +770,9 @@ impl CanvasManager {
         CanvasStateSummary {
             canvas_dir: self.canvas_dir.to_string_lossy().to_string(),
             active_panel,
+            pinned_panels,
             panels,
+            panel_data,
             screensaver_path,
             undo_depth,
         }
@@ -604,26 +781,43 @@ impl CanvasManager {
     /// Dismisses the active dynamic panel (and optionally deletes a saved panel by `id`).
     pub async fn dismiss(&self, remove_id: Option<&str>) -> Result<serde_json::Value> {
         let active_path = self.canvas_dir.join("active.json");
-        if active_path.exists() {
-            let _ = std::fs::remove_file(&active_path);
-        }
+        let pinned_path = self.canvas_dir.join("pinned.json");
 
         let removed = if let Some(raw_id) = remove_id {
             let slug = validate_panel_id(raw_id)?;
-            let qml_path = self.canvas_dir.join("panels").join(format!("{slug}.qml"));
-            let meta_path = self.canvas_dir.join("panels").join(format!("{slug}.json"));
-            if qml_path.exists() {
-                let _ = std::fs::remove_file(&qml_path);
+            let panels_dir = self.canvas_dir.join("panels");
+            for suffix in ["qml", "json", "data.json"] {
+                let target = panels_dir.join(format!("{slug}.{suffix}"));
+                if target.exists() {
+                    let _ = std::fs::remove_file(&target);
+                }
             }
-            if meta_path.exists() {
-                let _ = std::fs::remove_file(&meta_path);
+            let _ = self.update_pinned_list(&slug, false);
+
+            // If the deleted panel was active, clear active.json (or fall back to first pinned)
+            if let Ok(active_bytes) = std::fs::read(&active_path) {
+                if let Ok(active_meta) = serde_json::from_slice::<CanvasPanelMeta>(&active_bytes) {
+                    if active_meta.id == slug {
+                        let _ = std::fs::remove_file(&active_path);
+                    }
+                }
             }
             Some(slug)
         } else {
+            if active_path.exists() {
+                let _ = std::fs::remove_file(&active_path);
+            }
+            if pinned_path.exists() {
+                let _ = std::fs::remove_file(&pinned_path);
+            }
             None
         };
 
-        self.notify_quickshell(&["dismissCanvas"]).await;
+        if removed.is_some() {
+            self.notify_quickshell(&["reloadCanvasLayout"]).await;
+        } else {
+            self.notify_quickshell(&["dismissCanvas"]).await;
+        }
         self.notify_quickshell(&["previewScreensaver", "false"])
             .await;
         let _ = self.clear_annotations().await;
@@ -856,7 +1050,8 @@ impl CanvasManager {
         let target = dir.join(filename);
         std::fs::write(&target, qml_source)?;
 
-        // Keep at most 8 recent revision directories per prefix
+        // Keep at most 12 recent revision directories per prefix, never pruning active/pinned dirs
+        let protected_dirs = self.protected_live_dirs();
         if let Ok(entries) = std::fs::read_dir(&live_root) {
             let match_prefix = format!("{prefix}_");
             let mut dirs: Vec<PathBuf> = entries
@@ -870,14 +1065,78 @@ impl CanvasManager {
                 })
                 .collect();
             dirs.sort();
-            if dirs.len() > 8 {
-                for stale in &dirs[..dirs.len() - 8] {
-                    let _ = std::fs::remove_dir_all(stale);
+            if dirs.len() > 12 {
+                for stale in &dirs[..dirs.len() - 12] {
+                    if !protected_dirs.contains(stale) {
+                        let _ = std::fs::remove_dir_all(stale);
+                    }
                 }
             }
         }
 
         Ok(target)
+    }
+
+    fn read_pinned_ids(&self) -> Vec<String> {
+        std::fs::read(self.canvas_dir.join("pinned.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn update_pinned_list(&self, slug: &str, pinned: bool) -> Result<()> {
+        let mut ids = self.read_pinned_ids();
+        ids.retain(|existing| existing != slug);
+        if pinned {
+            ids.push(slug.to_string());
+            while ids.len() > MAX_PINNED_PANELS {
+                let evicted = ids.remove(0);
+                let evicted_meta_path = self
+                    .canvas_dir
+                    .join("panels")
+                    .join(format!("{evicted}.json"));
+                if let Ok(bytes) = std::fs::read(&evicted_meta_path) {
+                    if let Ok(mut meta) = serde_json::from_slice::<CanvasPanelMeta>(&bytes) {
+                        meta.pinned = false;
+                        if let Ok(out) = serde_json::to_vec_pretty(&meta) {
+                            let _ = std::fs::write(&evicted_meta_path, out);
+                        }
+                    }
+                }
+            }
+        }
+        std::fs::create_dir_all(&self.canvas_dir)?;
+        std::fs::write(
+            self.canvas_dir.join("pinned.json"),
+            serde_json::to_vec_pretty(&ids)?,
+        )?;
+        Ok(())
+    }
+
+    fn protected_live_dirs(&self) -> std::collections::HashSet<PathBuf> {
+        let mut set = std::collections::HashSet::new();
+        for pid in self.read_pinned_ids() {
+            let meta_path = self.canvas_dir.join("panels").join(format!("{pid}.json"));
+            if let Ok(bytes) = std::fs::read(&meta_path) {
+                if let Ok(meta) = serde_json::from_slice::<CanvasPanelMeta>(&bytes) {
+                    if let Some(ref lp) = meta.live_qml_path {
+                        if let Some(parent) = Path::new(lp).parent() {
+                            set.insert(parent.to_path_buf());
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(bytes) = std::fs::read(self.canvas_dir.join("active.json")) {
+            if let Ok(meta) = serde_json::from_slice::<CanvasPanelMeta>(&bytes) {
+                if let Some(ref lp) = meta.live_qml_path {
+                    if let Some(parent) = Path::new(lp).parent() {
+                        set.insert(parent.to_path_buf());
+                    }
+                }
+            }
+        }
+        set
     }
 
     fn sync_hyprlock_theme_file(&self, theme: &ThemeConfig) {
@@ -1304,5 +1563,102 @@ mod tests {
         assert!(streaming.contains("property var hmiBridge"));
         assert!(streaming.contains("hmiBridge.setBrightness"));
         assert!(streaming.contains("hmiBridge.media"));
+
+        let inspector =
+            templates::render_schematic_qml("data_inspector", "Warp Telemetry", "#00e5ff");
+        assert!(validate_qml_source(&inspector).is_ok());
+        assert!(inspector.contains("property var canvasData"));
+        assert!(inspector.contains("property var hmiBridge"));
+        assert!(inspector.contains("canvas_pin"));
+    }
+
+    #[tokio::test]
+    async fn test_multipanel_pin_focus_and_canvas_data_binding(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let mgr =
+            CanvasManager::with_paths(tmp.path().join("canvas"), tmp.path().join("theme.json"));
+
+        let core_qml = templates::render_schematic_qml("system_schematic", "Ship Core", "#00e5ff");
+        let core = mgr
+            .render_qml_with_options(
+                "ship-core",
+                "Ship Core",
+                "dashboard",
+                &core_qml,
+                None,
+                Some(true),
+            )
+            .await?;
+        assert!(core.pinned);
+        assert!(core
+            .live_qml_path
+            .as_deref()
+            .is_some_and(|p| Path::new(p).is_file()));
+
+        let insp_qml =
+            templates::render_schematic_qml("data_inspector", "Telemetry CSV", "#00e5ff");
+        let csv_data = serde_json::json!({
+            "panel_id": "telemetry-csv",
+            "file_name": "warp.csv",
+            "format": "csv",
+            "columns": ["sector", "warp"],
+            "rows": [["Alpha", "8.4"]],
+        });
+        let csv_panel = mgr
+            .render_qml_with_options(
+                "telemetry-csv",
+                "Telemetry CSV",
+                "panel",
+                &insp_qml,
+                Some(&csv_data),
+                Some(true),
+            )
+            .await?;
+        assert!(csv_panel.pinned);
+        assert!(csv_panel.data_path.is_some());
+
+        let summary = mgr.list_panels();
+        assert_eq!(summary.pinned_panels.len(), 2);
+        assert_eq!(summary.pinned_panels[0].id, "ship-core");
+        assert_eq!(summary.pinned_panels[1].id, "telemetry-csv");
+        assert_eq!(
+            summary
+                .panel_data
+                .get("telemetry-csv")
+                .and_then(|v| v.get("file_name"))
+                .and_then(serde_json::Value::as_str),
+            Some("warp.csv")
+        );
+
+        // Focus first panel without unpinning second
+        let focused = mgr.focus_panel("ship-core").await?;
+        assert_eq!(focused.id, "ship-core");
+        assert_eq!(
+            mgr.list_panels()
+                .active_panel
+                .as_ref()
+                .map(|p| p.id.as_str()),
+            Some("ship-core")
+        );
+
+        // Pin up to MAX_PINNED_PANELS + 1 and verify oldest is evicted cleanly
+        for idx in 1..=2 {
+            let pid = format!("extra-{idx}");
+            mgr.render_qml_with_options(&pid, &pid, "panel", &core_qml, None, Some(true))
+                .await?;
+        }
+        let after_evict = mgr.list_panels();
+        assert_eq!(after_evict.pinned_panels.len(), MAX_PINNED_PANELS);
+        assert!(after_evict
+            .pinned_panels
+            .iter()
+            .all(|p| p.id != "ship-core"));
+
+        // Unpin one panel explicitly
+        let after_unpin = mgr.pin_panel("telemetry-csv", false).await?;
+        assert_eq!(after_unpin.pinned_panels.len(), MAX_PINNED_PANELS - 1);
+
+        Ok(())
     }
 }
