@@ -43,6 +43,7 @@ ShellRoot {
     property string llmDraftEndpoint: "http://127.0.0.1:11434"
     property string llmDraftModel: "qwen2.5-coder:latest"
     property string llmDraftApiKey: ""
+    property bool llmDraftDirty: false
 
     // Telemetry state
     property string telNetState: "nominal"
@@ -689,6 +690,7 @@ ShellRoot {
         root.llmDraftEndpoint = root.llmEndpoint;
         root.llmDraftModel = root.llmModel;
         root.llmDraftApiKey = "";
+        root.llmDraftDirty = false;
     }
 
     function refreshLlmStatus(): void {
@@ -752,7 +754,7 @@ ShellRoot {
                     if (data.models && data.models.length > 0) {
                         root.llmAvailableModels = data.models;
                     }
-                    if (!root.llmDrawerOpen) {
+                    if (!root.llmDraftDirty) {
                         root.syncLlmDraftFromActive();
                     }
                 } catch (e) {
@@ -810,6 +812,7 @@ ShellRoot {
                     root.llmApiKeyConfigured = !!data.api_key_configured;
                     if (data.models) root.llmAvailableModels = data.models;
                     root.llmDraftApiKey = "";
+                    root.llmDraftDirty = false;
                     root.llmStatusMessage = root.llmOnline
                         ? ("Connected: " + root.llmProvider + " // " + root.llmModel)
                         : ("Saved (currently offline — check endpoint or key)");
@@ -2540,6 +2543,7 @@ ShellRoot {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: {
+                                            root.llmDraftDirty = true;
                                             root.llmDraftProvider = modelData;
                                             root.llmDraftEndpoint = root.defaultEndpointForProvider(modelData);
                                             root.llmDraftModel = root.defaultModelForProvider(modelData);
@@ -2608,7 +2612,7 @@ ShellRoot {
                                 Layout.fillWidth: true
                                 Layout.preferredWidth: 280
                                 text: root.llmDraftEndpoint
-                                onTextEdited: root.llmDraftEndpoint = text
+                                onTextEdited: { root.llmDraftDirty = true; root.llmDraftEndpoint = text; }
                                 placeholderText: "http://127.0.0.1:11434"
                                 font.family: "JetBrains Mono"
                                 font.pixelSize: 11
@@ -2626,7 +2630,7 @@ ShellRoot {
                                 Layout.fillWidth: true
                                 Layout.preferredWidth: 220
                                 text: root.llmDraftModel
-                                onTextEdited: root.llmDraftModel = text
+                                onTextEdited: { root.llmDraftDirty = true; root.llmDraftModel = text; }
                                 placeholderText: "gemma4:26b"
                                 font.family: "JetBrains Mono"
                                 font.pixelSize: 11
@@ -2644,7 +2648,7 @@ ShellRoot {
                                 visible: root.llmDraftProvider !== "ollama"
                                 Layout.preferredWidth: 200
                                 text: root.llmDraftApiKey
-                                onTextEdited: root.llmDraftApiKey = text
+                                onTextEdited: { root.llmDraftDirty = true; root.llmDraftApiKey = text; }
                                 echoMode: TextInput.Password
                                 placeholderText: root.llmApiKeyConfigured ? "API key saved (leave blank to keep)" : "API Key (stored 0600)"
                                 font.family: "JetBrains Mono"
@@ -2686,6 +2690,7 @@ ShellRoot {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: {
+                                            root.llmDraftDirty = true;
                                             root.llmDraftModel = modelData;
                                         }
                                     }
