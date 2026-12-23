@@ -22,6 +22,31 @@ pub enum LlmProvider {
     Gemini,
 }
 
+impl LlmProvider {
+    /// Canonical lowercase provider identifier matching `llm.json`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ollama => "ollama",
+            Self::OpenAi => "openai",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+        }
+    }
+
+    /// Parses a provider string (`ollama`, `openai`, `anthropic`, `gemini`) into an [`LlmProvider`].
+    #[must_use]
+    pub fn from_str_opt(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ollama" => Some(Self::Ollama),
+            "openai" | "v1" | "openai_compat" => Some(Self::OpenAi),
+            "anthropic" | "claude" => Some(Self::Anthropic),
+            "gemini" | "google" => Some(Self::Gemini),
+            _ => None,
+        }
+    }
+}
+
 /// Configuration options for the LLM client backend.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmConfig {
@@ -37,8 +62,43 @@ pub struct LlmConfig {
     pub timeout_secs: u64,
 }
 
-impl Default for LlmConfig {
-    fn default() -> Self {
+impl LlmConfig {
+    /// Resolves the active LLM configuration along with its source (`"config_file"` or `"environment"`).
+    ///
+    /// When `~/.config/isolinear/llm.json` exists (and `ISOLINEAR_LLM_OVERRIDE_ENV=1` is not set),
+    /// the operator's persisted selection takes precedence over static NixOS session defaults so
+    /// switching models from the HUD or CLI applies immediately without restarting Quickshell.
+    #[must_use]
+    pub fn resolve_with_source() -> (Self, &'static str) {
+        let force_env = std::env::var("ISOLINEAR_LLM_OVERRIDE_ENV")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let config_path = isolinear_core::default_llm_config_path();
+
+        if !force_env {
+            if let Some(persisted) = isolinear_core::load_llm_config_from(&config_path) {
+                let provider =
+                    LlmProvider::from_str_opt(&persisted.provider).unwrap_or(LlmProvider::Ollama);
+                let api_key =
+                    isolinear_core::load_provider_api_key(&config_path, provider.as_str())
+                        .or_else(|| resolve_api_key_from_env(provider));
+                return (
+                    Self {
+                        endpoint: persisted.endpoint,
+                        model: persisted.model,
+                        api_key,
+                        provider,
+                        timeout_secs: persisted.timeout_secs.clamp(15, 900),
+                    },
+                    "config_file",
+                );
+            }
+        }
+
+        let cfg = Self::from_env_only(&config_path);
+        (cfg, "environment")
+    }
+
+    fn from_env_only(config_path: &std::path::Path) -> Self {
         let explicit_url = std::env::var("ISOLINEAR_LLM_URL")
             .or_else(|_| std::env::var("OLLAMA_HOST"))
             .ok()
@@ -48,12 +108,8 @@ impl Default for LlmConfig {
             .unwrap_or_default()
             .to_lowercase();
 
-        let provider = match explicit_provider.as_str() {
-            "anthropic" | "claude" => LlmProvider::Anthropic,
-            "gemini" | "google" => LlmProvider::Gemini,
-            "openai" | "v1" => LlmProvider::OpenAi,
-            "ollama" => LlmProvider::Ollama,
-            _ => explicit_url.as_ref().map_or_else(
+        let provider = LlmProvider::from_str_opt(&explicit_provider).unwrap_or_else(|| {
+            explicit_url.as_ref().map_or_else(
                 || {
                     if std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.trim().is_empty()) {
                         LlmProvider::Anthropic
@@ -79,38 +135,23 @@ impl Default for LlmConfig {
                         LlmProvider::Ollama
                     }
                 },
-            ),
-        };
+            )
+        });
 
-        let endpoint = explicit_url.unwrap_or_else(|| match provider {
-            LlmProvider::Ollama => "http://127.0.0.1:11434".to_string(),
-            LlmProvider::OpenAi => "https://api.openai.com/v1".to_string(),
-            LlmProvider::Anthropic => "https://api.anthropic.com".to_string(),
-            LlmProvider::Gemini => "https://generativelanguage.googleapis.com".to_string(),
+        let endpoint = explicit_url.unwrap_or_else(|| {
+            isolinear_core::default_endpoint_for_provider(provider.as_str()).to_string()
         });
 
         let model = std::env::var("ISOLINEAR_LLM_MODEL")
             .or_else(|_| std::env::var("OLLAMA_MODEL"))
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| match provider {
-                LlmProvider::Ollama => "qwen2.5-coder:latest".to_string(),
-                LlmProvider::OpenAi => "gpt-4o-mini".to_string(),
-                LlmProvider::Anthropic => "claude-sonnet-4-20250514".to_string(),
-                LlmProvider::Gemini => "gemini-2.5-flash".to_string(),
+            .unwrap_or_else(|| {
+                isolinear_core::default_model_for_provider(provider.as_str()).to_string()
             });
 
-        let api_key = std::env::var("ISOLINEAR_LLM_API_KEY")
-            .ok()
-            .filter(|k| !k.is_empty())
-            .or_else(|| match provider {
-                LlmProvider::Anthropic => std::env::var("ANTHROPIC_API_KEY").ok(),
-                LlmProvider::Gemini => std::env::var("GEMINI_API_KEY")
-                    .or_else(|_| std::env::var("GOOGLE_API_KEY"))
-                    .ok(),
-                LlmProvider::OpenAi | LlmProvider::Ollama => std::env::var("OPENAI_API_KEY").ok(),
-            })
-            .filter(|k| !k.is_empty());
+        let api_key = resolve_api_key_from_env(provider)
+            .or_else(|| isolinear_core::load_provider_api_key(config_path, provider.as_str()));
 
         let timeout_secs = std::env::var("ISOLINEAR_LLM_TIMEOUT_SECS")
             .ok()
@@ -124,6 +165,64 @@ impl Default for LlmConfig {
             provider,
             timeout_secs,
         }
+    }
+}
+
+fn parse_provider_model_names(provider: LlmProvider, val: &Value) -> Vec<String> {
+    let mut models: Vec<String> = match provider {
+        LlmProvider::Ollama => val
+            .get("models")
+            .and_then(Value::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|m| m.get("name").and_then(Value::as_str))
+                    .map(String::from)
+                    .collect()
+            }),
+        LlmProvider::OpenAi => val
+            .get("data")
+            .and_then(Value::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|m| m.get("id").and_then(Value::as_str))
+                    .map(String::from)
+                    .collect()
+            }),
+        LlmProvider::Gemini => val
+            .get("models")
+            .and_then(Value::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        let name = m.get("name").and_then(Value::as_str)?;
+                        Some(name.strip_prefix("models/").unwrap_or(name).to_string())
+                    })
+                    .collect()
+            }),
+        LlmProvider::Anthropic => Vec::new(),
+    };
+    models.sort();
+    models.dedup();
+    models
+}
+
+fn resolve_api_key_from_env(provider: LlmProvider) -> Option<String> {
+    std::env::var("ISOLINEAR_LLM_API_KEY")
+        .ok()
+        .filter(|k| !k.trim().is_empty())
+        .or_else(|| match provider {
+            LlmProvider::Anthropic => std::env::var("ANTHROPIC_API_KEY").ok(),
+            LlmProvider::Gemini => std::env::var("GEMINI_API_KEY")
+                .or_else(|_| std::env::var("GOOGLE_API_KEY"))
+                .ok(),
+            LlmProvider::OpenAi | LlmProvider::Ollama => std::env::var("OPENAI_API_KEY").ok(),
+        })
+        .filter(|k| !k.trim().is_empty())
+}
+
+impl Default for LlmConfig {
+    fn default() -> Self {
+        Self::resolve_with_source().0
     }
 }
 
@@ -332,6 +431,59 @@ impl LlmClient {
             .is_ok_and(|resp| resp.status().is_success())
     }
 
+    /// Discovers available models from the configured LLM endpoint.
+    pub async fn list_models(&self) -> Result<Vec<String>> {
+        let base = self.config.endpoint.trim_end_matches('/');
+        if self.config.provider == LlmProvider::Anthropic {
+            return if self
+                .config
+                .api_key
+                .as_ref()
+                .is_some_and(|k| !k.trim().is_empty())
+            {
+                Ok(vec![
+                    "claude-sonnet-4-20250514".to_string(),
+                    "claude-opus-4-20250514".to_string(),
+                    "claude-haiku-4-5-20251001".to_string(),
+                ])
+            } else {
+                Err(AgentError::Llm(
+                    "Anthropic API key not configured".to_string(),
+                ))
+            };
+        }
+
+        let url = match self.config.provider {
+            LlmProvider::Ollama => format!("{base}/api/tags"),
+            LlmProvider::OpenAi if base.ends_with("/v1") => format!("{base}/models"),
+            LlmProvider::OpenAi => format!("{base}/v1/models"),
+            LlmProvider::Gemini => {
+                let Some(ref key) = self.config.api_key else {
+                    return Err(AgentError::Llm("Gemini API key not configured".to_string()));
+                };
+                format!("{base}/v1beta/models?key={key}")
+            }
+            LlmProvider::Anthropic => unreachable!(),
+        };
+
+        let mut req = self.http.get(&url).timeout(Duration::from_secs(4));
+        if self.config.provider == LlmProvider::OpenAi {
+            if let Some(ref key) = self.config.api_key {
+                req = req.header(AUTHORIZATION, format!("Bearer {key}"));
+            }
+        }
+        let resp = req.send().await?;
+        if !resp.status().is_success() {
+            return Err(AgentError::Llm(format!(
+                "{} model probe returned HTTP {}",
+                self.config.provider.as_str(),
+                resp.status()
+            )));
+        }
+        let val: Value = resp.json().await?;
+        Ok(parse_provider_model_names(self.config.provider, &val))
+    }
+
     /// Executes a streaming conversation turn, notifying `on_token` for text fragments.
     pub async fn stream_turn<F>(
         &self,
@@ -357,6 +509,10 @@ impl LlmClient {
     /// (and busts the KV prompt cache on turn 2), so we default to `16384`.
     #[must_use]
     pub fn resolve_ollama_num_ctx() -> u32 {
+        if let Some(cfg_ctx) = isolinear_core::load_default_llm_config().and_then(|c| c.num_ctx) {
+            let clamped = cfg_ctx.clamp(4_096, 131_072);
+            return u32::try_from(clamped).unwrap_or(16_384);
+        }
         std::env::var("ISOLINEAR_OLLAMA_NUM_CTX")
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())

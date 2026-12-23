@@ -7,7 +7,7 @@
 
 rustPlatform.buildRustPackage {
   pname = "agent-bridge";
-  version = "1.7.0";
+  version = "1.8.0";
 
   src = lib.fileset.toSource {
     root = ../..;

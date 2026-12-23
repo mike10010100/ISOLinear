@@ -106,6 +106,7 @@ impl ToolRegistry {
         tools.extend(chip_tools());
         tools.extend(vision_and_input_tools());
         tools.extend(standing_order_tools());
+        tools.extend(llm_config_tools());
         tools.extend(timeline_tools());
 
         let builtin_names: std::collections::HashSet<String> =
@@ -191,6 +192,9 @@ impl ToolRegistry {
             "orders_run_now" => self.handle_orders_run_now(args.clone()).await,
             "orders_toggle" => Self::handle_orders_toggle(&args),
             "orders_delete" => Self::handle_orders_delete(&args),
+            "llm_get_config" => Self::handle_llm_get_config(),
+            "llm_set_config" => Self::handle_llm_set_config(&args),
+            "llm_list_models" => Self::handle_llm_list_models(args.clone()).await,
             "timeline_query" => self.handle_timeline_query(args.clone()).await,
             "timeline_record_event" => self.handle_timeline_record(args.clone()).await,
             unknown => {
@@ -1977,6 +1981,128 @@ impl ToolRegistry {
         });
         Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
     }
+
+    fn handle_llm_get_config() -> Result<CallToolResult> {
+        let cfg_path = isolinear_core::default_llm_config_path();
+        let (provider, endpoint, model, timeout_secs, num_ctx, source) =
+            resolve_effective_llm_settings(&cfg_path);
+        let has_key = resolve_llm_api_key_present(&cfg_path, &provider);
+        let res = json!({
+            "provider": provider,
+            "endpoint": endpoint,
+            "model": model,
+            "timeout_secs": timeout_secs,
+            "num_ctx": num_ctx,
+            "api_key_configured": has_key,
+            "source": source,
+            "config_path": cfg_path.to_string_lossy(),
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
+    }
+
+    fn handle_llm_set_config(args: &Value) -> Result<CallToolResult> {
+        let cfg_path = isolinear_core::default_llm_config_path();
+        if args.get("reset").and_then(Value::as_bool).unwrap_or(false) {
+            let removed = isolinear_core::reset_llm_config_at(&cfg_path)
+                .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+            let (provider, endpoint, model, timeout_secs, num_ctx, source) =
+                resolve_effective_llm_settings(&cfg_path);
+            let res = json!({
+                "reset": removed,
+                "provider": provider,
+                "endpoint": endpoint,
+                "model": model,
+                "timeout_secs": timeout_secs,
+                "num_ctx": num_ctx,
+                "source": source,
+            });
+            return Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?));
+        }
+
+        let (cur_provider, cur_endpoint, cur_model, cur_timeout, cur_num_ctx, _) =
+            resolve_effective_llm_settings(&cfg_path);
+        let provider = match args.get("provider").and_then(Value::as_str) {
+            Some(p) => isolinear_core::normalize_llm_provider(p)
+                .map_err(|e| SensorError::InvalidRequest(e.to_string()))?,
+            None => cur_provider.clone(),
+        };
+        let endpoint = args.get("endpoint").and_then(Value::as_str).map_or_else(
+            || {
+                if provider == cur_provider {
+                    cur_endpoint.clone()
+                } else {
+                    isolinear_core::default_endpoint_for_provider(&provider).to_string()
+                }
+            },
+            String::from,
+        );
+        let model = args.get("model").and_then(Value::as_str).map_or_else(
+            || {
+                if provider == cur_provider {
+                    cur_model.clone()
+                } else {
+                    isolinear_core::default_model_for_provider(&provider).to_string()
+                }
+            },
+            String::from,
+        );
+        let timeout_secs = args
+            .get("timeout_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(cur_timeout);
+        let num_ctx = args.get("num_ctx").and_then(Value::as_u64).or(cur_num_ctx);
+
+        let persisted = isolinear_core::PersistedLlmConfig {
+            provider,
+            endpoint,
+            model,
+            timeout_secs,
+            num_ctx,
+            updated_at: now_epoch_secs(),
+        };
+        let saved = isolinear_core::save_llm_config_to(&cfg_path, &persisted)
+            .map_err(|e| SensorError::InvalidRequest(e.to_string()))?;
+        let res = json!({
+            "saved": true,
+            "config_path": cfg_path.to_string_lossy(),
+            "config": saved,
+            "api_key_configured": resolve_llm_api_key_present(&cfg_path, &saved.provider),
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
+    }
+
+    async fn handle_llm_list_models(args: Value) -> Result<CallToolResult> {
+        let cfg_path = isolinear_core::default_llm_config_path();
+        let (cur_provider, cur_endpoint, _, _, _, _) = resolve_effective_llm_settings(&cfg_path);
+        let provider = match args.get("provider").and_then(Value::as_str) {
+            Some(p) => isolinear_core::normalize_llm_provider(p)
+                .map_err(|e| SensorError::InvalidRequest(e.to_string()))?,
+            None => cur_provider.clone(),
+        };
+        let endpoint = match args.get("endpoint").and_then(Value::as_str) {
+            Some(u) => isolinear_core::validate_llm_endpoint(u)
+                .map_err(|e| SensorError::InvalidRequest(e.to_string()))?,
+            None => {
+                if provider == cur_provider {
+                    cur_endpoint
+                } else {
+                    isolinear_core::default_endpoint_for_provider(&provider).to_string()
+                }
+            }
+        };
+        let api_key = resolve_llm_api_key_value(&cfg_path, &provider);
+        let (online, models, error) =
+            probe_llm_models(&provider, &endpoint, api_key.as_deref()).await;
+        let res = json!({
+            "online": online,
+            "provider": provider,
+            "endpoint": endpoint,
+            "count": models.len(),
+            "models": models,
+            "error": error,
+        });
+        Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
+    }
 }
 
 /// Returns `true` if executing this MCP tool represents a discrete mutating or execution event
@@ -2026,6 +2152,7 @@ pub fn is_audit_worthy_tool(name: &str) -> bool {
             | "orders_run_now"
             | "orders_toggle"
             | "orders_delete"
+            | "llm_set_config"
     )
 }
 
@@ -3623,6 +3750,228 @@ fn orders_create_tool() -> Tool {
     }
 }
 
+fn resolve_effective_llm_settings(
+    cfg_path: &std::path::Path,
+) -> (String, String, String, u64, Option<u64>, &'static str) {
+    if let Some(persisted) = isolinear_core::load_llm_config_from(cfg_path) {
+        return (
+            persisted.provider,
+            persisted.endpoint,
+            persisted.model,
+            persisted.timeout_secs,
+            persisted.num_ctx,
+            "config_file",
+        );
+    }
+    let provider = std::env::var("ISOLINEAR_LLM_PROVIDER")
+        .ok()
+        .and_then(|raw| isolinear_core::normalize_llm_provider(&raw).ok())
+        .unwrap_or_else(|| "ollama".to_string());
+    let endpoint = std::env::var("ISOLINEAR_LLM_URL")
+        .or_else(|_| std::env::var("OLLAMA_HOST"))
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| isolinear_core::default_endpoint_for_provider(&provider).to_string());
+    let model = std::env::var("ISOLINEAR_LLM_MODEL")
+        .or_else(|_| std::env::var("OLLAMA_MODEL"))
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| isolinear_core::default_model_for_provider(&provider).to_string());
+    let timeout_secs = std::env::var("ISOLINEAR_LLM_TIMEOUT_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map_or(180, |v| v.clamp(15, 900));
+    let num_ctx = std::env::var("ISOLINEAR_OLLAMA_NUM_CTX")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|v| v.clamp(4_096, 131_072));
+    (
+        provider,
+        endpoint,
+        model,
+        timeout_secs,
+        num_ctx,
+        "environment",
+    )
+}
+
+fn resolve_llm_api_key_value(cfg_path: &std::path::Path, provider: &str) -> Option<String> {
+    isolinear_core::load_provider_api_key(cfg_path, provider).or_else(|| {
+        std::env::var("ISOLINEAR_LLM_API_KEY")
+            .ok()
+            .filter(|k| !k.trim().is_empty())
+            .or_else(|| match provider {
+                "anthropic" => std::env::var("ANTHROPIC_API_KEY").ok(),
+                "gemini" => std::env::var("GEMINI_API_KEY")
+                    .or_else(|_| std::env::var("GOOGLE_API_KEY"))
+                    .ok(),
+                _ => std::env::var("OPENAI_API_KEY").ok(),
+            })
+            .filter(|k| !k.trim().is_empty())
+    })
+}
+
+fn resolve_llm_api_key_present(cfg_path: &std::path::Path, provider: &str) -> bool {
+    resolve_llm_api_key_value(cfg_path, provider).is_some()
+}
+
+fn extract_models_for_provider(provider: &str, val: &Value) -> Vec<String> {
+    let mut models: Vec<String> = match provider {
+        "ollama" => val
+            .get("models")
+            .and_then(Value::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|m| m.get("name").and_then(Value::as_str))
+                    .map(String::from)
+                    .collect()
+            }),
+        "openai" => val
+            .get("data")
+            .and_then(Value::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|m| m.get("id").and_then(Value::as_str))
+                    .map(String::from)
+                    .collect()
+            }),
+        "gemini" => val
+            .get("models")
+            .and_then(Value::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        let n = m.get("name").and_then(Value::as_str)?;
+                        Some(n.strip_prefix("models/").unwrap_or(n).to_string())
+                    })
+                    .collect()
+            }),
+        _ => Vec::new(),
+    };
+    models.sort();
+    models.dedup();
+    models
+}
+
+async fn probe_llm_models(
+    provider: &str,
+    endpoint: &str,
+    api_key: Option<&str>,
+) -> (bool, Vec<String>, Option<String>) {
+    let base = endpoint.trim_end_matches('/');
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(4))
+        .build()
+    else {
+        return (
+            false,
+            Vec::new(),
+            Some("Failed building HTTP client".to_string()),
+        );
+    };
+
+    if provider == "anthropic" {
+        return if api_key.is_some() {
+            (
+                true,
+                vec![
+                    "claude-sonnet-4-20250514".to_string(),
+                    "claude-opus-4-20250514".to_string(),
+                    "claude-haiku-4-5-20251001".to_string(),
+                ],
+                None,
+            )
+        } else {
+            (
+                false,
+                Vec::new(),
+                Some("Anthropic API key not configured".to_string()),
+            )
+        };
+    }
+
+    let url = match provider {
+        "ollama" => format!("{base}/api/tags"),
+        "openai" if base.ends_with("/v1") => format!("{base}/models"),
+        "openai" => format!("{base}/v1/models"),
+        "gemini" => {
+            let Some(key) = api_key else {
+                return (
+                    false,
+                    Vec::new(),
+                    Some("Gemini API key not configured".to_string()),
+                );
+            };
+            format!("{base}/v1beta/models?key={key}")
+        }
+        other => {
+            return (
+                false,
+                Vec::new(),
+                Some(format!("Unsupported provider '{other}'")),
+            );
+        }
+    };
+
+    let mut req = client.get(&url);
+    if provider == "openai" {
+        if let Some(key) = api_key {
+            req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"));
+        }
+    }
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+            Ok(val) => (true, extract_models_for_provider(provider, &val), None),
+            Err(e) => (false, Vec::new(), Some(e.to_string())),
+        },
+        Ok(resp) => (
+            false,
+            Vec::new(),
+            Some(format!(
+                "{provider} endpoint returned HTTP {}",
+                resp.status()
+            )),
+        ),
+        Err(e) => (false, Vec::new(), Some(e.to_string())),
+    }
+}
+
+fn llm_config_tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "llm_get_config".to_string(),
+            description: "Returns the active Ship's Computer neural engine configuration (provider, endpoint, model, timeout, num_ctx, source, and whether an API key is configured; never exposes secrets).".to_string(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        Tool {
+            name: "llm_set_config".to_string(),
+            description: "Updates and persists the active neural engine provider, endpoint URL, model, timeout, or Ollama num_ctx in ~/.config/isolinear/llm.json. Takes effect immediately on the next prompt with zero Quickshell restart. Set reset=true to revert to environment defaults.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "provider": { "type": "string", "enum": ["ollama", "openai", "anthropic", "gemini"] },
+                    "endpoint": { "type": "string", "description": "HTTP(S) base URL (e.g. 'http://192.168.1.50:11434')" },
+                    "model": { "type": "string", "description": "Model name (e.g. 'gemma4:26b', 'qwen2.5-coder:latest')" },
+                    "timeout_secs": { "type": "integer", "description": "Streaming timeout in seconds (15..=900)" },
+                    "num_ctx": { "type": "integer", "description": "Optional Ollama num_ctx context window (4096..=131072)" },
+                    "reset": { "type": "boolean", "description": "If true, removes custom llm.json and reverts to environment defaults" }
+                }
+            }),
+        },
+        Tool {
+            name: "llm_list_models".to_string(),
+            description: "Probes the configured (or specified) Ollama/OpenAI/Anthropic/Gemini endpoint and returns live connectivity status plus the list of available models.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "provider": { "type": "string", "enum": ["ollama", "openai", "anthropic", "gemini"] },
+                    "endpoint": { "type": "string", "description": "Optional endpoint URL override to probe" }
+                }
+            }),
+        },
+    ]
+}
+
 fn timeline_tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -3736,6 +4085,8 @@ fn tool_category(name: &str) -> &'static str {
         "input"
     } else if name.starts_with("orders_") {
         "standing_orders"
+    } else if name.starts_with("llm_") {
+        "llm"
     } else if name.starts_with("timeline") {
         "timeline"
     } else {

@@ -964,7 +964,7 @@ async fn fire_order_action(
                     "annotations": [{
                         "kind": "callout",
                         "x": 96,
-                        "y": 54,
+                        "y": 84,
                         "label": l,
                         "color": "#f5a623"
                     }]

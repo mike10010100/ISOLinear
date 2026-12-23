@@ -268,7 +268,8 @@ in
       };
 
       environment.systemPackages =
-        lib.optional cfg.programs.holodeck.enable cfg.programs.holodeck.package
+        [ pkgs.python3 ]
+        ++ lib.optional cfg.programs.holodeck.enable cfg.programs.holodeck.package
         ++ lib.optional cfg.services.sensor-array.enable cfg.services.sensor-array.package
         ++ lib.optional cfg.services.agent-bridge.enable cfg.services.agent-bridge.package
         ++ lib.optional (cfg.services.agent-bridge.enable && speechCfg.enable) speechCfg.package
