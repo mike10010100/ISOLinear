@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Upgraded `chip_search` with `include_remote` and `index_url`, and added `isolinear-agent chips [--query --kind --remote --install --verify --remove --json]`.
   - Added a clickable **`⬡ CHIPS`** header pill, `toggleChipDrawer` IPC handler, and inline **Live Isolinear Chip Gallery Drawer** inside the Quickshell Ambient HUD displaying kind badges, `INSTALLED` and `✓ VERIFIED` / `⚠ UNVERIFIED` Holodeck status badges, live filter search, community sync (`🌐 SYNC COMMUNITY`), and one-click `↓ INSTALL`, `▶ ACTIVATE`, `✓ VERIFY`, and `✕` remove buttons.
 
+### Fixed
+
+- **Standing Order `isolinear-agent` PATH Resolution (`modules/sensor-array/default.nix`)**: Added `agent-bridge` (`isolinear-agent`) to `systemd.user.services.sensor-array.path` so background Standing Orders invoking `triage_prompt` and `speak` actions resolve `isolinear-agent` reliably under systemd user sessions.
+
 ## [1.9.0] - 2026-12-23
 
 ### Added
