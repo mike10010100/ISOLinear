@@ -45,6 +45,14 @@ ShellRoot {
     property string llmDraftApiKey: ""
     property bool llmDraftDirty: false
 
+    // Live Community & Local Isolinear Chip Gallery State (v1.10.0)
+    property bool chipDrawerOpen: false
+    property bool chipGalleryLoading: false
+    property bool chipActionBusy: false
+    property string chipGalleryQuery: ""
+    property string chipGalleryStatus: ""
+    property var chipGalleryItems: []
+
     // Telemetry state
     property string telNetState: "nominal"
     property string telNetIp: "127.0.0.1"
@@ -345,14 +353,25 @@ ShellRoot {
         function hide(): void {
             root.hudOpen = false;
             root.llmDrawerOpen = false;
+            root.chipDrawerOpen = false;
         }
 
         function toggleLlmDrawer(): void {
             root.hudOpen = true;
+            root.chipDrawerOpen = false;
             root.llmDrawerOpen = !root.llmDrawerOpen;
             if (root.llmDrawerOpen) {
                 root.syncLlmDraftFromActive();
                 root.refreshLlmStatus();
+            }
+        }
+
+        function toggleChipDrawer(): void {
+            root.hudOpen = true;
+            root.llmDrawerOpen = false;
+            root.chipDrawerOpen = !root.chipDrawerOpen;
+            if (root.chipDrawerOpen) {
+                root.refreshChipGallery(false);
             }
         }
 
@@ -916,6 +935,98 @@ ShellRoot {
         }
         onExited: {
             root.llmProbing = false;
+        }
+    }
+
+    function refreshChipGallery(syncRemote: bool): void {
+        root.chipGalleryLoading = true;
+        root.chipGalleryStatus = syncRemote ? "Syncing community chips/index.json..." : "Scanning local & cached chips...";
+        var cmd = ["isolinear-agent", "chips", "--json"];
+        if (syncRemote) {
+            cmd.push("--remote");
+        }
+        if (root.chipGalleryQuery && root.chipGalleryQuery.trim().length > 0) {
+            cmd.push("--query");
+            cmd.push(root.chipGalleryQuery.trim());
+        }
+        chipGalleryProc.command = cmd;
+        chipGalleryProc.running = false;
+        chipGalleryProc.running = true;
+    }
+
+    function runChipAction(actionFlag: string, targetValue: string, label: string): void {
+        if (!targetValue || targetValue.length === 0 || root.chipActionBusy) return;
+        root.chipActionBusy = true;
+        root.chipGalleryStatus = label + " `" + targetValue + "`...";
+        chipActionProc.command = ["isolinear-agent", "chips", actionFlag, targetValue, "--json"];
+        chipActionProc.running = false;
+        chipActionProc.running = true;
+    }
+
+    function chipKindColor(k: string): string {
+        if (k === "mcp_tool") return "#3fb950";
+        if (k === "qml_panel") return "#00e5ff";
+        if (k === "screensaver") return "#a371f7";
+        if (k === "theme") return "#f5a623";
+        if (k === "adaptive_module") return "#ff7b72";
+        return "#8b949e";
+    }
+
+    Process {
+        id: chipGalleryProc
+        command: ["isolinear-agent", "chips", "--json"]
+        running: false
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var data = JSON.parse(this.text);
+                    root.chipGalleryItems = data.gallery || [];
+                    var count = root.chipGalleryItems.length;
+                    if (data.remote_synced) {
+                        root.chipGalleryStatus = "Synced " + count + " chip(s) from community gallery";
+                    } else if (data.remote_error) {
+                        root.chipGalleryStatus = count + " local/cached chip(s) (offline: " + data.remote_error + ")";
+                    } else {
+                        root.chipGalleryStatus = count + " Isolinear Chip(s) available";
+                    }
+                } catch (e) {
+                    root.chipGalleryStatus = "Failed parsing chip gallery response";
+                }
+                root.chipGalleryLoading = false;
+            }
+        }
+        onExited: {
+            root.chipGalleryLoading = false;
+        }
+    }
+
+    Process {
+        id: chipActionProc
+        command: ["isolinear-agent", "chips", "--json"]
+        running: false
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var res = JSON.parse(this.text);
+                    if (res && res.ok) {
+                        root.chipGalleryStatus = "✓ " + String(res.action || "action").toUpperCase() + " succeeded: " + String(res.target || "");
+                    } else if (res && res.result && res.result.reason) {
+                        root.chipGalleryStatus = "⚠ " + String(res.result.reason);
+                    } else {
+                        root.chipGalleryStatus = "Action finished for " + String(res.target || "chip");
+                    }
+                } catch (e) {
+                    root.chipGalleryStatus = "Chip action completed";
+                }
+            }
+        }
+        onExited: {
+            root.chipActionBusy = false;
+            root.refreshChipGallery(false);
+            themeProc.running = false;
+            themeProc.running = true;
         }
     }
 
@@ -2552,6 +2663,10 @@ ShellRoot {
                     root.llmDrawerOpen = false;
                     return;
                 }
+                if (root.chipDrawerOpen) {
+                    root.chipDrawerOpen = false;
+                    return;
+                }
                 root.stopSpeech();
                 root.hudOpen = false;
             }
@@ -2561,7 +2676,7 @@ ShellRoot {
                 anchors.fill: parent
                 onClicked: (mouse) => {
                     mouse.accepted = true;
-                    if (!root.llmDrawerOpen) {
+                    if (!root.llmDrawerOpen && !root.chipDrawerOpen) {
                         inputField.forceActiveFocus();
                     }
                 }
@@ -2637,10 +2752,44 @@ ShellRoot {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
+                                root.chipDrawerOpen = false;
                                 root.llmDrawerOpen = !root.llmDrawerOpen;
                                 if (root.llmDrawerOpen) {
                                     root.syncLlmDraftFromActive();
                                     root.refreshLlmStatus();
+                                }
+                            }
+                        }
+                    }
+
+                    // Live Isolinear Chip Gallery Pill (v1.10.0)
+                    Rectangle {
+                        height: 22
+                        implicitWidth: chipsPillLbl.implicitWidth + 14
+                        Layout.preferredWidth: implicitWidth
+                        radius: 4
+                        color: root.chipDrawerOpen ? "#1a2438" : "#12151f"
+                        border.color: root.chipDrawerOpen ? root.themeAccent : "#2a334a"
+
+                        Text {
+                            id: chipsPillLbl
+                            anchors.centerIn: parent
+                            text: "⬡ CHIPS"
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 9
+                            font.bold: true
+                            color: root.chipDrawerOpen ? root.themeAccent : "#c9d1d9"
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                root.llmDrawerOpen = false;
+                                root.chipDrawerOpen = !root.chipDrawerOpen;
+                                if (root.chipDrawerOpen) {
+                                    root.refreshChipGallery(false);
                                 }
                             }
                         }
@@ -3070,9 +3219,323 @@ ShellRoot {
                     }
                 }
 
-                // --- 1c. First-Boot Onboarding Banner when LLM Offline (v1.8.0) ---
+                // --- 1c. Inline Live Isolinear Chip Gallery Drawer (v1.10.0) ---
                 Rectangle {
-                    visible: root.llmCheckedOnce && !root.llmOnline && !root.llmDrawerOpen
+                    visible: root.chipDrawerOpen
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(340, chipGalleryCol.implicitHeight + 24)
+                    radius: 8
+                    color: "#0e121c"
+                    border.color: root.themeAccent
+                    border.width: 1
+                    clip: true
+
+                    ColumnLayout {
+                        id: chipGalleryCol
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 8
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Text {
+                                text: "ISOLINEAR CHIPS // LIVE CAPABILITY GALLERY"
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 10
+                                font.bold: true
+                                color: root.themeAccent
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Text {
+                                visible: root.chipGalleryStatus.length > 0
+                                text: root.chipGalleryStatus
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 9
+                                color: "#8b949e"
+                                elide: Text.ElideRight
+                                Layout.maximumWidth: 360
+                            }
+                        }
+
+                        // Filter & Sync Controls Row
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            TextField {
+                                id: chipSearchInput
+                                Layout.fillWidth: true
+                                text: root.chipGalleryQuery
+                                onTextEdited: root.chipGalleryQuery = text
+                                onAccepted: root.refreshChipGallery(false)
+                                placeholderText: "Filter chips (e.g. warp, disk, console, mcp_tool)..."
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 10
+                                color: "#e6edf3"
+                                placeholderTextColor: "#525c6b"
+                                background: Rectangle {
+                                    radius: 4
+                                    color: "#080a10"
+                                    border.color: chipSearchInput.activeFocus ? root.themeAccent : "#1c2132"
+                                }
+                            }
+
+                            Rectangle {
+                                height: 26
+                                implicitWidth: chipRefreshLbl.implicitWidth + 14
+                                radius: 4
+                                color: "#121a28"
+                                border.color: "#1c2132"
+                                Text {
+                                    id: chipRefreshLbl
+                                    anchors.centerIn: parent
+                                    text: root.chipGalleryLoading ? "..." : "↻ LOCAL"
+                                    font.family: "JetBrains Mono"
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                    color: "#c9d1d9"
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    enabled: !root.chipGalleryLoading
+                                    onClicked: root.refreshChipGallery(false)
+                                }
+                            }
+
+                            Rectangle {
+                                height: 26
+                                implicitWidth: chipSyncLbl.implicitWidth + 14
+                                radius: 4
+                                color: "#10242e"
+                                border.color: root.themeAccent
+                                Text {
+                                    id: chipSyncLbl
+                                    anchors.centerIn: parent
+                                    text: "🌐 SYNC COMMUNITY"
+                                    font.family: "JetBrains Mono"
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                    color: root.themeAccent
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    enabled: !root.chipGalleryLoading
+                                    onClicked: root.refreshChipGallery(true)
+                                }
+                            }
+                        }
+
+                        // Scrollable Gallery Cards
+                        ListView {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 245
+                            clip: true
+                            spacing: 6
+                            model: root.chipGalleryItems
+                            delegate: Rectangle {
+                                id: chipCard
+                                required property var modelData
+                                width: ListView.view.width
+                                implicitHeight: chipCardRow.implicitHeight + 16
+                                radius: 6
+                                color: "#121726"
+                                border.color: chipCard.modelData.installed ? "#234a34" : "#1f273c"
+
+                                RowLayout {
+                                    id: chipCardRow
+                                    anchors.fill: parent
+                                    anchors.margins: 8
+                                    spacing: 10
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 3
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            Text {
+                                                text: String(chipCard.modelData.name || chipCard.modelData.id)
+                                                font.family: "JetBrains Mono"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                                color: "#e6edf3"
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Text {
+                                                text: "v" + String(chipCard.modelData.version || "1.0.0")
+                                                font.family: "JetBrains Mono"
+                                                font.pixelSize: 9
+                                                color: "#8b949e"
+                                            }
+
+                                            Rectangle {
+                                                height: 16
+                                                implicitWidth: kindTagTxt.implicitWidth + 10
+                                                radius: 3
+                                                color: "#0b0e17"
+                                                border.color: root.chipKindColor(String(chipCard.modelData.kind || ""))
+                                                Text {
+                                                    id: kindTagTxt
+                                                    anchors.centerIn: parent
+                                                    text: String(chipCard.modelData.kind || "chip").toUpperCase()
+                                                    font.family: "JetBrains Mono"
+                                                    font.pixelSize: 8
+                                                    font.bold: true
+                                                    color: root.chipKindColor(String(chipCard.modelData.kind || ""))
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                visible: Boolean(chipCard.modelData.installed)
+                                                height: 16
+                                                implicitWidth: instTagTxt.implicitWidth + 10
+                                                radius: 3
+                                                color: "#11291b"
+                                                border.color: "#2ea043"
+                                                Text {
+                                                    id: instTagTxt
+                                                    anchors.centerIn: parent
+                                                    text: "INSTALLED"
+                                                    font.family: "JetBrains Mono"
+                                                    font.pixelSize: 8
+                                                    font.bold: true
+                                                    color: "#3fb950"
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                visible: String(chipCard.modelData.kind || "") === "mcp_tool"
+                                                height: 16
+                                                implicitWidth: verTagTxt.implicitWidth + 10
+                                                radius: 3
+                                                color: chipCard.modelData.runtime_verified ? "#0e291d" : "#2b1d0c"
+                                                border.color: chipCard.modelData.runtime_verified ? "#3fb950" : "#f5a623"
+                                                Text {
+                                                    id: verTagTxt
+                                                    anchors.centerIn: parent
+                                                    text: chipCard.modelData.runtime_verified ? "✓ VERIFIED" : "⚠ UNVERIFIED"
+                                                    font.family: "JetBrains Mono"
+                                                    font.pixelSize: 8
+                                                    font.bold: true
+                                                    color: chipCard.modelData.runtime_verified ? "#3fb950" : "#f5a623"
+                                                }
+                                            }
+
+                                            Item { Layout.fillWidth: true }
+                                        }
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: String(chipCard.modelData.description || "")
+                                            font.family: "Inter"
+                                            font.pixelSize: 10
+                                            color: "#9aa5b1"
+                                            wrapMode: Text.WordWrap
+                                            maximumLineCount: 2
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    // One-click Action Controls
+                                    RowLayout {
+                                        spacing: 5
+
+                                        // Install or Activate button
+                                        Rectangle {
+                                            visible: !chipCard.modelData.installed
+                                                || String(chipCard.modelData.kind || "") === "qml_panel"
+                                                || String(chipCard.modelData.kind || "") === "screensaver"
+                                                || String(chipCard.modelData.kind || "") === "theme"
+                                            height: 24
+                                            implicitWidth: instBtnTxt.implicitWidth + 14
+                                            radius: 4
+                                            color: chipCard.modelData.installed ? "#132436" : "#112a1c"
+                                            border.color: chipCard.modelData.installed ? root.themeAccent : "#3fb950"
+                                            Text {
+                                                id: instBtnTxt
+                                                anchors.centerIn: parent
+                                                text: chipCard.modelData.installed ? "▶ ACTIVATE" : "↓ INSTALL"
+                                                font.family: "JetBrains Mono"
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                                color: chipCard.modelData.installed ? root.themeAccent : "#3fb950"
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                enabled: !root.chipActionBusy
+                                                onClicked: root.runChipAction("--install", String(chipCard.modelData.source || chipCard.modelData.id), chipCard.modelData.installed ? "Activating" : "Installing")
+                                            }
+                                        }
+
+                                        // Holodeck Verify button for installed mcp_tool chips
+                                        Rectangle {
+                                            visible: Boolean(chipCard.modelData.installed) && String(chipCard.modelData.kind || "") === "mcp_tool"
+                                            height: 24
+                                            implicitWidth: verBtnTxt.implicitWidth + 14
+                                            radius: 4
+                                            color: "#1b2814"
+                                            border.color: "#3fb950"
+                                            Text {
+                                                id: verBtnTxt
+                                                anchors.centerIn: parent
+                                                text: chipCard.modelData.runtime_verified ? "↻ RE-VERIFY" : "✓ VERIFY"
+                                                font.family: "JetBrains Mono"
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                                color: "#3fb950"
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                enabled: !root.chipActionBusy
+                                                onClicked: root.runChipAction("--verify", String(chipCard.modelData.id), "Verifying in Holodeck")
+                                            }
+                                        }
+
+                                        // Remove button for installed chips
+                                        Rectangle {
+                                            visible: Boolean(chipCard.modelData.installed)
+                                            height: 24
+                                            implicitWidth: rmBtnTxt.implicitWidth + 12
+                                            radius: 4
+                                            color: "#2a1216"
+                                            border.color: "#ff7b72"
+                                            Text {
+                                                id: rmBtnTxt
+                                                anchors.centerIn: parent
+                                                text: "✕"
+                                                font.family: "JetBrains Mono"
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                                color: "#ff7b72"
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                enabled: !root.chipActionBusy
+                                                onClicked: root.runChipAction("--remove", String(chipCard.modelData.id), "Removing")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // --- 1d. First-Boot Onboarding Banner when LLM Offline (v1.8.0) ---
+                Rectangle {
+                    visible: root.llmCheckedOnce && !root.llmOnline && !root.llmDrawerOpen && !root.chipDrawerOpen
                     Layout.fillWidth: true
                     implicitHeight: 40
                     radius: 6

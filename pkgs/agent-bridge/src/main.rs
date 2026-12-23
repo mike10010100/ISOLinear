@@ -319,6 +319,36 @@ enum Commands {
     },
     /// Displays live ambient OS context (recent Downloads + recent Universal Memory failures).
     Context,
+    /// Searches, syncs, installs, verifies, or removes Isolinear Chips for the HUD Gallery & CLI.
+    Chips {
+        /// Optional keyword search query.
+        #[arg(long)]
+        query: Option<String>,
+
+        /// Optional kind filter (`qml_panel`, `screensaver`, `theme`, `adaptive_module`, `mcp_tool`, `bundle`).
+        #[arg(long)]
+        kind: Option<String>,
+
+        /// Fetch the live community `chips/index.json` registry (with cached offline fallback).
+        #[arg(long)]
+        remote: bool,
+
+        /// Install (and activate if QML/screensaver/theme) a chip by id, path, or `github:owner/repo#id`.
+        #[arg(long)]
+        install: Option<String>,
+
+        /// Run the deterministic Bubblewrap Holodeck verifier on an installed `mcp_tool` chip.
+        #[arg(long)]
+        verify: Option<String>,
+
+        /// Remove an installed Isolinear Chip by slug identifier.
+        #[arg(long)]
+        remove: Option<String>,
+
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn safe_println(s: &str) {
@@ -896,8 +926,178 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
+        Commands::Chips {
+            query,
+            kind,
+            remote,
+            install,
+            verify,
+            remove,
+            json,
+        } => {
+            handle_chips_command(
+                &mcp,
+                query.as_deref(),
+                kind.as_deref(),
+                remote,
+                install.as_deref(),
+                verify.as_deref(),
+                remove.as_deref(),
+                json,
+            )
+            .await?;
+        }
     }
 
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+async fn handle_chips_command(
+    mcp: &McpClient,
+    query: Option<&str>,
+    kind: Option<&str>,
+    sync_remote: bool,
+    install: Option<&str>,
+    verify: Option<&str>,
+    remove: Option<&str>,
+    json_out: bool,
+) -> Result<()> {
+    if let Some(target) = install {
+        let out = mcp
+            .call_tool(
+                "chip_install",
+                serde_json::json!({ "target": target, "activate": true }),
+            )
+            .await?;
+        if json_out {
+            safe_println(&serde_json::to_string(&serde_json::json!({
+                "ok": !out.get("isError").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                "action": "install",
+                "target": target,
+                "result": out,
+            }))?);
+        } else {
+            safe_println(&serde_json::to_string_pretty(&out)?);
+        }
+        return Ok(());
+    }
+
+    if let Some(chip_id) = verify {
+        let out = mcp
+            .call_tool("chip_verify", serde_json::json!({ "chip_id": chip_id }))
+            .await?;
+        if json_out {
+            let ok = out
+                .get("verified")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            safe_println(&serde_json::to_string(&serde_json::json!({
+                "ok": ok,
+                "action": "verify",
+                "target": chip_id,
+                "result": out,
+            }))?);
+        } else {
+            safe_println(&serde_json::to_string_pretty(&out)?);
+        }
+        return Ok(());
+    }
+
+    if let Some(chip_id) = remove {
+        let out = mcp
+            .call_tool("chip_remove", serde_json::json!({ "chip_id": chip_id }))
+            .await?;
+        if json_out {
+            safe_println(&serde_json::to_string(&serde_json::json!({
+                "ok": !out.get("isError").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                "action": "remove",
+                "target": chip_id,
+                "result": out,
+            }))?);
+        } else {
+            safe_println(&serde_json::to_string_pretty(&out)?);
+        }
+        return Ok(());
+    }
+
+    let search_out = if mcp.is_available() {
+        let mut args = serde_json::json!({ "include_remote": sync_remote });
+        if let Some(q) = query.filter(|s| !s.trim().is_empty()) {
+            args["query"] = serde_json::json!(q);
+        }
+        if let Some(k) = kind.filter(|s| !s.trim().is_empty()) {
+            args["kind"] = serde_json::json!(k);
+        }
+        mcp.call_tool("chip_search", args).await.ok()
+    } else {
+        None
+    };
+
+    let payload = search_out.unwrap_or_else(|| {
+        let mgr = isolinear_core::ChipManager::new();
+        let parsed_kind = kind.and_then(|k| isolinear_core::ChipKind::parse(k).ok());
+        let chips = mgr.search_chips(query, parsed_kind);
+        let cached = isolinear_core::load_cached_chip_index(
+            &isolinear_core::default_chip_index_cache_path(),
+        );
+        let gallery =
+            isolinear_core::merge_chip_gallery(&chips, cached.as_ref(), query, parsed_kind);
+        serde_json::json!({
+            "count": chips.len(),
+            "gallery_count": gallery.len(),
+            "install_dir": mgr.install_dir().to_string_lossy(),
+            "chips": chips,
+            "gallery": gallery,
+            "remote_synced": false,
+            "remote_error": if sync_remote { Some("sensor-array daemon offline") } else { None },
+        })
+    });
+
+    if json_out {
+        safe_println(&serde_json::to_string(&payload)?);
+    } else if let Some(entries) = payload.get("gallery").and_then(serde_json::Value::as_array) {
+        if entries.is_empty() {
+            safe_println("No Isolinear Chips found.");
+        } else {
+            for e in entries {
+                let id = e
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("?");
+                let ver = e
+                    .get("version")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("0.0.0");
+                let kind_s = e
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("unknown");
+                let inst = e
+                    .get("installed")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let verified = e
+                    .get("runtime_verified")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let desc = e
+                    .get("description")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let status = if inst && verified {
+                    "installed, holodeck-verified"
+                } else if inst {
+                    "installed"
+                } else {
+                    "available"
+                };
+                safe_println(&format!("- {id} v{ver} [{kind_s}] ({status}) — {desc}"));
+            }
+        }
+    } else {
+        safe_println(&serde_json::to_string_pretty(&payload)?);
+    }
     Ok(())
 }
 
