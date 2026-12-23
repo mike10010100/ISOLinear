@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.0] - 2026-12-23
+
+### Added
+
+- **Proactive Self-Healing Standing Orders (`pkgs/sensor-array/src/orders.rs`, `pkgs/sensor-array/src/tools/mod.rs`, `pkgs/agent-bridge/src/planner.rs`)**:
+  - Added `OrderAction::TriagePrompt` (`title`, `prompt`, bounded `max_turns` clamped to `1..=6`, default `4`) to durable Standing Orders.
+  - When a Standing Order condition fires outside its cooldown window, `sensor-array` dispatches a desktop notification and spawns a bounded, non-blocking read-only `isolinear-agent run` diagnosis with an explicit safety policy instructing the Ship's Computer to investigate via read-only sensors and stage a reversible operator Approval Card via `propose_action_card` — never mutating host state or restarting units without operator consent.
+- **Live Community Isolinear Chip Gallery (`pkgs/isolinear-core/src/chips.rs`, `pkgs/sensor-array/src/tools/mod.rs`, `pkgs/agent-bridge/src/main.rs`, `home/modules/desktop/hud/shell.qml`)**:
+  - Added `ChipGalleryEntry`, `DEFAULT_COMMUNITY_CHIP_INDEX_URL`, atomic index caching (`$XDG_CACHE_HOME/isolinear/chip-index.json`), and `merge_chip_gallery()` unifying installed chips, local registries (`/etc/isolinear/chips`), and live community `chips/index.json` entries with graceful offline fallback.
+  - Upgraded `chip_search` with `include_remote` and `index_url`, and added `isolinear-agent chips [--query --kind --remote --install --verify --remove --json]`.
+  - Added a clickable **`⬡ CHIPS`** header pill, `toggleChipDrawer` IPC handler, and inline **Live Isolinear Chip Gallery Drawer** inside the Quickshell Ambient HUD displaying kind badges, `INSTALLED` and `✓ VERIFIED` / `⚠ UNVERIFIED` Holodeck status badges, live filter search, community sync (`🌐 SYNC COMMUNITY`), and one-click `↓ INSTALL`, `▶ ACTIVATE`, `✓ VERIFY`, and `✕` remove buttons.
+
+### Fixed
+
+- **Standing Order `isolinear-agent` PATH Resolution (`modules/sensor-array/default.nix`)**: Added `agent-bridge` (`isolinear-agent`) to `systemd.user.services.sensor-array.path` so background Standing Orders invoking `triage_prompt` and `speak` actions resolve `isolinear-agent` reliably under systemd user sessions.
+
 ## [1.9.0] - 2026-12-23
 
 ### Added

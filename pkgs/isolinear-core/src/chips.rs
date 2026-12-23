@@ -25,6 +25,10 @@ pub const MCP_TOOL_DESCRIPTOR_FILE: &str = "tool.json";
 /// Filename of the cryptographic verifier mark stamped by `sensor-array`'s Holodeck verifier.
 pub const VERIFIER_MARK_FILE: &str = "verifier_mark.json";
 
+/// Default official community chip registry JSON index URL (`chips/index.json`).
+pub const DEFAULT_COMMUNITY_CHIP_INDEX_URL: &str =
+    "https://raw.githubusercontent.com/mike10010100/ISOLinear/main/chips/index.json";
+
 /// Built-in MCP tool prefixes that dynamic `mcp_tool` chips are forbidden from shadowing.
 pub const RESERVED_MCP_TOOL_PREFIXES: &[&str] = &[
     "systemd_",
@@ -355,6 +359,150 @@ pub struct ChipRegistryIndex {
     pub registry: String,
     /// Available chips in this registry.
     pub chips: Vec<ChipIndexEntry>,
+}
+
+/// Unified gallery entry merging local installed chips, local registries, and remote community indexes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChipGalleryEntry {
+    /// Unique chip slug identifier.
+    pub id: String,
+    /// Human-readable display title.
+    pub name: String,
+    /// Semantic version string.
+    pub version: String,
+    /// Chip payload category.
+    pub kind: ChipKind,
+    /// Concise summary of what this chip provides.
+    pub description: String,
+    /// Author name or handle.
+    pub author: String,
+    /// Searchable tags.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Whether this chip is currently installed in the local chip library.
+    pub installed: bool,
+    /// Whether SHA-256 content integrity verified cleanly.
+    pub integrity_verified: bool,
+    /// True when an installed `mcp_tool` chip carries a valid Holodeck `VerifierMark`.
+    pub runtime_verified: bool,
+    /// Optional content-addressed SHA-256 digest (`sha256:<64-hex>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrity: Option<String>,
+    /// Registered dynamic MCP tool name (for `mcp_tool` chips).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    /// Install target (local slug, directory path, or remote `github:owner/repo#id` ref).
+    pub source: String,
+    /// Discovery origin (`"installed"`, `"local_registry"`, or `"community_index"`).
+    pub origin: String,
+}
+
+/// Returns the default XDG cache path for the community chip registry index (`chip-index.json`).
+#[must_use]
+pub fn default_chip_index_cache_path() -> PathBuf {
+    if let Ok(explicit) = std::env::var("ISOLINEAR_CHIP_INDEX_CACHE") {
+        if !explicit.trim().is_empty() {
+            return PathBuf::from(explicit);
+        }
+    }
+    std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty() && v != "/homeless-shelter")
+                .map(|h| PathBuf::from(h).join(".cache"))
+        })
+        .unwrap_or_else(std::env::temp_dir)
+        .join("isolinear/chip-index.json")
+}
+
+/// Loads a previously cached community [`ChipRegistryIndex`] from disk, returning `None` if absent or malformed.
+#[must_use]
+pub fn load_cached_chip_index(cache_path: &Path) -> Option<ChipRegistryIndex> {
+    let text = std::fs::read_to_string(cache_path).ok()?;
+    serde_json::from_str::<ChipRegistryIndex>(&text).ok()
+}
+
+/// Persists a fetched community [`ChipRegistryIndex`] atomically to `cache_path`.
+pub fn save_cached_chip_index(cache_path: &Path, index: &ChipRegistryIndex) -> Result<()> {
+    if let Some(parent) = cache_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let body = serde_json::to_string_pretty(index).map_err(|e| {
+        IsolinearError::InvalidConfig(format!("Failed serializing chip index: {e}"))
+    })?;
+    let tmp = cache_path.with_extension("json.tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, cache_path)?;
+    Ok(())
+}
+
+/// Merges local installed/registry [`ChipRecord`]s with an optional remote [`ChipRegistryIndex`].
+///
+/// Produces a deduplicated, sorted list of [`ChipGalleryEntry`] items for the HUD and CLI.
+#[must_use]
+pub fn merge_chip_gallery(
+    local_records: &[ChipRecord],
+    remote_index: Option<&ChipRegistryIndex>,
+    query: Option<&str>,
+    kind_filter: Option<ChipKind>,
+) -> Vec<ChipGalleryEntry> {
+    let mut by_id: std::collections::BTreeMap<String, ChipGalleryEntry> =
+        std::collections::BTreeMap::new();
+
+    for rec in local_records {
+        by_id.insert(
+            rec.manifest.id.clone(),
+            ChipGalleryEntry {
+                id: rec.manifest.id.clone(),
+                name: rec.manifest.name.clone(),
+                version: rec.manifest.version.clone(),
+                kind: rec.manifest.kind,
+                description: rec.manifest.description.clone(),
+                author: rec.manifest.author.clone(),
+                tags: rec.manifest.tags.clone(),
+                installed: rec.installed,
+                integrity_verified: rec.integrity_verified,
+                runtime_verified: rec.runtime_verified,
+                integrity: Some(rec.computed_integrity.clone()),
+                tool_name: rec.mcp_tool.as_ref().map(|d| d.tool_name.clone()),
+                source: rec.manifest.id.clone(),
+                origin: if rec.installed {
+                    "installed".to_string()
+                } else {
+                    "local_registry".to_string()
+                },
+            },
+        );
+    }
+
+    if let Some(idx) = remote_index {
+        for entry in filter_registry_index(idx, query, kind_filter) {
+            by_id
+                .entry(entry.id.clone())
+                .or_insert_with(|| ChipGalleryEntry {
+                    id: entry.id,
+                    name: entry.name,
+                    version: entry.version,
+                    kind: entry.kind,
+                    description: entry.description,
+                    author: entry.author,
+                    tags: entry.tags,
+                    installed: false,
+                    integrity_verified: entry.integrity.is_some(),
+                    runtime_verified: false,
+                    integrity: entry.integrity,
+                    tool_name: None,
+                    source: entry.source,
+                    origin: "community_index".to_string(),
+                });
+        }
+    }
+
+    let mut out: Vec<ChipGalleryEntry> = by_id.into_values().collect();
+    out.sort_by(|a, b| b.installed.cmp(&a.installed).then_with(|| a.id.cmp(&b.id)));
+    out
 }
 
 /// Parses and validates a remote Git/GitHub/flake chip reference.
@@ -2467,6 +2615,82 @@ mod tests {
         // Removal cleans up cleanly
         assert!(mgr.remove_installed_chip("echo-probe")?);
         assert!(!mgr.remove_installed_chip("echo-probe")?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_chip_gallery_merge_and_index_cache_roundtrip(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let cache_path = tmp.path().join("chip-index.json");
+        let idx = ChipRegistryIndex {
+            schema_version: 1,
+            registry: "test-community".to_string(),
+            chips: vec![
+                ChipIndexEntry {
+                    id: "remote-only-chip".to_string(),
+                    name: "Remote Telemetry".to_string(),
+                    version: "1.2.0".to_string(),
+                    kind: ChipKind::QmlPanel,
+                    description: "Community dashboard".to_string(),
+                    author: "starfleet".to_string(),
+                    tags: vec!["telemetry".to_string()],
+                    source: "github:example/chips#remote-only-chip".to_string(),
+                    integrity: Some(
+                        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                            .to_string(),
+                    ),
+                },
+                ChipIndexEntry {
+                    id: "local-installed".to_string(),
+                    name: "Older Remote Copy".to_string(),
+                    version: "1.0.0".to_string(),
+                    kind: ChipKind::QmlPanel,
+                    description: "Should be shadowed by installed local copy".to_string(),
+                    author: "starfleet".to_string(),
+                    tags: vec!["telemetry".to_string()],
+                    source: "github:example/chips#local-installed".to_string(),
+                    integrity: None,
+                },
+            ],
+        };
+        save_cached_chip_index(&cache_path, &idx)?;
+        let loaded = load_cached_chip_index(&cache_path).ok_or("Missing cached index")?;
+        assert_eq!(loaded, idx);
+
+        let local = vec![ChipRecord {
+            manifest: ChipManifest {
+                id: "local-installed".to_string(),
+                name: "Installed Local Copy".to_string(),
+                version: "2.0.0".to_string(),
+                kind: ChipKind::QmlPanel,
+                description: "Installed locally".to_string(),
+                author: "iso".to_string(),
+                tags: vec!["telemetry".to_string()],
+                entrypoint: "panel.qml".to_string(),
+                nixpkgs_packages: Vec::new(),
+                integrity: None,
+            },
+            chip_dir: "/tmp/local".to_string(),
+            entrypoint_path: "/tmp/local/panel.qml".to_string(),
+            installed: true,
+            computed_integrity: "sha256:abcdef".to_string(),
+            integrity_verified: true,
+            mcp_tool: None,
+            verifier_mark: None,
+            runtime_verified: false,
+        }];
+
+        let merged = merge_chip_gallery(&local, Some(&loaded), Some("telemetry"), None);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].id, "local-installed");
+        assert!(merged[0].installed);
+        assert_eq!(merged[0].origin, "installed");
+        assert_eq!(merged[0].version, "2.0.0");
+        assert_eq!(merged[1].id, "remote-only-chip");
+        assert!(!merged[1].installed);
+        assert_eq!(merged[1].origin, "community_index");
+        assert_eq!(merged[1].source, "github:example/chips#remote-only-chip");
         Ok(())
     }
 }

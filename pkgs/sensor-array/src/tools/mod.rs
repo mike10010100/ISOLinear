@@ -191,7 +191,7 @@ impl ToolRegistry {
             "os_validate_adaptive_module" => {
                 self.handle_os_validate_adaptive_module(args.clone()).await
             }
-            "chip_search" => self.handle_chip_search(&args),
+            "chip_search" => self.handle_chip_search(&args).await,
             "chip_create" => self.handle_chip_create(&args),
             "chip_install" => self.handle_chip_install(args.clone()).await,
             "chip_verify" => self.handle_chip_verify(args.clone()).await,
@@ -1340,7 +1340,7 @@ impl ToolRegistry {
         ))
     }
 
-    fn handle_chip_search(&self, args: &Value) -> Result<CallToolResult> {
+    async fn handle_chip_search(&self, args: &Value) -> Result<CallToolResult> {
         let _ = self;
         let mgr = Self::build_chip_manager(args)?;
         let query = args.get("query").and_then(Value::as_str);
@@ -1351,11 +1351,59 @@ impl ToolRegistry {
             ),
             _ => None,
         };
+        let include_remote = args
+            .get("include_remote")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let explicit_index_url = args
+            .get("index_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
         let chips = mgr.search_chips(query, kind);
+        let cache_path = isolinear_core::default_chip_index_cache_path();
+
+        let (remote_index, remote_synced, remote_source, remote_error) =
+            if include_remote || explicit_index_url.is_some() {
+                let target_url = explicit_index_url.map_or_else(
+                    || {
+                        std::env::var("ISOLINEAR_CHIP_INDEX_URL")
+                            .ok()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| {
+                                isolinear_core::DEFAULT_COMMUNITY_CHIP_INDEX_URL.to_string()
+                            })
+                    },
+                    String::from,
+                );
+                match fetch_chip_registry_index(&target_url).await {
+                    Ok(idx) => {
+                        let _ = isolinear_core::save_cached_chip_index(&cache_path, &idx);
+                        (Some(idx), true, Some(target_url), None)
+                    }
+                    Err(err) => {
+                        let cached = isolinear_core::load_cached_chip_index(&cache_path);
+                        (cached, false, Some(target_url), Some(err))
+                    }
+                }
+            } else {
+                let cached = isolinear_core::load_cached_chip_index(&cache_path);
+                (cached, false, None, None)
+            };
+
+        let gallery =
+            isolinear_core::merge_chip_gallery(&chips, remote_index.as_ref(), query, kind);
+
         let res = json!({
             "count": chips.len(),
+            "gallery_count": gallery.len(),
             "install_dir": mgr.install_dir().to_string_lossy(),
             "chips": chips,
+            "gallery": gallery,
+            "remote_synced": remote_synced,
+            "remote_source": remote_source,
+            "remote_error": remote_error,
         });
         Ok(CallToolResult::success(serde_json::to_string_pretty(&res)?))
     }
@@ -3579,6 +3627,14 @@ fn chip_tools() -> Vec<Tool> {
                     "registry_dir": {
                         "type": "string",
                         "description": "Optional validated local registry directory to include in search"
+                    },
+                    "include_remote": {
+                        "type": "boolean",
+                        "description": "When true, fetches the live community chips/index.json (cached locally with graceful offline fallback)"
+                    },
+                    "index_url": {
+                        "type": "string",
+                        "description": "Optional explicit HTTPS or file:// URL for a community chips/index.json registry"
                     }
                 }
             }),
@@ -3911,13 +3967,16 @@ fn orders_create_tool() -> Tool {
                     "type": "object",
                     "required": ["kind"],
                     "properties": {
-                        "kind": { "type": "string", "enum": ["notify", "canvas_annotate", "speak", "record_alert"] },
+                        "kind": { "type": "string", "enum": ["notify", "canvas_annotate", "speak", "record_alert", "triage_prompt"] },
                         "summary": { "type": "string", "description": "Headline for notify / canvas_annotate (supports {order_name}, {order_id}, {observation})" },
                         "body": { "type": "string", "description": "Body text for notify (supports {order_name}, {order_id}, {observation})" },
                         "urgency": { "type": "string", "enum": ["low", "normal", "critical"] },
                         "label": { "type": "string", "description": "Callout label for canvas_annotate" },
                         "ttl_secs": { "type": "integer", "description": "Display TTL for canvas_annotate (5..=60, default: 15)" },
-                        "message": { "type": "string", "description": "Message template for speak / record_alert" }
+                        "message": { "type": "string", "description": "Message template for speak / record_alert" },
+                        "title": { "type": "string", "description": "Diagnosis headline for triage_prompt (supports {order_name}, {order_id}, {observation})" },
+                        "prompt": { "type": "string", "description": "Bounded read-only diagnostic prompt for triage_prompt that stages a reversible Approval Card via propose_action_card" },
+                        "max_turns": { "type": "integer", "description": "Maximum LLM turns for triage_prompt (1..=6, default: 4)" }
                     }
                 }
             }
@@ -4267,6 +4326,45 @@ fn tool_category(name: &str) -> &'static str {
     } else {
         "general"
     }
+}
+
+async fn fetch_chip_registry_index(
+    url: &str,
+) -> std::result::Result<isolinear_core::ChipRegistryIndex, String> {
+    if let Some(file_path) = url.strip_prefix("file://") {
+        let validated = isolinear_core::validate_workspace_path_str(file_path)
+            .map_err(|e| format!("Blocked file:// chip index path: {e}"))?;
+        let text = std::fs::read_to_string(&validated)
+            .map_err(|e| format!("Failed reading chip index '{}': {e}", validated.display()))?;
+        return serde_json::from_str::<isolinear_core::ChipRegistryIndex>(&text)
+            .map_err(|e| format!("Invalid chip index JSON: {e}"));
+    }
+    if !url.starts_with("https://")
+        && !url.starts_with("http://127.0.0.1")
+        && !url.starts_with("http://localhost")
+    {
+        return Err(format!(
+            "Refusing insecure remote chip index URL '{url}' (expected https:// or local file://)"
+        ));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|e| format!("Failed initializing HTTP client: {e}"))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed fetching community chip index: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Community chip index returned HTTP {}",
+            resp.status()
+        ));
+    }
+    resp.json::<isolinear_core::ChipRegistryIndex>()
+        .await
+        .map_err(|e| format!("Invalid community chip index JSON: {e}"))
 }
 
 #[cfg(test)]

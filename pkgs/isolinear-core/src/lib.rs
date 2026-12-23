@@ -18,12 +18,14 @@ pub mod path;
 pub mod types;
 
 pub use chips::{
-    filter_registry_index, format_integrity, parse_chip_toml, parse_remote_chip_ref,
-    render_chip_flake_nix, render_chip_toml, sha256_hex, validate_chip_asset,
+    default_chip_index_cache_path, filter_registry_index, format_integrity, load_cached_chip_index,
+    merge_chip_gallery, parse_chip_toml, parse_remote_chip_ref, render_chip_flake_nix,
+    render_chip_toml, save_cached_chip_index, sha256_hex, validate_chip_asset,
     validate_chip_entrypoint, validate_chip_id, validate_manifest, validate_mcp_tool_descriptor,
-    validate_mcp_tool_name, ChipIndexEntry, ChipKind, ChipManager, ChipManifest, ChipRecord,
-    ChipRegistryIndex, McpToolDescriptor, RemoteChipSpec, VerifierMark, MCP_TOOL_DESCRIPTOR_FILE,
-    RESERVED_MCP_TOOL_PREFIXES, VERIFIER_MARK_FILE,
+    validate_mcp_tool_name, ChipGalleryEntry, ChipIndexEntry, ChipKind, ChipManager, ChipManifest,
+    ChipRecord, ChipRegistryIndex, McpToolDescriptor, RemoteChipSpec, VerifierMark,
+    DEFAULT_COMMUNITY_CHIP_INDEX_URL, MCP_TOOL_DESCRIPTOR_FILE, RESERVED_MCP_TOOL_PREFIXES,
+    VERIFIER_MARK_FILE,
 };
 pub use error::{IsolinearError, Result};
 pub use llm_config::{

@@ -54,6 +54,9 @@ in
       };
 
       path = [
+        (config.isolinear.services.agent-bridge.package or (
+          pkgs.agent-bridge or (pkgs.callPackage ../../pkgs/agent-bridge { })
+        ))
         config.programs.holodeck.package
         config.nix.package
         pkgs.brightnessctl

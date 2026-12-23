@@ -59,6 +59,10 @@ const fn default_annotate_ttl() -> u64 {
     15
 }
 
+const fn default_triage_max_turns() -> u32 {
+    4
+}
+
 const fn default_interval_secs() -> u64 {
     60
 }
@@ -162,6 +166,17 @@ pub enum OrderAction {
     RecordAlert {
         /// Alert message template recorded in `timeline.db`.
         message: String,
+    },
+    /// Runs a bounded, read-only autonomous diagnosis via `isolinear-agent run` to stage a
+    /// reversible operator Approval Card via `propose_action_card` (never mutates host state).
+    TriagePrompt {
+        /// Short diagnosis card / notification headline (supports `{order_name}`, `{order_id}`, `{observation}`).
+        title: String,
+        /// Bounded diagnostic prompt sent to the Ship's Computer (supports `{order_name}`, `{order_id}`, `{observation}`).
+        prompt: String,
+        /// Maximum LLM turns permitted for diagnosis (`1..=6`, default: `4`).
+        #[serde(default = "default_triage_max_turns")]
+        max_turns: u32,
     },
 }
 
@@ -459,6 +474,25 @@ fn validate_order_action(action: &OrderAction) -> Result<OrderAction> {
             }
             Ok(OrderAction::RecordAlert {
                 message: m.to_string(),
+            })
+        }
+        OrderAction::TriagePrompt {
+            title,
+            prompt,
+            max_turns,
+        } => {
+            let t = title.trim();
+            let p = prompt.trim();
+            if t.is_empty() || t.len() > 120 || p.is_empty() || p.len() > 512 {
+                return Err(SensorError::InvalidRequest(
+                    "TriagePrompt action requires non-empty title (<=120) and prompt (<=512)"
+                        .to_string(),
+                ));
+            }
+            Ok(OrderAction::TriagePrompt {
+                title: t.to_string(),
+                prompt: p.to_string(),
+                max_turns: (*max_turns).clamp(1, 6),
             })
         }
     }
@@ -926,6 +960,7 @@ pub async fn evaluate_standing_order(
     })
 }
 
+#[allow(clippy::too_many_lines)]
 async fn fire_order_action(
     registry: &ToolRegistry,
     order: &StandingOrder,
@@ -992,6 +1027,50 @@ async fn fire_order_action(
         OrderAction::RecordAlert { message } => {
             let msg = expand_template(message, order, observation);
             format!("timeline alert recorded: {msg}")
+        }
+        OrderAction::TriagePrompt {
+            title,
+            prompt,
+            max_turns,
+        } => {
+            let t = expand_template(title, order, observation);
+            let p = expand_template(prompt, order, observation);
+            let turns = (*max_turns).clamp(1, 6);
+            let guarded_prompt = format!(
+                "AUTONOMOUS STANDING ORDER TRIAGE ({} — {t}): {p}\n\
+                 Live Observation: {observation}\n\
+                 SAFETY POLICY: Diagnose using ONLY read-only sensor tools and stage a single reversible Approval Card via `propose_action_card` summarizing root cause and safe remediation. NEVER mutate host configs, restart units, or execute privileged actions without operator approval.",
+                order.id
+            );
+
+            let _ = Box::pin(registry.call_tool(
+                "notify_send",
+                json!({
+                    "summary": format!("Standing Order Triage: {t}"),
+                    "body": format!("{observation} — Autonomous diagnosis running; check HUD for Approval Card."),
+                    "urgency": "normal"
+                }),
+            ))
+            .await;
+
+            let skip_spawn = std::env::var("ISOLINEAR_NO_TRIAGE_SPAWN")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            if skip_spawn {
+                return format!("triage_prompt staged (spawn suppressed, max_turns={turns}): {t}");
+            }
+
+            let spawned = tokio::process::Command::new("isolinear-agent")
+                .args(["run", "--prompt", &guarded_prompt])
+                .env("ISOLINEAR_MAX_TURNS", turns.to_string())
+                .env("ISOLINEAR_NO_SPEECH", "1")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            match spawned {
+                Ok(_) => format!("triage_prompt dispatched (max_turns={turns}): {t}"),
+                Err(e) => format!("triage_prompt unavailable ({e}): {t}"),
+            }
         }
     }
 }
@@ -1296,6 +1375,61 @@ mod tests {
         assert!(store.delete("ram-watch")?);
         assert!(!store.delete("ram-watch")?);
         assert_eq!(store.load(), Vec::new());
+        Ok(())
+    }
+
+    #[test]
+    fn test_triage_prompt_action_validation_and_clamping(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let store = OrderStore::with_path(tmp.path().join("orders.json"));
+
+        let triage = StandingOrder {
+            id: "self-heal-watch".to_string(),
+            name: "Self-Healing Triage".to_string(),
+            description: "Stage an approval card when anomalies trigger".to_string(),
+            enabled: true,
+            interval_secs: 60,
+            cooldown_secs: 300,
+            check: OrderCheck::McpTool {
+                tool_name: "system_get_health".to_string(),
+                arguments: json!({}),
+            },
+            condition: OrderCondition::JsonNumberGt {
+                path: "memory.used_percent".to_string(),
+                threshold: 90.0,
+            },
+            action: OrderAction::TriagePrompt {
+                title: "High Memory Triage".to_string(),
+                prompt: "Inspect top memory consumers for {order_name} ({observation}) and stage a safe proposal card.".to_string(),
+                max_turns: 25, // clamped to 6
+            },
+            created_at: 1_700_000_000,
+            last_checked_at: None,
+            last_triggered_at: None,
+            last_status: "pending".to_string(),
+            last_observation: None,
+            last_verifier_digest: None,
+            trigger_count: 0,
+        };
+        let saved_triage = store.upsert(&triage)?;
+        assert_eq!(
+            saved_triage.action,
+            OrderAction::TriagePrompt {
+                title: "High Memory Triage".to_string(),
+                prompt: "Inspect top memory consumers for {order_name} ({observation}) and stage a safe proposal card.".to_string(),
+                max_turns: 6,
+            }
+        );
+
+        let mut bad_triage = triage;
+        bad_triage.action = OrderAction::TriagePrompt {
+            title: String::new(),
+            prompt: "missing title".to_string(),
+            max_turns: 4,
+        };
+        assert!(store.upsert(&bad_triage).is_err());
+
         Ok(())
     }
 }
