@@ -132,18 +132,65 @@ ShellRoot {
         root.syncCanvasTelemetry();
     }
 
-    function syncCanvasTelemetry(): void {
-        if (dynamicCanvasLoader.item) {
-            if ("liveTelemetry" in dynamicCanvasLoader.item) {
-                dynamicCanvasLoader.item.liveTelemetry = root.liveTelemetry;
-            }
-            if ("hmiBridge" in dynamicCanvasLoader.item) {
-                dynamicCanvasLoader.item.hmiBridge = hmiBridge;
-            }
+    function applyCanvasSlotProps(loaderObj: var, slotIdx: int): void {
+        if (!loaderObj || !loaderObj.item) return;
+        if ("liveTelemetry" in loaderObj.item) {
+            loaderObj.item.liveTelemetry = root.liveTelemetry;
         }
+        if ("hmiBridge" in loaderObj.item) {
+            loaderObj.item.hmiBridge = hmiBridge;
+        }
+        if ("canvasData" in loaderObj.item) {
+            var slots = root.canvasVisibleSlots || [];
+            var slot = (slotIdx >= 0 && slotIdx < slots.length) ? slots[slotIdx] : null;
+            loaderObj.item.canvasData = (slot && slot.data) ? slot.data : ({});
+        }
+    }
+
+    function syncCanvasTelemetry(): void {
+        root.applyCanvasSlotProps(canvasSlotLoader0, 0);
+        root.applyCanvasSlotProps(canvasSlotLoader1, 1);
+        root.applyCanvasSlotProps(canvasSlotLoader2, 2);
         if (screensaverLoader.item && ("liveTelemetry" in screensaverLoader.item)) {
             screensaverLoader.item.liveTelemetry = root.liveTelemetry;
         }
+    }
+
+    function rebuildVisibleCanvasSlots(): void {
+        var slots = [];
+        var seen = {};
+        var dataMap = root.canvasPanelDataMap || ({});
+        var pinned = root.canvasPinnedPanels || [];
+        for (var i = 0; i < pinned.length && slots.length < 3; i++) {
+            var p = pinned[i];
+            if (!p || !p.id) continue;
+            var pPath = p.live_qml_path || p.qml_path || "";
+            if (pPath.length === 0) continue;
+            seen[p.id] = true;
+            slots.push({
+                id: p.id,
+                title: p.title || p.id,
+                kind: p.kind || "panel",
+                qmlUrl: "file://" + pPath,
+                pinned: true,
+                data: dataMap[p.id] || ({})
+            });
+        }
+        if (root.canvasOpen && root.canvasQmlUrl.length > 0) {
+            var actId = root.canvasActiveId || "_active";
+            if (!seen[actId] && slots.length < 3) {
+                slots.push({
+                    id: actId,
+                    title: root.canvasTitle || "DYNAMIC CANVAS",
+                    kind: "panel",
+                    qmlUrl: root.canvasQmlUrl,
+                    pinned: root.canvasActivePinned,
+                    data: (actId !== "_active" && dataMap[actId]) ? dataMap[actId] : (root.canvasActiveData || ({}))
+                });
+            }
+        }
+        root.canvasVisibleSlots = slots;
+        root.syncCanvasTelemetry();
     }
 
     // --- Interactive "Barkley HMI" Canvas Action Bridge (v1.3.0) ------------
@@ -223,6 +270,16 @@ ShellRoot {
         function notify(summary: string, body: string): void {
             callTool("notify_send", { summary: String(summary), body: String(body || "") });
         }
+
+        function pinPanel(panelId: string, pinned: bool): void {
+            if (!panelId || panelId.length === 0) return;
+            callTool("canvas_pin", { id: String(panelId), pinned: Boolean(pinned) });
+        }
+
+        function focusPanel(panelId: string): void {
+            if (!panelId || panelId.length === 0) return;
+            callTool("canvas_focus", { id: String(panelId) });
+        }
     }
 
     // Live Theme State (reloaded from ~/.config/isolinear/theme.json)
@@ -241,10 +298,17 @@ ShellRoot {
     property string themeScreensaverStyle: "starfield"
     property int themeRevision: 1
 
-    // Dynamic QML Canvas & Live Screensaver Preview State
+    // Dynamic QML Canvas, Multi-Panel Pinned Dock & Live Screensaver State
     property bool canvasOpen: false
+    property string canvasActiveId: ""
+    property bool canvasActivePinned: false
     property string canvasTitle: ""
     property string canvasQmlUrl: ""
+    property var canvasActiveData: ({})
+    property var canvasPinnedPanels: []
+    property var canvasAllPanels: []
+    property var canvasPanelDataMap: ({})
+    property var canvasVisibleSlots: []
     property string canvasLoadError: ""
     property bool screensaverOpen: false
     property string screensaverUrl: ""
@@ -334,11 +398,25 @@ ShellRoot {
             root.canvasQmlUrl = "";
             root.canvasQmlUrl = "file://" + qmlPath;
             root.canvasOpen = true;
+            root.rebuildVisibleCanvasSlots();
+            themeProc.running = false;
+            themeProc.running = true;
+        }
+
+        function reloadCanvasLayout(): void {
+            root.canvasLoadError = "";
+            themeProc.running = false;
+            themeProc.running = true;
         }
 
         function dismissCanvas(): void {
             root.canvasOpen = false;
+            root.canvasActiveId = "";
+            root.canvasActivePinned = false;
             root.canvasQmlUrl = "";
+            root.canvasActiveData = ({});
+            root.canvasPinnedPanels = [];
+            root.canvasVisibleSlots = [];
             root.canvasLoadError = "";
         }
 
@@ -453,11 +531,26 @@ ShellRoot {
                             root.screensaverUrl = "";
                             root.screensaverOpen = false;
                         }
-                        if (!root.themeInitialized && payload.canvas.active_panel && payload.canvas.active_panel.qml_path) {
-                            root.canvasTitle = payload.canvas.active_panel.title || "DYNAMIC CANVAS";
-                            root.canvasQmlUrl = "file://" + payload.canvas.active_panel.qml_path;
+                        root.canvasAllPanels = payload.canvas.panels || [];
+                        root.canvasPinnedPanels = payload.canvas.pinned_panels || [];
+                        root.canvasPanelDataMap = payload.canvas.panel_data || ({});
+                        if (payload.canvas.active_panel && (payload.canvas.active_panel.live_qml_path || payload.canvas.active_panel.qml_path)) {
+                            var ap = payload.canvas.active_panel;
+                            var apPath = ap.live_qml_path || ap.qml_path;
+                            root.canvasActiveId = ap.id || "";
+                            root.canvasActivePinned = Boolean(ap.pinned);
+                            root.canvasTitle = ap.title || "DYNAMIC CANVAS";
+                            root.canvasActiveData = root.canvasPanelDataMap[root.canvasActiveId] || ({});
+                            root.canvasQmlUrl = "file://" + apPath;
                             root.canvasOpen = true;
+                        } else {
+                            root.canvasActiveId = "";
+                            root.canvasActivePinned = false;
+                            root.canvasActiveData = ({});
+                            root.canvasOpen = false;
+                            root.canvasQmlUrl = "";
                         }
+                        root.rebuildVisibleCanvasSlots();
                     }
                     root.themeInitialized = true;
                     root.rebuildLiveTelemetry();
@@ -1753,7 +1846,7 @@ ShellRoot {
         }
     }
 
-    // --- Dynamic QML Canvas Floating Layer (Phase 2) ------------------------
+    // --- Dynamic Multi-Panel Pinned QML Canvas Dock (v1.9.0) ----------------
     PanelWindow {
         id: dynamicCanvasWindow
         anchors {
@@ -1764,10 +1857,11 @@ ShellRoot {
             top: 48
             right: 16
         }
-        implicitWidth: 580
-        implicitHeight: 430
+        property int visibleSlotCount: root.canvasVisibleSlots ? root.canvasVisibleSlots.length : 0
+        implicitWidth: visibleSlotCount >= 2 ? 1060 : 580
+        implicitHeight: visibleSlotCount >= 3 ? 650 : 460
         color: "transparent"
-        visible: root.canvasOpen && root.canvasQmlUrl.length > 0
+        visible: visibleSlotCount > 0
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.layer: WlrLayer.Top
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
@@ -1784,17 +1878,17 @@ ShellRoot {
                 anchors.fill: parent
                 spacing: 0
 
-                // Dynamic Panel Header
+                // Dynamic Multi-Panel Dock Header + Tab Switcher
                 Rectangle {
                     Layout.fillWidth: true
-                    height: 36
+                    height: 38
                     color: root.themeSurface
 
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 12
                         anchors.rightMargin: 10
-                        spacing: 8
+                        spacing: 6
 
                         Rectangle {
                             width: 7
@@ -1804,13 +1898,89 @@ ShellRoot {
                         }
 
                         Text {
-                            text: "DYNAMIC CANVAS // " + root.canvasTitle.toUpperCase()
+                            text: dynamicCanvasWindow.visibleSlotCount >= 2
+                                ? ("MULTI-PANEL CANVAS (" + dynamicCanvasWindow.visibleSlotCount + ")")
+                                : ("DYNAMIC CANVAS // " + root.canvasTitle.toUpperCase())
                             font.family: "JetBrains Mono"
-                            font.pixelSize: 11
+                            font.pixelSize: 10
                             font.bold: true
                             color: root.themeAccent
                             elide: Text.ElideRight
+                        }
+
+                        // Clickable Panel Tabs (up to 4 recent panels)
+                        RowLayout {
                             Layout.fillWidth: true
+                            spacing: 4
+                            visible: root.canvasAllPanels && root.canvasAllPanels.length > 1
+
+                            Repeater {
+                                model: (root.canvasAllPanels || []).slice(0, 4)
+                                Rectangle {
+                                    height: 22
+                                    implicitWidth: Math.min(136, tabTxt.implicitWidth + 14)
+                                    radius: 4
+                                    property bool isAct: modelData.id === root.canvasActiveId
+                                    property bool isPin: Boolean(modelData.pinned)
+                                    color: isAct ? Qt.rgba(root.themeAccent.r, root.themeAccent.g, root.themeAccent.b, 0.22) : (tabMouse.containsMouse ? "#1b2234" : root.themeBg)
+                                    border.color: isAct ? root.themeAccent : (isPin ? "#3fb950" : root.themeBorder)
+                                    border.width: 1
+                                    Text {
+                                        id: tabTxt
+                                        anchors.centerIn: parent
+                                        width: parent.width - 10
+                                        text: (isPin ? "📌 " : "") + String(modelData.title || modelData.id).toUpperCase()
+                                        font.family: "JetBrains Mono"
+                                        font.pixelSize: 8
+                                        font.bold: isAct || isPin
+                                        color: isAct ? root.themeAccent : root.themeText
+                                        elide: Text.ElideRight
+                                        horizontalAlignment: Text.AlignHCenter
+                                    }
+                                    MouseArea {
+                                        id: tabMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: hmiBridge.focusPanel(modelData.id)
+                                    }
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            visible: !(root.canvasAllPanels && root.canvasAllPanels.length > 1)
+                        }
+
+                        // Active Panel Pin / Unpin Toggle
+                        Rectangle {
+                            visible: root.canvasActiveId.length > 0
+                            height: 22
+                            implicitWidth: canvasPinLabel.implicitWidth + 14
+                            radius: 4
+                            color: root.canvasActivePinned ? "#10281c" : (canvasPinMouse.containsMouse ? "#162436" : root.themeBg)
+                            border.color: root.canvasActivePinned ? "#3fb950" : root.themeAccent
+
+                            Text {
+                                id: canvasPinLabel
+                                anchors.centerIn: parent
+                                text: root.canvasActivePinned ? "📌 PINNED" : "📌 PIN"
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 9
+                                font.bold: true
+                                color: root.canvasActivePinned ? "#3fb950" : root.themeAccent
+                            }
+
+                            MouseArea {
+                                id: canvasPinMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: hmiBridge.pinPanel(root.canvasActiveId, !root.canvasActivePinned)
+                            }
                         }
 
                         Rectangle {
@@ -1862,6 +2032,8 @@ ShellRoot {
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     root.canvasOpen = false;
+                                    root.canvasPinnedPanels = [];
+                                    root.canvasVisibleSlots = [];
                                     canvasDismissProc.running = false;
                                     canvasDismissProc.running = true;
                                 }
@@ -1876,36 +2048,231 @@ ShellRoot {
                     color: root.themeBorder
                 }
 
-                // Dynamic QML Loader Viewport
-                Item {
+                // Multi-Panel Viewport (1 single panel, 2 side-by-side, or 2 top + 1 bottom)
+                ColumnLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    clip: true
+                    spacing: 0
 
-                    Loader {
-                        id: dynamicCanvasLoader
-                        anchors.fill: parent
-                        source: root.canvasOpen ? root.canvasQmlUrl : ""
-                        onStatusChanged: {
-                            if (status === Loader.Error) {
-                                root.canvasLoadError = "Failed to load dynamic QML component (" + root.canvasQmlUrl + ")";
-                            } else if (status === Loader.Ready) {
-                                root.canvasLoadError = "";
-                                root.syncCanvasTelemetry();
+                    // Primary Row: Slot 0 (+ Slot 1 side-by-side when >= 2 panels)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        spacing: 0
+
+                        // Slot 0
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            spacing: 0
+                            visible: dynamicCanvasWindow.visibleSlotCount >= 1
+                            property var slot0: dynamicCanvasWindow.visibleSlotCount >= 1 ? root.canvasVisibleSlots[0] : null
+
+                            Rectangle {
+                                visible: dynamicCanvasWindow.visibleSlotCount >= 2
+                                Layout.fillWidth: true
+                                height: 24
+                                color: "#0d111a"
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 8
+                                    spacing: 6
+                                    Text {
+                                        text: (slot0 && slot0.pinned ? "📌 " : "◈ ") + (slot0 ? String(slot0.title).toUpperCase() : "")
+                                        font.family: "JetBrains Mono"
+                                        font.pixelSize: 9
+                                        font.bold: true
+                                        color: (slot0 && slot0.pinned) ? "#3fb950" : root.themeAccent
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                    Text {
+                                        visible: Boolean(slot0 && slot0.id && slot0.id !== "_active")
+                                        text: (slot0 && slot0.pinned) ? "UNPIN" : "PIN"
+                                        font.family: "JetBrains Mono"
+                                        font.pixelSize: 8
+                                        font.bold: true
+                                        color: root.themeMuted
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: if (slot0) hmiBridge.pinPanel(slot0.id, !slot0.pinned)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+
+                                Loader {
+                                    id: canvasSlotLoader0
+                                    anchors.fill: parent
+                                    source: (slot0 && slot0.qmlUrl) ? slot0.qmlUrl : ""
+                                    onStatusChanged: {
+                                        if (status === Loader.Error) {
+                                            root.canvasLoadError = "Failed to load dynamic QML component (" + source + ")";
+                                        } else if (status === Loader.Ready) {
+                                            root.canvasLoadError = "";
+                                            root.applyCanvasSlotProps(canvasSlotLoader0, 0);
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    visible: root.canvasLoadError.length > 0
+                                    anchors.centerIn: parent
+                                    width: parent.width - 32
+                                    text: root.canvasLoadError
+                                    font.family: "JetBrains Mono"
+                                    font.pixelSize: 11
+                                    color: "#ff4b4b"
+                                    wrapMode: Text.Wrap
+                                    horizontalAlignment: Text.AlignHCenter
+                                }
+                            }
+                        }
+
+                        // Vertical Split Divider between Slot 0 and Slot 1
+                        Rectangle {
+                            visible: dynamicCanvasWindow.visibleSlotCount >= 2
+                            Layout.fillHeight: true
+                            width: 1
+                            color: root.themeAccent
+                            opacity: 0.45
+                        }
+
+                        // Slot 1
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            spacing: 0
+                            visible: dynamicCanvasWindow.visibleSlotCount >= 2
+                            property var slot1: dynamicCanvasWindow.visibleSlotCount >= 2 ? root.canvasVisibleSlots[1] : null
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                height: 24
+                                color: "#0d111a"
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 8
+                                    spacing: 6
+                                    Text {
+                                        text: (slot1 && slot1.pinned ? "📌 " : "◈ ") + (slot1 ? String(slot1.title).toUpperCase() : "")
+                                        font.family: "JetBrains Mono"
+                                        font.pixelSize: 9
+                                        font.bold: true
+                                        color: (slot1 && slot1.pinned) ? "#3fb950" : root.themeAccent
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                    Text {
+                                        visible: Boolean(slot1 && slot1.id && slot1.id !== "_active")
+                                        text: (slot1 && slot1.pinned) ? "UNPIN" : "PIN"
+                                        font.family: "JetBrains Mono"
+                                        font.pixelSize: 8
+                                        font.bold: true
+                                        color: root.themeMuted
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: if (slot1) hmiBridge.pinPanel(slot1.id, !slot1.pinned)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+
+                                Loader {
+                                    id: canvasSlotLoader1
+                                    anchors.fill: parent
+                                    source: (slot1 && slot1.qmlUrl) ? slot1.qmlUrl : ""
+                                    onStatusChanged: {
+                                        if (status === Loader.Ready) {
+                                            root.applyCanvasSlotProps(canvasSlotLoader1, 1);
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
-                    Text {
-                        visible: root.canvasLoadError.length > 0
-                        anchors.centerIn: parent
-                        width: parent.width - 32
-                        text: root.canvasLoadError
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 11
-                        color: "#ff4b4b"
-                        wrapMode: Text.Wrap
-                        horizontalAlignment: Text.AlignHCenter
+                    // Horizontal Divider when 3rd panel is visible
+                    Rectangle {
+                        visible: dynamicCanvasWindow.visibleSlotCount >= 3
+                        Layout.fillWidth: true
+                        height: 1
+                        color: root.themeAccent
+                        opacity: 0.45
+                    }
+
+                    // Slot 2 (Bottom Wide Slot for 3rd simultaneous panel)
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 240
+                        spacing: 0
+                        visible: dynamicCanvasWindow.visibleSlotCount >= 3
+                        property var slot2: dynamicCanvasWindow.visibleSlotCount >= 3 ? root.canvasVisibleSlots[2] : null
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 24
+                            color: "#0d111a"
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 8
+                                spacing: 6
+                                Text {
+                                    text: (slot2 && slot2.pinned ? "📌 " : "◈ ") + (slot2 ? String(slot2.title).toUpperCase() : "")
+                                    font.family: "JetBrains Mono"
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                    color: (slot2 && slot2.pinned) ? "#3fb950" : root.themeAccent
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    visible: Boolean(slot2 && slot2.id && slot2.id !== "_active")
+                                    text: (slot2 && slot2.pinned) ? "UNPIN" : "PIN"
+                                    font.family: "JetBrains Mono"
+                                    font.pixelSize: 8
+                                    font.bold: true
+                                    color: root.themeMuted
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: if (slot2) hmiBridge.pinPanel(slot2.id, !slot2.pinned)
+                                    }
+                                }
+                            }
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+
+                            Loader {
+                                id: canvasSlotLoader2
+                                anchors.fill: parent
+                                source: (slot2 && slot2.qmlUrl) ? slot2.qmlUrl : ""
+                                onStatusChanged: {
+                                    if (status === Loader.Ready) {
+                                        root.applyCanvasSlotProps(canvasSlotLoader2, 2);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

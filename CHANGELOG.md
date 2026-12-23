@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] - 2026-12-23
+
+### Added
+
+- **Multi-Panel Pinned Dynamic Canvas (`pkgs/sensor-array/src/canvas/mod.rs`, `pkgs/sensor-array/src/tools/mod.rs`, `pkgs/agent-bridge/src/hmi.rs`, `home/modules/desktop/hud/shell.qml`)**:
+  - Upgraded `CanvasManager` to persist up to 3 simultaneously pinned live QML panels (`pinned.json`), panel-bound structured `canvasData` JSON sidecars (`<id>.data.json`, max 256 KiB), and protected cache-busted `live_qml_path` staging directories (active/pinned directories are never pruned).
+  - Added 3 new MCP tools (`canvas_pin`, `canvas_focus`, `canvas_open_file` — **65 built-in MCP tools total**), enhanced `canvas_render_qml` with `data`, `pin`, and the built-in `data_inspector` template, and allowlisted `canvas_pin` and `canvas_focus` in Barkley HMI (`ALLOWED_HMI_TOOLS` + `hmiBridge.pinPanel` / `focusPanel`).
+  - Upgraded the Quickshell Wayland Dynamic Canvas into a **Multi-Panel Pinned Dock** featuring clickable panel tabs, active `📌 PIN` / `UNPIN` toggles, side-by-side 2-panel and 3-panel split viewports, and zero-subprocess `liveTelemetry` + `hmiBridge` + `canvasData` injection per slot.
+- **Data-Bound "Magic File Opening" (`pkgs/isolinear-core/src/opener.rs`, `pkgs/sensor-array/src/canvas/templates.rs`, `pkgs/agent-bridge/src/{opener.rs,bin/isolinear-open.rs,main.rs,planner.rs}`)**:
+  - Added pure-Rust bounded structured inspection (`inspect_structured_file`, max 256 KiB, zero code execution on untrusted downloads, strict `validate_workspace_path` secret rejection) supporting RFC-4180 CSV/TSV with automatic numeric min/avg/max metrics, JSON/JSONL record tables, Markdown/log/text summaries, and binary hex-header + Nixpkgs metadata cards.
+  - Added the reactive LCARS `data_inspector` QML template (`TABLE VIEW` / `RAW PREVIEW` toggle, metric cards strip, Holodeck `◈ SAFE PARSE` shield, one-click `📌 PIN` and `◈ REPORT`).
+  - Extended `intent_open_file` with `render_canvas` + `pin` and added `--canvas` / `--pin` CLI flags to `isolinear-open` and `isolinear-agent open`.
+
 ## [1.8.1] - 2026-12-23
 
 ### Added

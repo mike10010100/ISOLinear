@@ -25,6 +25,7 @@ pub enum SandboxPolicy {
 
 /// Execution options for `execute_intent_open`.
 #[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct OpenOptions {
     /// Raw file path or `file://` URI.
     pub target: String,
@@ -34,6 +35,10 @@ pub struct OpenOptions {
     pub sandbox_policy: SandboxPolicy,
     /// Stage a reversible `PendingProposal` to permanently install the resolved Nix package.
     pub promote_permanent: bool,
+    /// Render a live interactive Data Inspector QML panel on the Dynamic Canvas instead of spawning an external binary.
+    pub render_canvas: bool,
+    /// Pin the generated Data Inspector panel in the multi-panel dock (when `render_canvas` is true).
+    pub pin_canvas: bool,
 }
 
 /// Structured result returned by `execute_intent_open`.
@@ -101,6 +106,64 @@ pub async fn execute_intent_open(opts: &OpenOptions) -> Result<OpenExecutionOutc
             executed: false,
             execution_mode: "dry_run".to_string(),
             sandbox_preview: None,
+            promoted_proposal_id,
+            markdown_summary,
+        });
+    }
+
+    if opts.render_canvas {
+        let mcp = crate::mcp_client::McpClient::new();
+        if mcp.is_available() {
+            let canvas_out = mcp
+                .call_tool(
+                    "canvas_open_file",
+                    serde_json::json!({
+                        "path": plan.resolved_path,
+                        "pin": opts.pin_canvas,
+                    }),
+                )
+                .await;
+            if let Ok(val) = canvas_out {
+                let summary_str = val
+                    .get("summary")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("Interactive Data Inspector panel materialized on Dynamic Canvas.");
+                let preview = serde_json::to_string_pretty(&val).ok();
+                let markdown_summary = format_summary(
+                    &plan,
+                    "dynamic_canvas",
+                    Some(summary_str),
+                    promoted_proposal_id.as_deref(),
+                );
+                return Ok(OpenExecutionOutcome {
+                    plan,
+                    executed: true,
+                    execution_mode: "dynamic_canvas".to_string(),
+                    sandbox_preview: preview,
+                    promoted_proposal_id,
+                    markdown_summary,
+                });
+            }
+        }
+        // Offline daemon fallback: return pure-Rust structured inspection preview cleanly
+        let inspected = isolinear_core::opener::inspect_structured_file(&plan.resolved_path)
+            .map_err(|e| AgentError::InvalidRequest(e.to_string()))?;
+        let preview = serde_json::to_string_pretty(&inspected).ok();
+        let summary_str = inspected
+            .get("summary")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Structured file inspection complete (sensor-array daemon offline).");
+        let markdown_summary = format_summary(
+            &plan,
+            "structured_inspect_offline",
+            Some(summary_str),
+            promoted_proposal_id.as_deref(),
+        );
+        return Ok(OpenExecutionOutcome {
+            plan,
+            executed: true,
+            execution_mode: "structured_inspect_offline".to_string(),
+            sandbox_preview: preview,
             promoted_proposal_id,
             markdown_summary,
         });

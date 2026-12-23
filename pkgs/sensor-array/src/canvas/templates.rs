@@ -243,13 +243,18 @@ Item {{
     }
 }
 
-/// Returns a built-in live schematic, dashboard, or interactive Barkley HMI QML panel
-/// (`"system_schematic"`, `"network_schematic"`, `"control_console"`, or `"streaming_console"`).
+/// Returns a built-in live schematic, dashboard, data inspector, or Barkley HMI QML panel.
+///
+/// Supported kinds: `"system_schematic"`, `"network_schematic"`, `"control_console"`,
+/// `"streaming_console"`, and `"data_inspector"`.
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn render_schematic_qml(kind: &str, title: &str, accent: &str) -> String {
     let safe_title = title.replace('"', "'");
     match kind.trim().to_ascii_lowercase().as_str() {
+        "data_inspector" | "file_inspector" | "csv_viewer" | "json_viewer" | "magic_open" => {
+            render_data_inspector_qml(&safe_title, accent)
+        }
         "control_console" | "barkley_console" | "audio_mixer" | "control_panel" => format!(
             r##"import QtQuick
 import QtQuick.Layouts
@@ -947,4 +952,348 @@ Item {{
 "##
         ),
     }
+}
+
+#[allow(clippy::too_many_lines)]
+fn render_data_inspector_qml(safe_title: &str, accent: &str) -> String {
+    format!(
+        r##"import QtQuick
+import QtQuick.Layouts
+
+Item {{
+    id: inspectorRoot
+    anchors.fill: parent
+    property var liveTelemetry: ({{}})
+    property var hmiBridge: null
+    property var canvasData: ({{}})
+    property string viewMode: ((canvasData && canvasData.columns && canvasData.columns.length > 0 && canvasData.rows && canvasData.rows.length > 0) ? "table" : "raw")
+    property color accent: (liveTelemetry && liveTelemetry.themeAccent) ? liveTelemetry.themeAccent : "{accent}"
+    property color bgDark: (liveTelemetry && liveTelemetry.themeBg) ? liveTelemetry.themeBg : "#0a0b10"
+    property color surface: (liveTelemetry && liveTelemetry.themeSurface) ? liveTelemetry.themeSurface : "#12151f"
+    property color borderCol: "#1f273a"
+    property color textPrimary: (liveTelemetry && liveTelemetry.themeText) ? liveTelemetry.themeText : "#e6edf3"
+    property color textMuted: (liveTelemetry && liveTelemetry.themeMuted) ? liveTelemetry.themeMuted : "#8b949e"
+
+    ColumnLayout {{
+        anchors.fill: parent
+        anchors.margins: 12
+        spacing: 8
+
+        // File Identity Header Row
+        RowLayout {{
+            Layout.fillWidth: true
+            spacing: 8
+
+            ColumnLayout {{
+                Layout.fillWidth: true
+                spacing: 2
+                Text {{
+                    text: (inspectorRoot.canvasData && inspectorRoot.canvasData.file_name)
+                        ? String(inspectorRoot.canvasData.file_name)
+                        : "{safe_title}"
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: 13
+                    font.bold: true
+                    color: inspectorRoot.accent
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }}
+                Text {{
+                    text: (inspectorRoot.canvasData && inspectorRoot.canvasData.summary)
+                        ? String(inspectorRoot.canvasData.summary)
+                        : ((inspectorRoot.canvasData && inspectorRoot.canvasData.resolved_path) ? String(inspectorRoot.canvasData.resolved_path) : "Structured data canvas ready")
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: 10
+                    color: inspectorRoot.textMuted
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }}
+            }}
+
+            Rectangle {{
+                visible: Boolean(inspectorRoot.canvasData && inspectorRoot.canvasData.untrusted_download)
+                height: 20
+                implicitWidth: shieldTxt.implicitWidth + 12
+                radius: 4
+                color: "#112a1c"
+                border.color: "#3fb950"
+                Text {{
+                    id: shieldTxt
+                    anchors.centerIn: parent
+                    text: "◈ SAFE PARSE"
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: 9
+                    font.bold: true
+                    color: "#3fb950"
+                }}
+            }}
+
+            Rectangle {{
+                height: 20
+                implicitWidth: fmtTxt.implicitWidth + 12
+                radius: 4
+                color: "#161d2f"
+                border.color: inspectorRoot.accent
+                Text {{
+                    id: fmtTxt
+                    anchors.centerIn: parent
+                    text: String((inspectorRoot.canvasData && inspectorRoot.canvasData.format) || "DATA").toUpperCase()
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: 9
+                    font.bold: true
+                    color: inspectorRoot.accent
+                }}
+            }}
+        }}
+
+        // Summary Metric Cards Strip
+        Flow {{
+            Layout.fillWidth: true
+            spacing: 6
+            visible: Boolean(inspectorRoot.canvasData && inspectorRoot.canvasData.stats && inspectorRoot.canvasData.stats.length > 0)
+
+            Repeater {{
+                model: (inspectorRoot.canvasData && inspectorRoot.canvasData.stats) ? inspectorRoot.canvasData.stats : []
+                Rectangle {{
+                    height: 36
+                    width: Math.max(92, statCol.implicitWidth + 18)
+                    radius: 6
+                    color: inspectorRoot.surface
+                    border.color: inspectorRoot.borderCol
+                    Column {{
+                        id: statCol
+                        anchors.centerIn: parent
+                        spacing: 1
+                        Text {{
+                            text: String(modelData.label || "METRIC")
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 8
+                            font.bold: true
+                            color: inspectorRoot.textMuted
+                        }}
+                        Text {{
+                            text: String(modelData.value || "--")
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 10
+                            font.bold: true
+                            color: inspectorRoot.textPrimary
+                        }}
+                    }}
+                }}
+            }}
+        }}
+
+        // View Mode Switcher Bar
+        RowLayout {{
+            Layout.fillWidth: true
+            spacing: 6
+
+            Repeater {{
+                model: [
+                    {{ id: "table", label: "TABLE VIEW" }},
+                    {{ id: "raw", label: "RAW PREVIEW" }}
+                ]
+                Rectangle {{
+                    height: 24
+                    implicitWidth: modeTxt.implicitWidth + 16
+                    radius: 5
+                    property bool activeMode: inspectorRoot.viewMode === modelData.id
+                    color: activeMode ? inspectorRoot.accent : "#0d111c"
+                    border.color: activeMode ? inspectorRoot.accent : inspectorRoot.borderCol
+                    Text {{
+                        id: modeTxt
+                        anchors.centerIn: parent
+                        text: modelData.label
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 9
+                        font.bold: true
+                        color: activeMode ? "#0a0b10" : inspectorRoot.textMuted
+                    }}
+                    MouseArea {{
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: inspectorRoot.viewMode = modelData.id
+                    }}
+                }}
+            }}
+
+            Item {{ Layout.fillWidth: true }}
+
+            Text {{
+                text: (inspectorRoot.canvasData && inspectorRoot.canvasData.mime_type) ? String(inspectorRoot.canvasData.mime_type) : ""
+                font.family: "JetBrains Mono"
+                font.pixelSize: 9
+                color: inspectorRoot.textMuted
+            }}
+        }}
+
+        // Data Table / Raw Preview Viewport
+        Rectangle {{
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            radius: 7
+            color: "#070910"
+            border.color: inspectorRoot.borderCol
+            clip: true
+
+            // Tabular Inspector View
+            ColumnLayout {{
+                anchors.fill: parent
+                spacing: 0
+                visible: inspectorRoot.viewMode === "table" && Boolean(inspectorRoot.canvasData && inspectorRoot.canvasData.columns && inspectorRoot.canvasData.columns.length > 0)
+
+                Rectangle {{
+                    Layout.fillWidth: true
+                    height: 26
+                    color: inspectorRoot.surface
+                    RowLayout {{
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        spacing: 6
+                        Repeater {{
+                            model: (inspectorRoot.canvasData && inspectorRoot.canvasData.columns) ? inspectorRoot.canvasData.columns : []
+                            Text {{
+                                Layout.fillWidth: true
+                                text: String(modelData).toUpperCase()
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 9
+                                font.bold: true
+                                color: inspectorRoot.accent
+                                elide: Text.ElideRight
+                            }}
+                        }}
+                    }}
+                }}
+
+                Rectangle {{ Layout.fillWidth: true; height: 1; color: inspectorRoot.borderCol }}
+
+                ListView {{
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    model: (inspectorRoot.canvasData && inspectorRoot.canvasData.rows) ? inspectorRoot.canvasData.rows : []
+                    delegate: Rectangle {{
+                        width: ListView.view.width
+                        height: 24
+                        color: (index % 2 === 0) ? "transparent" : "#0e1320"
+                        RowLayout {{
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            spacing: 6
+                            Repeater {{
+                                model: modelData
+                                Text {{
+                                    Layout.fillWidth: true
+                                    text: String(modelData)
+                                    font.family: "JetBrains Mono"
+                                    font.pixelSize: 10
+                                    color: inspectorRoot.textPrimary
+                                    elide: Text.ElideRight
+                                }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+
+            // Raw / Source Preview View
+            ListView {{
+                anchors.fill: parent
+                anchors.margins: 8
+                clip: true
+                spacing: 2
+                visible: inspectorRoot.viewMode === "raw" || !(inspectorRoot.canvasData && inspectorRoot.canvasData.columns && inspectorRoot.canvasData.columns.length > 0)
+                model: (inspectorRoot.canvasData && inspectorRoot.canvasData.preview_lines) ? inspectorRoot.canvasData.preview_lines : ["No preview content available."]
+                delegate: Text {{
+                    width: ListView.view.width
+                    text: String(modelData)
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: 10
+                    color: inspectorRoot.textPrimary
+                    wrapMode: Text.WrapAnywhere
+                }}
+            }}
+        }}
+
+        // Interactive Action Footer
+        RowLayout {{
+            Layout.fillWidth: true
+            spacing: 8
+
+            Text {{
+                Layout.fillWidth: true
+                text: (inspectorRoot.canvasData && inspectorRoot.canvasData.resolved_path)
+                    ? String(inspectorRoot.canvasData.resolved_path)
+                    : ""
+                font.family: "JetBrains Mono"
+                font.pixelSize: 9
+                color: inspectorRoot.textMuted
+                elide: Text.ElideMiddle
+            }}
+
+            Rectangle {{
+                height: 24
+                implicitWidth: pinActionTxt.implicitWidth + 14
+                radius: 5
+                visible: Boolean(inspectorRoot.canvasData && inspectorRoot.canvasData.panel_id)
+                color: pinBtnMouse.containsMouse ? inspectorRoot.accent : "#0d1322"
+                border.color: inspectorRoot.accent
+                Text {{
+                    id: pinActionTxt
+                    anchors.centerIn: parent
+                    text: "📌 PIN"
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: 9
+                    font.bold: true
+                    color: pinBtnMouse.containsMouse ? "#0a0b10" : inspectorRoot.accent
+                }}
+                MouseArea {{
+                    id: pinBtnMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {{
+                        if (inspectorRoot.hmiBridge && inspectorRoot.canvasData && inspectorRoot.canvasData.panel_id) {{
+                            inspectorRoot.hmiBridge.callTool("canvas_pin", {{ id: String(inspectorRoot.canvasData.panel_id), pinned: true }});
+                        }}
+                    }}
+                }}
+            }}
+
+            Rectangle {{
+                height: 24
+                implicitWidth: notifyTxt.implicitWidth + 14
+                radius: 5
+                color: notifyBtnMouse.containsMouse ? "#3fb950" : "#0e1d15"
+                border.color: "#3fb950"
+                Text {{
+                    id: notifyTxt
+                    anchors.centerIn: parent
+                    text: "◈ REPORT"
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: 9
+                    font.bold: true
+                    color: notifyBtnMouse.containsMouse ? "#0a0b10" : "#3fb950"
+                }}
+                MouseArea {{
+                    id: notifyBtnMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {{
+                        if (inspectorRoot.hmiBridge) {{
+                            var fname = (inspectorRoot.canvasData && inspectorRoot.canvasData.file_name) ? String(inspectorRoot.canvasData.file_name) : "{safe_title}";
+                            var sum = (inspectorRoot.canvasData && inspectorRoot.canvasData.summary) ? String(inspectorRoot.canvasData.summary) : "Data panel active";
+                            inspectorRoot.hmiBridge.notify("ISOLinear Data Inspector: " + fname, sum);
+                        }}
+                    }}
+                }}
+            }}
+        }}
+    }}
+}}
+"##
+    )
 }
