@@ -143,6 +143,12 @@ in
     WLR_NO_HARDWARE_CURSORS = "1";
   };
 
+  # Boot straight into Hyprland + Quickshell Ambient HUD on HDMI for turnkey Bridge Console UX
+  services.greetd.settings.initial_session = {
+    command = "${pkgs.uwsm}/bin/uwsm start -e -D Hyprland hyprland.desktop";
+    user = userName;
+  };
+
   # --- Networking, PipeWire (64-bit ARM), UPower, SSH ---------------------
   networking.networkmanager.enable = true;
   networking.firewall.enable = true;

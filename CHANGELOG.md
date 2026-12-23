@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.1] - 2026-12-23
+
+### Added
+
+- **Native ARM64 Raspberry Pi 4 SD Image Pipeline (`.github/workflows/pi4-sd-image.yml`, `hosts/pi4/default.nix`, `flake.nix`)**:
+  - Added a native `ubuntu-24.04-arm` GitHub Actions workflow that builds `.#packages.aarch64-linux.pi4-sd-image` on ARM64 hardware, verifies `zstd -t` integrity and partition layout (`sfdisk -l`), computes `SHA256SUMS`, uploads downloadable artifacts, and optionally attaches `isolinear-pi4-sd.img.zst` to GitHub Releases.
+  - Enabled `services.greetd.settings.initial_session` on `hosts/pi4/default.nix` so a freshly flashed Pi 4 Bridge Console plugged into HDMI boots straight into Hyprland + Quickshell Ambient HUD with the `v1.8.0` live Neural Engine setup banner.
+
+### Fixed
+
+- **Clean `pi4-sd` Flake Evaluation (`flake.nix`)**: Migrated deprecated `sdImage.imageBaseName` to `image.baseName` for warning-free `aarch64-linux` SD image evaluation.
+
 ## [1.8.0] - 2026-12-23
 
 ### Added

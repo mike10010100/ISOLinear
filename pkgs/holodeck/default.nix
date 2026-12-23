@@ -9,7 +9,7 @@
 
 rustPlatform.buildRustPackage {
   pname = "holodeck";
-  version = "1.8.0";
+  version = "1.8.1";
 
   src = lib.fileset.toSource {
     root = ../..;
