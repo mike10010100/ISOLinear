@@ -2062,11 +2062,12 @@ ShellRoot {
 
                         // Slot 0
                         ColumnLayout {
+                            id: canvasSlotCol0
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             spacing: 0
                             visible: dynamicCanvasWindow.visibleSlotCount >= 1
-                            property var slot0: dynamicCanvasWindow.visibleSlotCount >= 1 ? root.canvasVisibleSlots[0] : null
+                            property var slotData: dynamicCanvasWindow.visibleSlotCount >= 1 ? root.canvasVisibleSlots[0] : null
 
                             Rectangle {
                                 visible: dynamicCanvasWindow.visibleSlotCount >= 2
@@ -2079,17 +2080,17 @@ ShellRoot {
                                     anchors.rightMargin: 8
                                     spacing: 6
                                     Text {
-                                        text: (slot0 && slot0.pinned ? "📌 " : "◈ ") + (slot0 ? String(slot0.title).toUpperCase() : "")
+                                        text: (canvasSlotCol0.slotData && canvasSlotCol0.slotData.pinned ? "📌 " : "◈ ") + (canvasSlotCol0.slotData ? String(canvasSlotCol0.slotData.title).toUpperCase() : "")
                                         font.family: "JetBrains Mono"
                                         font.pixelSize: 9
                                         font.bold: true
-                                        color: (slot0 && slot0.pinned) ? "#3fb950" : root.themeAccent
+                                        color: (canvasSlotCol0.slotData && canvasSlotCol0.slotData.pinned) ? "#3fb950" : root.themeAccent
                                         elide: Text.ElideRight
                                         Layout.fillWidth: true
                                     }
                                     Text {
-                                        visible: Boolean(slot0 && slot0.id && slot0.id !== "_active")
-                                        text: (slot0 && slot0.pinned) ? "UNPIN" : "PIN"
+                                        visible: Boolean(canvasSlotCol0.slotData && canvasSlotCol0.slotData.id && canvasSlotCol0.slotData.id !== "_active")
+                                        text: (canvasSlotCol0.slotData && canvasSlotCol0.slotData.pinned) ? "UNPIN" : "PIN"
                                         font.family: "JetBrains Mono"
                                         font.pixelSize: 8
                                         font.bold: true
@@ -2097,7 +2098,7 @@ ShellRoot {
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: if (slot0) hmiBridge.pinPanel(slot0.id, !slot0.pinned)
+                                            onClicked: if (canvasSlotCol0.slotData) hmiBridge.pinPanel(canvasSlotCol0.slotData.id, !canvasSlotCol0.slotData.pinned)
                                         }
                                     }
                                 }
@@ -2111,7 +2112,7 @@ ShellRoot {
                                 Loader {
                                     id: canvasSlotLoader0
                                     anchors.fill: parent
-                                    source: (slot0 && slot0.qmlUrl) ? slot0.qmlUrl : ""
+                                    source: (canvasSlotCol0.slotData && canvasSlotCol0.slotData.qmlUrl) ? canvasSlotCol0.slotData.qmlUrl : ""
                                     onStatusChanged: {
                                         if (status === Loader.Error) {
                                             root.canvasLoadError = "Failed to load dynamic QML component (" + source + ")";
@@ -2147,11 +2148,12 @@ ShellRoot {
 
                         // Slot 1
                         ColumnLayout {
+                            id: canvasSlotCol1
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             spacing: 0
                             visible: dynamicCanvasWindow.visibleSlotCount >= 2
-                            property var slot1: dynamicCanvasWindow.visibleSlotCount >= 2 ? root.canvasVisibleSlots[1] : null
+                            property var slotData: dynamicCanvasWindow.visibleSlotCount >= 2 ? root.canvasVisibleSlots[1] : null
 
                             Rectangle {
                                 Layout.fillWidth: true
@@ -2163,17 +2165,17 @@ ShellRoot {
                                     anchors.rightMargin: 8
                                     spacing: 6
                                     Text {
-                                        text: (slot1 && slot1.pinned ? "📌 " : "◈ ") + (slot1 ? String(slot1.title).toUpperCase() : "")
+                                        text: (canvasSlotCol1.slotData && canvasSlotCol1.slotData.pinned ? "📌 " : "◈ ") + (canvasSlotCol1.slotData ? String(canvasSlotCol1.slotData.title).toUpperCase() : "")
                                         font.family: "JetBrains Mono"
                                         font.pixelSize: 9
                                         font.bold: true
-                                        color: (slot1 && slot1.pinned) ? "#3fb950" : root.themeAccent
+                                        color: (canvasSlotCol1.slotData && canvasSlotCol1.slotData.pinned) ? "#3fb950" : root.themeAccent
                                         elide: Text.ElideRight
                                         Layout.fillWidth: true
                                     }
                                     Text {
-                                        visible: Boolean(slot1 && slot1.id && slot1.id !== "_active")
-                                        text: (slot1 && slot1.pinned) ? "UNPIN" : "PIN"
+                                        visible: Boolean(canvasSlotCol1.slotData && canvasSlotCol1.slotData.id && canvasSlotCol1.slotData.id !== "_active")
+                                        text: (canvasSlotCol1.slotData && canvasSlotCol1.slotData.pinned) ? "UNPIN" : "PIN"
                                         font.family: "JetBrains Mono"
                                         font.pixelSize: 8
                                         font.bold: true
@@ -2181,7 +2183,7 @@ ShellRoot {
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: if (slot1) hmiBridge.pinPanel(slot1.id, !slot1.pinned)
+                                            onClicked: if (canvasSlotCol1.slotData) hmiBridge.pinPanel(canvasSlotCol1.slotData.id, !canvasSlotCol1.slotData.pinned)
                                         }
                                     }
                                 }
@@ -2195,7 +2197,7 @@ ShellRoot {
                                 Loader {
                                     id: canvasSlotLoader1
                                     anchors.fill: parent
-                                    source: (slot1 && slot1.qmlUrl) ? slot1.qmlUrl : ""
+                                    source: (canvasSlotCol1.slotData && canvasSlotCol1.slotData.qmlUrl) ? canvasSlotCol1.slotData.qmlUrl : ""
                                     onStatusChanged: {
                                         if (status === Loader.Ready) {
                                             root.applyCanvasSlotProps(canvasSlotLoader1, 1);
@@ -2217,11 +2219,12 @@ ShellRoot {
 
                     // Slot 2 (Bottom Wide Slot for 3rd simultaneous panel)
                     ColumnLayout {
+                        id: canvasSlotCol2
                         Layout.fillWidth: true
                         Layout.preferredHeight: 240
                         spacing: 0
                         visible: dynamicCanvasWindow.visibleSlotCount >= 3
-                        property var slot2: dynamicCanvasWindow.visibleSlotCount >= 3 ? root.canvasVisibleSlots[2] : null
+                        property var slotData: dynamicCanvasWindow.visibleSlotCount >= 3 ? root.canvasVisibleSlots[2] : null
 
                         Rectangle {
                             Layout.fillWidth: true
@@ -2233,17 +2236,17 @@ ShellRoot {
                                 anchors.rightMargin: 8
                                 spacing: 6
                                 Text {
-                                    text: (slot2 && slot2.pinned ? "📌 " : "◈ ") + (slot2 ? String(slot2.title).toUpperCase() : "")
+                                    text: (canvasSlotCol2.slotData && canvasSlotCol2.slotData.pinned ? "📌 " : "◈ ") + (canvasSlotCol2.slotData ? String(canvasSlotCol2.slotData.title).toUpperCase() : "")
                                     font.family: "JetBrains Mono"
                                     font.pixelSize: 9
                                     font.bold: true
-                                    color: (slot2 && slot2.pinned) ? "#3fb950" : root.themeAccent
+                                    color: (canvasSlotCol2.slotData && canvasSlotCol2.slotData.pinned) ? "#3fb950" : root.themeAccent
                                     elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }
                                 Text {
-                                    visible: Boolean(slot2 && slot2.id && slot2.id !== "_active")
-                                    text: (slot2 && slot2.pinned) ? "UNPIN" : "PIN"
+                                    visible: Boolean(canvasSlotCol2.slotData && canvasSlotCol2.slotData.id && canvasSlotCol2.slotData.id !== "_active")
+                                    text: (canvasSlotCol2.slotData && canvasSlotCol2.slotData.pinned) ? "UNPIN" : "PIN"
                                     font.family: "JetBrains Mono"
                                     font.pixelSize: 8
                                     font.bold: true
@@ -2251,7 +2254,7 @@ ShellRoot {
                                     MouseArea {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: if (slot2) hmiBridge.pinPanel(slot2.id, !slot2.pinned)
+                                        onClicked: if (canvasSlotCol2.slotData) hmiBridge.pinPanel(canvasSlotCol2.slotData.id, !canvasSlotCol2.slotData.pinned)
                                     }
                                 }
                             }
@@ -2265,7 +2268,7 @@ ShellRoot {
                             Loader {
                                 id: canvasSlotLoader2
                                 anchors.fill: parent
-                                source: (slot2 && slot2.qmlUrl) ? slot2.qmlUrl : ""
+                                source: (canvasSlotCol2.slotData && canvasSlotCol2.slotData.qmlUrl) ? canvasSlotCol2.slotData.qmlUrl : ""
                                 onStatusChanged: {
                                     if (status === Loader.Ready) {
                                         root.applyCanvasSlotProps(canvasSlotLoader2, 2);
