@@ -128,10 +128,8 @@
               { modulesPath, lib, ... }:
               {
                 imports = [ "${modulesPath}/installer/sd-card/sd-image-aarch64.nix" ];
-                sdImage = {
-                  compressImage = lib.mkDefault true;
-                  imageBaseName = lib.mkDefault "isolinear-pi4-sd";
-                };
+                sdImage.compressImage = lib.mkDefault true;
+                image.baseName = lib.mkDefault "isolinear-pi4-sd";
               }
             )
           ];
